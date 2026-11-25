@@ -50,7 +50,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | P4 | Platform · mingw-w64 cross-compile check in the repo | [S] | MERGED (PR #92) | `cmake --preset check-mingw-cross` and `cmake --build --preset check-mingw-cross -j 8` build the whole tree (779 of 779 steps, rc 0) with no source change; `dev-linux-gcc` still configures; native gate 246 of 246; wincross PASSED. Compile-only: nothing executed, GCC 13 not 16.1, no MSVC. |
 | P5 | Platform · Filtered predicates for the Adaptive geometry ([F] ruling 24) | [O] | MERGED (PR #109) | Ray casting, the nearest-normal search and `triangleBox` decide in `double` under derived static bounds and fall back to the unchanged double-double code; every output bit-identical (117-ctest corpus 503 of 503 records, 2,394-case probe, 30 million adversarial inputs per site with no wrong decision, a filters-off identity case in `plate::adaptive_geometry`); `algorithmVersion` stays `adaptive-hmm-0.1.1`. Preparation 6.3, 3.7, 2.9 times the plain-`double` build before and 1.75, 1.92, 1.30 after; automatic runs 1.45 and 2.07 before, 1.05 and 1.17 after; `e16_defaults` 1.08 then 1.01. Native gate 249 of 249, wincross PASSED. |
 | W1 | Web freeze · Notice and guard ([F] ruling 45) | [O] | IN REVIEW (branch `agent/e17/w1-web-freeze-guard`) | Freeze notice in the top bar; `analyzeDesignForFreeze` derives the dropped list from the web's own parse, adoption and save and lists the unsolved blocks by name; Save, Run and Run plate sim refuse in the store and the UI (`plate-generated-serpentine` refused for plate Run and Save); 51 + 4 + 3 new vitest cases; `gates:web` PASSED again on the review-fix commit `8744d68` (138 files, 2128 tests, "All 48 goldens match"); no file under `src/engine/` or `validation/` changed. |
-| W2 | Web freeze · The two trees stop reading each other ([F] ruling 45) | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| W2 | Web freeze · The two trees stop reading each other ([F] ruling 45) | [O] | IN REVIEW (branch `agent/e17/w2-native-decoupling`; stop rule raised, see evidence) | Three native tests read copies under `native/tests/fixtures/` (each fails when its copy is edited, passes when the `src/` copy is); `cryostudio::bath_string_parity` deleted (272 tests, all pass); web: copy-parity case, pool cross-engine case and `version.test.ts` deleted (137 files, 2125 tests, 48 goldens match); wincross PASSED. Kept by the stop rule: the two `controls_panel.cpp` wiring pins in `platePanelModel.test.ts`, which no native test covers. |
 
 1D.6's run-through is the owner's and the named tester's. An agent fixes the guide from the tester's report, and no agent marks the run-through done.
 
@@ -1188,3 +1188,105 @@ Recorded, accepted (differences from the task text, none changing the design):
 - Not refused separately: a plate run that routes through the coupled cycle solve (a From-cycle flooded pool). It cannot be reached for such a design: the route needs a solved cycle (`cycleResult.ok`), a load clears `cycleResult`, and Run is refused while the graph side carries dropped content such as `lengthHX`.
 
 Not verified here (no browser): how the notice wraps and reads at different widths (it is set to wrap to two lines in the 52 px bar and not to hide), its colour, the refusal strip's place and look, the tooltip text on hover, and the plate refusal and "not used" line in the Plate Lab layout. These were checked only as rendered markup.
+
+### W2 — The two trees stop reading each other (Linux aarch64, 2026-11-24, branch `agent/e17/w2-native-decoupling`, IN REVIEW)
+
+Built on `agent/e17/w1-web-freeze-guard` at `c26d5cd` in worktree `/home/jiachengliu/cryo-wt/lane5`.
+Commits `1c1da99` (native), `2e16d98` (web and the exporter list); this entry is the docs-only
+evidence commit. The gates ran on `2e16d98`.
+
+Native (tests, CMake entries and test data only):
+
+- New `native/tests/fixtures/plateMaterials.json`, `contactMaterials.json`, `sliceStreamlines.json`:
+  copies of the three `src/` files with only line 2 (`_comment`) rewritten to say the file is
+  native-owned, when and from where it was copied, and (slice) that a deliberate change to the native
+  slice or streamline mathematics re-baselines it. `tail -n +3` of each copy is byte-identical to
+  its `src/` original; parsed without `_comment`, each equals its original. The plate manifest
+  keeps the 300 K and cp(T) caveat that `app::plate_material` checks. `native/tests/fixtures/README.md`
+  gains a section on the three files (no library has its own fixtures directory; the siblings live
+  in `native/tests/fixtures/`, reached through `CRYO_NATIVE_FIXTURES_DIR`).
+- `CRYO_PLATE_MATERIALS_MANIFEST`, `CRYO_CONTACT_MANIFEST` and `CRYO_SLICE_PARITY_FIXTURE` now point
+  at `${CRYO_NATIVE_FIXTURES_DIR}/…`; the CMake comments and the three test headers are corrected.
+  The ctest name `cryostudio::slice_streamlines_parity` is kept.
+- `cryostudio::bath_string_parity` deleted: `native/apps/cryostudio/tests/bath_string_parity_test.cpp`
+  and its CMake entry. `CRYO_BATH_STRING_MANIFEST` and `CRYO_NATIVE_UI_DIR` were used only there and
+  are gone with it. Battery 273 to 272.
+- The `src/` copies of the three JSON files are unchanged.
+
+Web (tests only):
+
+- `src/ui/platelab/platePanelModel.test.ts`: the case "the honesty copy is BYTE-IDENTICAL to the
+  native panel model" is deleted (nothing but the cross-engine comparison; the six native strings
+  are pinned by `cryostudio::plate_panel_model`). **Not done, under the stop rule:** the native
+  halves of "leaves voxel resolution unbounded in both panels…" and "BOTH panels drive the option
+  from the policy…" are kept. They are the only check that the native ImGui panel in
+  `controls_panel.cpp` leaves the voxel field unbounded (`std::nullopt, std::nullopt`, plus the
+  "Voxel size must be greater than 0 mm." message) and that it wires the from-cycle drive entry to
+  `jetFromCycleAvailability` (`ImGuiSelectableFlags_Disabled`, the tooltip under
+  `ImGuiHoveredFlags_AllowWhenDisabled`, the in-panel hint, the advisory's stale-cycle argument).
+  `grep -rln "controls_panel.cpp\|AllowWhenDisabled\|Voxel size must be" native --include=*.cpp`
+  finds no native test; `cryostudio::plate_panel_model` pins the policy functions only, not the
+  panel's use of them. Moving the two pins into a native ctest needs a new native test file, which
+  this step does not own. The case names still describe both panels truthfully, so they were not
+  renamed.
+- `src/engine/coupled/pool.test.ts`: the case "E12gamma (R2): both engines emit the disclosure with
+  the SAME conversion sequence" is deleted with its section comment and the now-unused `node:fs`,
+  `node:path`, `node:url` imports and `REPO_ROOT`. The native message is pinned by
+  `coupled_test.cpp` (five `numberAfter(…, "jet flow from cycle: ")` reads) and
+  `results_panel_model_test.cpp:965`.
+- `src/engine/plate/transient/version.test.ts` deleted: its one case was the native half.
+- `src/store/nativeWorkshopFixture.test.ts` kept: it reads
+  `validation/designs/native-workshop-edited.design.json`, a design the native app wrote, and checks
+  that the web still reads it (file compatibility, not parity). It reads nothing under `native/`.
+- `scripts/export-web-core.mjs`: `POST_EXTRACT_DELETIONS` named the deleted `version.test.ts`, and the
+  exporter fails ("manifest drift") when a listed file is not archived; the entry and the header list
+  are removed. `EXPECTED_TEST_FILES` still names `pool.test.ts` and `platePanelModel.test.ts`, which
+  exist. No count guard in `src/` names a removed test.
+
+Shown to work (native build tree `native/build/dev-linux-gcc`, each file restored after the run;
+`git status` clean of the src/ files afterwards):
+
+| Edit | Test | Result |
+| --- | --- | --- |
+| `native/tests/fixtures/plateMaterials.json` copper `kWmK` 390 to 391 | `app::plate_material` | Failed: `FAIL: manifest[copper]: kWmK exact identity` |
+| `native/tests/fixtures/contactMaterials.json` dowsil-340 `kWmK` 0.66 to 0.67 | `plate::contact_materials` | Failed: `FAIL: materials[0] (dowsil-340): kWmK exact identity` |
+| `native/tests/fixtures/sliceStreamlines.json` first `worldPos` 0.0035 to 0.0036 | `cryostudio::slice_streamlines_parity` | Failed: `FAIL: slice z@1: worldPos exact` |
+| the same edit in `src/domain/plate/plateMaterials.parity.json` | `app::plate_material` | `100% tests passed, 0 tests failed out of 1` |
+| the same edit in `src/engine/plate/contactMaterials.parity.json` | `plate::contact_materials` | `100% tests passed, 0 tests failed out of 1` |
+| the same edit in `src/ui/platelab/sliceStreamlines.parity.json` | `cryostudio::slice_streamlines_parity` | `100% tests passed, 0 tests failed out of 1` |
+
+Searches:
+
+- `grep -rn "src/" native --include=CMakeLists.txt --include=*.cmake` (third_party and build trees
+  excluded): 156 hits, none a path into the repository's `src/`. They are each library's own
+  `src/*.cpp` sources and `${CMAKE_CURRENT_SOURCE_DIR}/src` include directories; CoolProp's
+  `${COOLPROP_ROOT}/src/…` in `cmake/CoolProp.cmake`; and comments (the "port of
+  `src/engine/…ts`" notes in `libs/plate`, `libs/app`, `libs/cycle`, `libs/coupled`, and the new W2
+  comments saying nothing reads `src/`). `grep` for `../src` and `${CMAKE_SOURCE_DIR}/..` followed by
+  `src` finds nothing.
+- `grep -rnE "native/|native-transient|\.\.[/\\]native" src --include=*.test.ts --include=*.test.tsx`,
+  comment lines removed: `platePanelModel.test.ts:616` and `:765` (the two kept pins above, both
+  `readFileSync` of `controls_panel.cpp`), and `checkLicenses.test.ts` (`native/third_party/…`
+  strings inside a synthetic manifest written to a `mkdtempSync` folder; no real native file is
+  read). `nativeWorkshopFixture.test.ts` and W1's `freezeGuard.test.ts` read `validation/designs/`,
+  not `native/`.
+
+Gates on `2e16d98`:
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane5 native`: `native build OK`,
+  `100% tests passed, 0 tests failed out of 272`, `native ctest gate PASSED`
+  (`.gate-logs/native-ctest-20261124-185452.log`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane5`: `wincross compile check PASSED`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane5 web`: `tsc -b` and `oxlint`
+  clean, `Test Files  137 passed (137)`, `Tests  2125 passed (2125)`, `All 48 goldens match. ✓`,
+  `web gates PASSED` (`.gate-logs/gates-web-20261124-185452.log`). W1 had 138 files and 2128 tests:
+  minus `version.test.ts` (one test) and the two deleted cases.
+
+Left as they were (outside the files this step owns, or product code, which W2 does not change):
+comments that still describe the old coupling in `native/libs/app/src/plate_material.cpp:20`,
+`native/libs/plate/include/cryo/plate/contact_materials.hpp:16`,
+`native/apps/cryostudio/ui/platelab/streamlines.hpp:20`, `src/engine/plate/transient/version.ts:14`,
+`src/ui/platelab/bathStringParity.test.ts:6`, `src/ui/platelab/resultsPanelModel.test.ts:1001`, and
+the `_comment` of the frozen `src/` JSON files; `scripts/export-web-core-assets/cut-README.md` still
+lists `version.test.ts` as excluded (true, since it no longer exists; the asset is sha256-pinned, so
+it was not touched). The exporter itself was not run.
