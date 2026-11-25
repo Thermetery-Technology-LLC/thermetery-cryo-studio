@@ -269,7 +269,12 @@ void mailbox() {
     // A preview captured with the plate (at most the first) may run; the second waits and is
     // replaced by the third, so it is never computed. The card meanwhile says the preview updates
     // after the run.
-    worker.submitPlateAuto(stationInput());
+    // Determinism: the second request is submitted only after the worker has demonstrably taken
+    // the plate run out of the mailbox (the worker publishes the job's token with a phase when it
+    // admits the job, which a queued submit does not), so the run is in flight and the second
+    // request can only be replaced, never swept into the same batch. No sleep as synchronisation.
+    const cryo::app::EngineJobToken plateToken{cryo::app::EngineJobKind::Plate, 4242};
+    worker.submitPlateAuto(stationInput(), plateToken);
     const CoolantPreviewRequest r1{meg, P, 263.15, cryostudio::ui::CoolantPreviewAnchor::Setpoint};
     CoolantPreviewRequest r2 = r1;
     r2.anchorK = 264.15;
@@ -278,7 +283,17 @@ void mailbox() {
     cryostudio::ui::CoolantPreviewState card;
     std::uint64_t tickets[3] = {0, 0, 0};
     const CoolantPreviewRequest* requests[3] = {&r1, &r2, &r3};
+    bool runStarted = false;
     for (int i = 0; i < 3; ++i) {
+      if (i == 1) {
+        // r1 went in with the plate run (it may run in the same batch); the worker must have
+        // started the run before r2 goes in.
+        runStarted = pollUntil([&]() -> std::optional<bool> {
+                       const auto snap = worker.progressSnapshot();
+                       if (snap.token == plateToken && snap.phase.has_value()) return true;
+                       return std::nullopt;
+                     }).has_value();
+      }
       (void)cryostudio::ui::stepCoolantPreview(card, *requests[i]);
       tickets[i] = worker.submitCoolantPreview(requests[i]->fluid, requests[i]->pressure,
                                                requests[i]->anchorK);
@@ -286,6 +301,7 @@ void mailbox() {
     }
     card.workerBusy = worker.busy();
     const bool runHeldWorker = card.workerBusy;
+    check(runStarted, "2F.5 mailbox: the worker started the plate run before the second request");
     check(runHeldWorker, "2F.5 mailbox: the plate run still holds the worker after the submits");
     const cryostudio::ui::LoopCoolantPreviewView waiting =
         cryostudio::ui::presentLoopCoolantPreview(r3, card);
