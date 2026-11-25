@@ -666,40 +666,16 @@ void requestDocumentAction(ShellState& st, cryostudio::PendingAction action,
 // design opens as an unsaved Untitled one whose title names the original file. The candidate's
 // autosave then becomes this session's (adoptCandidate), so a second crash before the next edit
 // still has it. A failed load leaves the current design, and the candidate held, in place.
+// E17 1A.8: the replace is cryostudio::recoverWindowAutosave (document_session.cpp, tested with
+// a real AppState); this keeps only its two log lines.
 bool recoverAutosave(ShellState& st, const std::string& sessionId, std::string& error) {
-  const auto& candidates = st.autosave.candidates();
-  const auto candidate =
-      std::find_if(candidates.begin(), candidates.end(),
-                   [&](const cryostudio::RecoveryCandidate& c) { return c.sessionId == sessionId; });
-  if (candidate == candidates.end()) {
-    error = "Recover: the autosave is no longer available";
-    return false;
-  }
-  const std::optional<std::string> originalPath = candidate->originalPath;
-  std::string bytes;
-  if (!st.autosave.readCandidate(sessionId, bytes, error)) {
-    error = "Recover: " + error;
-    return false;
-  }
-  const cryo::app::AppState::LoadResult loaded = st.app.loadDesign(bytes);
-  if (!loaded.ok) {
-    error = "Recover: the autosave cannot be opened: " + loaded.error;
-    return false;
-  }
-  st.app.markDocumentUnsaved();
-  st.document.activeDocumentPath.reset();
-  st.recoveredFrom = originalPath;
-  st.autosave.discardOwnAutosave();  // the replaced design's autosave goes, as on every replace
   std::string adoptError;
-  if (!st.autosave.adoptCandidate(sessionId, st.app.documentKey(), adoptError)) {
-    // The design is recovered; only the hand-over of its autosave failed. The candidate stays on
-    // disk and is offered again at the next launch.
-    std::fprintf(stderr, "recovery: %s\n", adoptError.c_str());
+  if (!cryostudio::recoverWindowAutosave(st.autosave, st.app, st.document, st.recoveredFrom,
+                                         sessionId, error, adoptError)) {
+    return false;
   }
-  // One design at a time: any other candidate is left for a later launch (Later).
-  st.autosave.releaseAllCandidates();
+  if (!adoptError.empty()) std::fprintf(stderr, "recovery: %s\n", adoptError.c_str());
   std::printf("recovery: recovered session %s\n", sessionId.c_str());
-  error.clear();
   return true;
 }
 
@@ -963,18 +939,13 @@ void autosaveTick(ShellState& st) {
     }
   }
   if (!st.autosave.enabled()) return;
-  cryostudio::AutosaveTickInputs inputs;
-  inputs.now = ImGui::GetTime();
-  // A gesture whose document edit is still open (a drag on the canvas) counts as an active item.
-  inputs.itemActive = ImGui::IsAnyItemActive() || st.documentEditOpen;
-  // Modified is the document key against the last save or load (E17 rulings 13 and 49); an
-  // uncommitted transient draft is not in the autosave, so it does not count here.
-  inputs.modified = [&st]() { return st.app.documentDirty(); };
-  inputs.documentKey = [&st]() { return st.app.documentKey(); };
-  inputs.serialize = [&st]() { return st.app.serializeDesignCopy(); };
-  inputs.originalPath = st.document.activeDocumentPath.has_value() ? st.document.activeDocumentPath
-                                                                    : st.recoveredFrom;
-  (void)st.autosave.tick(inputs);
+  // E17 1A.8: the inputs and the tick are cryostudio::tickWindowAutosave (document_session.cpp,
+  // tested with a real AppState). Nothing happens here after it: an autosave marks nothing and
+  // fires no hook. A gesture whose document edit is still open (a drag on the canvas) holds an
+  // autosave back as an active item does.
+  (void)cryostudio::tickWindowAutosave(st.autosave, st.app, st.document, st.recoveredFrom,
+                                       ImGui::GetTime(), ImGui::IsAnyItemActive(),
+                                       st.documentEditOpen);
 }
 
 // Build the ChromeActions surface the TopBar invokes. Constructed fresh each frame (cheap —

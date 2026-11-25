@@ -22,7 +22,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "cryo/app/app_state.hpp"
 #include "cryo/app/project_file_io.hpp"
+#include "window_startup.hpp"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -443,6 +445,9 @@ constexpr std::string_view kSessionPrefix = "session-";
 constexpr std::string_view kAutosaveSuffix = ".autosave.cryostudio.json";
 constexpr std::string_view kMetaSuffix = ".meta.json";
 constexpr std::string_view kLockSuffix = ".lock";
+// E17 1A.8: a POSIX session creates and locks its lock file under this prefix, then links it to
+// its session name and removes this one.
+constexpr std::string_view kStartingPrefix = "starting-";
 constexpr std::string_view kTemporaryMarker = ".cryo-tmp-";  // writeProjectFileAtomic's names
 // A meta file larger than this was not written by this code: it is read as unreadable.
 constexpr std::uintmax_t kMetaMaxBytes = 64u * 1024u;
@@ -507,6 +512,28 @@ std::optional<SessionFileName> parseSessionFileName(std::string_view name) {
   const std::string_view id = rest.substr(0, rest.size() - suffix.size());
   if (!validSessionId(id)) return std::nullopt;
   return SessionFileName{std::string(id), kind};
+}
+
+// "starting-<id>.lock" (E17 1A.8): the id, or nullopt for any other name.
+std::optional<std::string> parseStartingLockName(std::string_view name) {
+  if (name.substr(0, kStartingPrefix.size()) != kStartingPrefix) return std::nullopt;
+  std::string_view rest = name.substr(kStartingPrefix.size());
+  if (!endsWith(rest, kLockSuffix)) return std::nullopt;
+  const std::string_view id = rest.substr(0, rest.size() - kLockSuffix.size());
+  if (!validSessionId(id)) return std::nullopt;
+  return std::string(id);
+}
+
+// A directory entry's file name as UTF-8. nullopt when it cannot be converted (on Windows a name
+// that is not valid UTF-16 can throw here): that entry is not one this code wrote, and skipping it
+// alone keeps the other entries of the listing (E17 1A.8, finding safety-4).
+std::optional<std::string> entryName(const std::filesystem::directory_entry& entry) {
+  try {
+    const auto u8name = entry.path().filename().u8string();
+    return std::string(u8name.begin(), u8name.end());
+  } catch (...) {
+    return std::nullopt;
+  }
 }
 
 // A regular file, not followed through a symbolic link.
@@ -608,11 +635,16 @@ class SessionLock {
 #endif
   }
 
+  using Hook = std::function<void(const std::filesystem::path&)>;
+
   // Open (creating it when missing) and lock `path` exclusively without waiting. Busy: another
-  // holder (or, on POSIX, the name now points to a different file than the one locked).
-  Outcome acquire(const std::filesystem::path& path, std::string& error) {
+  // holder (or, on POSIX, the name now points to a different file than the one locked). `hook`
+  // (tests only, POSIX only) runs between the open and the flock.
+  Outcome acquire(const std::filesystem::path& path, std::string& error,
+                  const Hook* hook = nullptr) {
     release();
 #ifdef _WIN32
+    (void)hook;
     // Share mode 0 is the lock. Null security attributes: the handle is not inheritable. DELETE
     // access lets releaseAndRemove mark the file for deletion before the handle closes.
     const HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE, 0,
@@ -636,31 +668,61 @@ class SessionLock {
       error = std::error_code(errno, std::generic_category()).message();
       return Outcome::Failed;
     }
-    int locked = -1;
+    return lockOpened(fd, path, error, hook);
+#endif
+  }
+
+#ifndef _WIN32
+  // E17 1A.8, finding safety-1: a starting session's own lock. Create `starting` (exclusively: the
+  // name is this session's), lock it, then link it to `path` and unlink `starting`. The session
+  // name therefore appears already locked, and no scan can find it unlocked between the create and
+  // the flock. The scan never reads a starting-* name as a session, and deletes only an old one
+  // whose flock is free.
+  Outcome acquireNew(const std::filesystem::path& starting, const std::filesystem::path& path,
+                     std::string& error, const Hook* hook = nullptr) {
+    release();
+    int fd = -1;
     do {
-      locked = ::flock(fd, LOCK_EX | LOCK_NB);
-    } while (locked != 0 && errno == EINTR);
-    if (locked != 0) {
+      fd = ::open(starting.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NONBLOCK, 0600);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
       const int code = errno;
-      ::close(fd);
-      if (code == EWOULDBLOCK) return Outcome::Busy;
+      if (code == EEXIST) return Outcome::Busy;
       error = std::error_code(code, std::generic_category()).message();
       return Outcome::Failed;
     }
-    // The holder before us may have unlinked the name between our open and our flock (it deletes
-    // a lock while holding it). Then we hold a lock on a file nobody can find: not the session's.
-    struct stat opened{};
-    struct stat named{};
-    if (::fstat(fd, &opened) != 0 || ::stat(path.c_str(), &named) != 0 ||
-        opened.st_dev != named.st_dev || opened.st_ino != named.st_ino ||
-        !S_ISREG(opened.st_mode)) {
-      ::close(fd);
-      return Outcome::Busy;
+    const Outcome locked = lockOpened(fd, starting, error, hook);
+    if (locked != Outcome::Acquired) return locked;  // the file stays: the name may not be ours
+    // Put the name into place without replacing one that exists: rename(2) would silently replace
+    // a live session's lock of the same id. link keeps the inode, so the flock stays held.
+    if (::link(starting.c_str(), path.c_str()) == 0) {
+      ::unlink(starting.c_str());
+      return Outcome::Acquired;
     }
-    fd_ = fd;
-    return Outcome::Acquired;
+    const int linkCode = errno;
+    // link(2) reports a filesystem without hard links as EPERM; EOPNOTSUPP, ENOTSUP and ENOSYS are
+    // read the same way. Only then is rename used. Any other failure fails the start, because
+    // rename replaces an existing name and link said nothing about whether one exists.
+    bool noHardLinks = linkCode == EPERM || linkCode == EOPNOTSUPP || linkCode == ENOSYS;
+#if ENOTSUP != EOPNOTSUPP
+    noHardLinks = noHardLinks || linkCode == ENOTSUP;
 #endif
+    if (!noHardLinks) {
+      releaseAndRemove(starting);  // held and checked: the starting name is ours
+      if (linkCode == EEXIST) return Outcome::Busy;
+      error = std::error_code(linkCode, std::generic_category()).message();
+      return Outcome::Failed;
+    }
+    // No hard links here: rename, accepting that it replaces an existing name.
+    if (::rename(starting.c_str(), path.c_str()) != 0) {
+      const int code = errno;
+      releaseAndRemove(starting);
+      error = std::error_code(code, std::generic_category()).message();
+      return Outcome::Failed;
+    }
+    return Outcome::Acquired;
   }
+#endif
 
   // Release and leave the file.
   void release() {
@@ -694,6 +756,38 @@ class SessionLock {
   }
 
  private:
+#ifndef _WIN32
+  // Lock the open descriptor `fd` of `path` exclusively without waiting, and check that `path`
+  // still names the locked file. Takes `fd`: it is held on success and closed otherwise.
+  Outcome lockOpened(int fd, const std::filesystem::path& path, std::string& error,
+                     const Hook* hook) {
+    if (hook != nullptr && *hook) (*hook)(path);
+    int locked = -1;
+    do {
+      locked = ::flock(fd, LOCK_EX | LOCK_NB);
+    } while (locked != 0 && errno == EINTR);
+    if (locked != 0) {
+      const int code = errno;
+      ::close(fd);
+      if (code == EWOULDBLOCK) return Outcome::Busy;
+      error = std::error_code(code, std::generic_category()).message();
+      return Outcome::Failed;
+    }
+    // The holder before us may have unlinked the name between our open and our flock (it deletes
+    // a lock while holding it). Then we hold a lock on a file nobody can find: not the session's.
+    struct stat opened{};
+    struct stat named{};
+    if (::fstat(fd, &opened) != 0 || ::stat(path.c_str(), &named) != 0 ||
+        opened.st_dev != named.st_dev || opened.st_ino != named.st_ino ||
+        !S_ISREG(opened.st_mode)) {
+      ::close(fd);
+      return Outcome::Busy;
+    }
+    fd_ = fd;
+    return Outcome::Acquired;
+  }
+#endif
+
   void swap(SessionLock& other) noexcept {
 #ifdef _WIN32
     std::swap(handle_, other.handle_);
@@ -735,6 +829,10 @@ std::string autosaveMetaFileName(const std::string& sessionId) {
 
 std::string autosaveLockFileName(const std::string& sessionId) {
   return std::string(kSessionPrefix) + sessionId + std::string(kLockSuffix);
+}
+
+std::string autosaveStartingLockFileName(const std::string& sessionId) {
+  return std::string(kStartingPrefix) + sessionId + std::string(kLockSuffix);
 }
 
 double autosaveIntervalSeconds(double serializeSeconds) {
@@ -779,6 +877,12 @@ struct AutosaveSession::Impl {
   double nextCheck{0.0};
   double lastSerializeSeconds{0.0};
   std::optional<std::string> lastKey;
+  // This session's autosave or meta may be on disk: a write was queued, or a candidate adopted,
+  // since the last delete (E17 1A.8: a clean due check deletes them).
+  bool ownFilesMayExist{false};
+  // Test hooks (E17 1A.8), set and run on the UI thread; empty in the app.
+  std::function<void(int)> deleteHook;
+  SessionLock::Hook lockHook;
 
   // Shared with the writer thread, under `mutex`.
   mutable std::mutex mutex;
@@ -858,6 +962,22 @@ struct AutosaveSession::Impl {
     queued.reset();
     idle.wait(lock, [&] { return !inFlight; });
   }
+
+  void deleted(int step) const {
+    if (deleteHook) deleteHook(step);
+  }
+
+  // Delete this session's autosave and then its meta, and forget the last key. The caller makes
+  // sure no write is queued or in flight. The lock stays.
+  void removeOwnFiles() {
+    // The autosave first, then the meta: a scan never sees a meta paired with a stale autosave.
+    removeQuietly(file(autosaveFileName(sessionId)));
+    deleted(AutosaveSession::kDeletedAutosave);
+    removeQuietly(file(autosaveMetaFileName(sessionId)));
+    deleted(AutosaveSession::kDeletedMeta);
+    lastKey.reset();
+    ownFilesMayExist = false;
+  }
 };
 
 AutosaveSession::AutosaveSession() : impl_(std::make_unique<Impl>()) {}
@@ -906,7 +1026,14 @@ bool AutosaveSession::start(const std::filesystem::path& stateDirectory, double 
     const std::string id = newSessionId();
     const std::filesystem::path lockPath = directory / autosaveLockFileName(id);
     std::string lockError;
-    switch (s.ownLock.acquire(lockPath, lockError)) {
+#ifdef _WIN32
+    const SessionLock::Outcome outcome = s.ownLock.acquire(lockPath, lockError);
+#else
+    // E17 1A.8: created and locked as starting-<id>.lock, then linked into place.
+    const SessionLock::Outcome outcome = s.ownLock.acquireNew(
+        directory / autosaveStartingLockFileName(id), lockPath, lockError, &s.lockHook);
+#endif
+    switch (outcome) {
       case SessionLock::Outcome::Acquired: break;
       case SessionLock::Outcome::Busy:
         error = "the session lock " + pathToUtf8(lockPath) + " is held by another process";
@@ -920,6 +1047,7 @@ bool AutosaveSession::start(const std::filesystem::path& stateDirectory, double 
     s.nextCheck = now + kFloorSeconds;
     s.lastSerializeSeconds = 0.0;
     s.lastKey.reset();
+    s.ownFilesMayExist = false;
     s.startWorker();
     s.enabled = true;
     return true;
@@ -948,13 +1076,19 @@ std::size_t AutosaveSession::scan() {
       std::vector<std::filesystem::path> leftovers;
     };
     std::map<std::string, Group> groups;
+    std::vector<std::filesystem::path> starting;  // starting-<id>.lock names (POSIX)
     std::error_code iterationError;
     std::filesystem::directory_iterator it(s.directory, iterationError);
     const std::filesystem::directory_iterator end;
     for (; !iterationError && it != end; it.increment(iterationError)) {
-      const auto u8name = it->path().filename().u8string();
-      const std::string name(u8name.begin(), u8name.end());
-      const std::optional<SessionFileName> parsed = parseSessionFileName(name);
+      // One entry whose name cannot be converted is skipped alone (E17 1A.8).
+      const std::optional<std::string> name = entryName(*it);
+      if (!name.has_value()) continue;
+      if (parseStartingLockName(*name).has_value()) {
+        if (isRegularFile(it->path())) starting.push_back(it->path());
+        continue;
+      }
+      const std::optional<SessionFileName> parsed = parseSessionFileName(*name);
       if (!parsed.has_value() || parsed->sessionId == s.sessionId) continue;
       if (s.findHeld(parsed->sessionId) != s.held.end()) continue;
       Group& group = groups[parsed->sessionId];
@@ -977,7 +1111,7 @@ std::size_t AutosaveSession::scan() {
       std::string lockError;
       // A lock held by a live process, or one that cannot be opened: its state is unknown, so
       // the session is neither offered nor touched.
-      if (lock.acquire(lockPath, lockError) != SessionLock::Outcome::Acquired) continue;
+      if (lock.acquire(lockPath, lockError, &s.lockHook) != SessionLock::Outcome::Acquired) continue;
       const std::filesystem::path autosavePath = s.file(autosaveFileName(id));
       const std::filesystem::path metaPath = s.file(autosaveMetaFileName(id));
       // Look again under the lock: the session may have finished between the listing and now.
@@ -1001,6 +1135,27 @@ std::size_t AutosaveSession::scan() {
       }
       s.held.push_back(Impl::Held{std::move(candidate), std::move(lock)});
     }
+
+#ifndef _WIN32
+    // E17 1A.8: a starting-<id>.lock left by a crash before its name was removed. One that
+    // is old enough and whose flock is free is deleted, so leftovers do not pile up; a young one
+    // may be an instance starting right now, and a held one is in use. Neither is ever offered.
+    for (const std::filesystem::path& path : starting) {
+      std::error_code timeError;
+      const auto written = std::filesystem::last_write_time(path, timeError);
+      if (timeError) continue;
+      const double age = std::chrono::duration<double>(
+                             std::filesystem::file_time_type::clock::now() - written)
+                             .count();
+      if (!(age >= kStartingLeftoverSeconds)) continue;
+      SessionLock lock;
+      std::string lockError;
+      if (lock.acquire(path, lockError, &s.lockHook) != SessionLock::Outcome::Acquired) continue;
+      lock.releaseAndRemove(path);
+    }
+#else
+    (void)starting;
+#endif
     std::stable_sort(s.held.begin(), s.held.end(), [](const Impl::Held& a, const Impl::Held& b) {
       if (a.candidate.savedAt != b.candidate.savedAt) return a.candidate.savedAt > b.candidate.savedAt;
       return a.candidate.sessionId > b.candidate.sessionId;
@@ -1048,9 +1203,10 @@ void AutosaveSession::discardCandidate(const std::string& sessionId) {
     std::filesystem::directory_iterator dir(s.directory, iterationError);
     const std::filesystem::directory_iterator end;
     for (; !iterationError && dir != end; dir.increment(iterationError)) {
-      const auto u8name = dir->path().filename().u8string();
-      const std::optional<SessionFileName> parsed =
-          parseSessionFileName(std::string(u8name.begin(), u8name.end()));
+      // One entry whose name cannot be converted is skipped alone (E17 1A.8).
+      const std::optional<std::string> name = entryName(*dir);
+      if (!name.has_value()) continue;
+      const std::optional<SessionFileName> parsed = parseSessionFileName(*name);
       if (parsed && parsed->sessionId == sessionId && parsed->kind == SessionFileKind::Leftover &&
           isRegularFile(dir->path())) {
         removeQuietly(dir->path());
@@ -1112,6 +1268,7 @@ bool AutosaveSession::adoptCandidate(const std::string& sessionId, const std::st
     return false;
   }
   s.lastKey = recoveredKey;
+  s.ownFilesMayExist = true;
   discardCandidate(sessionId);  // its autosave is gone; removes its meta, leftovers and lock
   return true;
 }
@@ -1130,6 +1287,10 @@ AutosaveTickResult AutosaveSession::tick(const AutosaveTickInputs& inputs) {
   }
   if (!inputs.modified || !inputs.modified()) {
     s.nextCheck = inputs.now + kRecheckSeconds;
+    // E17 1A.8, finding safety-3: back at the saved state (an undo), so an autosave of an edited
+    // state must not be offered after a crash. Nothing is queued or in flight here (checked
+    // above, and only this thread queues), so the delete neither races a write nor waits.
+    if (s.ownFilesMayExist) s.removeOwnFiles();
     return AutosaveTickResult::Clean;
   }
   const std::string key = inputs.documentKey ? inputs.documentKey() : std::string();
@@ -1158,6 +1319,7 @@ AutosaveTickResult AutosaveSession::tick(const AutosaveTickInputs& inputs) {
   job.metaPath = pathToUtf8(s.file(autosaveMetaFileName(s.sessionId)));
   s.nextCheck = inputs.now + job.intervalSeconds;
   s.lastKey = key;
+  s.ownFilesMayExist = true;
   {
     std::lock_guard<std::mutex> lock(s.mutex);
     s.queued = std::move(job);
@@ -1186,10 +1348,7 @@ void AutosaveSession::discardOwnAutosave() {
   Impl& s = *impl_;
   if (!s.enabled) return;
   s.drainWriter();
-  // The autosave first, then the meta: a scan never sees a meta paired with a stale autosave.
-  removeQuietly(s.file(autosaveFileName(s.sessionId)));
-  removeQuietly(s.file(autosaveMetaFileName(s.sessionId)));
-  s.lastKey.reset();
+  s.removeOwnFiles();
 }
 
 void AutosaveSession::finish() {
@@ -1199,7 +1358,9 @@ void AutosaveSession::finish() {
     return;
   }
   discardOwnAutosave();
+  // The lock last (spec 1A; [F] ruling 59 (b)).
   s.ownLock.releaseAndRemove(s.file(autosaveLockFileName(s.sessionId)));
+  s.deleted(kDeletedLock);
   releaseAllCandidates();
   s.stopWorker();
   s.enabled = false;
@@ -1208,6 +1369,71 @@ void AutosaveSession::finish() {
 void AutosaveSession::setWriterHookForTest(std::function<void()> hook) {
   std::lock_guard<std::mutex> lock(impl_->mutex);
   impl_->writerHook = std::move(hook);
+}
+
+void AutosaveSession::setDeleteHookForTest(std::function<void(int step)> hook) {
+  impl_->deleteHook = std::move(hook);
+}
+
+void AutosaveSession::setLockHookForTest(std::function<void(const std::filesystem::path& path)> hook) {
+  impl_->lockHook = std::move(hook);
+}
+
+// ---- The shell's autosave bindings (E17 1A.8, moved from window_app.cpp) --------------------
+
+AutosaveTickResult tickWindowAutosave(AutosaveSession& autosave, const cryo::app::AppState& app,
+                                      const WindowDocumentSession& document,
+                                      const std::optional<std::string>& recoveredFrom, double now,
+                                      bool itemActive, bool documentEditOpen) {
+  AutosaveTickInputs inputs;
+  inputs.now = now;
+  // A gesture whose document edit is still open (a drag on the canvas) counts as an active item.
+  inputs.itemActive = itemActive || documentEditOpen;
+  // Modified is the document key against the last save or load (E17 rulings 13 and 49); an
+  // uncommitted transient draft is not in the autosave, so it does not count here.
+  inputs.modified = [&app]() { return app.documentDirty(); };
+  inputs.documentKey = [&app]() { return app.documentKey(); };
+  inputs.serialize = [&app]() { return app.serializeDesignCopy(); };
+  inputs.originalPath =
+      document.activeDocumentPath.has_value() ? document.activeDocumentPath : recoveredFrom;
+  return autosave.tick(inputs);
+}
+
+bool recoverWindowAutosave(AutosaveSession& autosave, cryo::app::AppState& app,
+                           WindowDocumentSession& document,
+                           std::optional<std::string>& recoveredFrom, const std::string& sessionId,
+                           std::string& error, std::string& adoptError) {
+  adoptError.clear();
+  const auto& candidates = autosave.candidates();
+  const auto candidate =
+      std::find_if(candidates.begin(), candidates.end(),
+                   [&](const RecoveryCandidate& c) { return c.sessionId == sessionId; });
+  if (candidate == candidates.end()) {
+    error = "Recover: the autosave is no longer available";
+    return false;
+  }
+  const std::optional<std::string> originalPath = candidate->originalPath;
+  std::string bytes;
+  if (!autosave.readCandidate(sessionId, bytes, error)) {
+    error = "Recover: " + error;
+    return false;
+  }
+  const cryo::app::AppState::LoadResult loaded = app.loadDesign(bytes);
+  if (!loaded.ok) {
+    error = "Recover: the autosave cannot be opened: " + loaded.error;
+    return false;
+  }
+  app.markDocumentUnsaved();
+  document.activeDocumentPath.reset();
+  recoveredFrom = originalPath;
+  autosave.discardOwnAutosave();  // the replaced design's autosave goes, as on every replace
+  // The design is recovered; only the hand-over of its autosave can fail here. The candidate then
+  // stays on disk and is offered again at the next launch.
+  (void)autosave.adoptCandidate(sessionId, app.documentKey(), adoptError);
+  // One design at a time: any other candidate is left for a later launch (Later).
+  autosave.releaseAllCandidates();
+  error.clear();
+  return true;
 }
 
 }  // namespace cryostudio
