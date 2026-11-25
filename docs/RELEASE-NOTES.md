@@ -13,10 +13,11 @@ copy has a single place to read from.
   carries the guides (E17 1D.2, 1D.3, 1D.1 and 1D.5, native app only).** The window has a **Help**
   menu with **Getting started guide**, **Exporting from SolidWorks** and two feedback forms,
   **Report a usability problem…** and **I went back to SolidWorks or ANSYS…**. In a release
-  package, the two guides open from the `docs` folder beside `cryostudio.exe`; `release.ps1` now
-  copies `docs/user/*.md` there and stops if either guide is missing. From a build tree, where no
-  `docs` folder sits beside the exe, they open the GitHub pages, and the two forms open in the
-  browser. **Help** > **About / Credits** shows a first line, `Release: Cryo Studio <version>
+  package, the two guides open from the `docs` folder beside `cryostudio.exe` when Windows has a
+  program for `.md` files, and as GitHub pages when it has none; `release.ps1` now copies
+  `docs/user/*.md` there and stops if either guide is missing. From a build tree, where no `docs`
+  folder sits beside the exe, they open the GitHub pages, and the two forms open in the browser.
+  **Help** > **About / Credits** shows a first line, `Release: Cryo Studio <version>
   (<commit>)`, followed by the package name from `RELEASE.json` when one sits beside the exe, with a
   **Copy release line** button for the forms' version field. The `RELEASE.json` note now says what
   the package needs: the window needs a Vulkan driver (without one it prints `fatal:` and exits),
