@@ -18,7 +18,8 @@
        (consumed via the exe-relative SPIR-V lookup, vk/context.cpp resolveSpvDir) +
        third-party MANIFEST + THIRD-PARTY-NOTICES.txt (aggregated verbatim license texts,
        generate-third-party-notices.mjs — fail-closed) + the project LICENSE and NOTICE
-       + the gate ledgers + RELEASE.json, then zips it.
+       + docs/ (docs/user/*.md, flat; Help opens them from there) + the gate ledgers +
+       RELEASE.json, then zips it.
     5. DELETES the temp clone, then smokes the PACKAGED exe on a GPU plate solve — the baked
        SPIR-V default (an absolute path into the now-deleted clone) is gone, so exit 0 proves
        the exe-relative lookup carried the release. Exit 125 (GPU degraded) FAILS the lane on
@@ -164,6 +165,16 @@ Copy-Item (Join-Path $src 'NOTICE') (Join-Path $pkg 'NOTICE.txt')
 Step 'aggregating third-party license texts -> THIRD-PARTY-NOTICES.txt'
 node (Join-Path $src 'scripts\generate-third-party-notices.mjs') --dir $src --out (Join-Path $pkg 'THIRD-PARTY-NOTICES.txt')
 if ($LASTEXITCODE -ne 0) { Fail 'generate-third-party-notices failed (missing license text in the clone?)' }
+# User guides: Help > Getting started guide / Exporting from SolidWorks open <exeDir>\docs\<name>.md
+# (resolveHelpTarget, native/apps/cryostudio/ui/help_links.cpp); flat, no subfolders. Fail closed if absent.
+Step 'copying docs\user -> docs'
+$userDocs = @(Get-ChildItem -Path (Join-Path $src 'docs\user') -Filter '*.md' -File -ErrorAction SilentlyContinue)
+foreach ($need in 'getting-started.md', 'solidworks-export.md') {
+  if (-not ($userDocs | Where-Object { $_.Name -eq $need })) { Fail "docs\user\$need is missing in the clone" }
+}
+$docsDir = Join-Path $pkg 'docs'
+New-Item -ItemType Directory -Force $docsDir | Out-Null
+$userDocs | Copy-Item -Destination $docsDir
 $release = [ordered]@{
   name      = $pkgName
   version   = $Version
@@ -172,7 +183,7 @@ $release = [ordered]@{
   date      = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ssK')
   toolchain = 'w64devkit GCC (dev-w64devkit-full preset, CoolProp ON, GPU ON)'
   gates     = 'full ctest (gpu labels included) + run-gpu-gates + cryoparity cpu/gpu --check-determinism; ledgers in reports/'
-  notes     = 'Portable: cryostudio.exe resolves shaders/compiled next to itself (vk/context.cpp resolveSpvDir). Vulkan optional - solves degrade to the CPU engine without a shaderFloat64 device.'
+  notes     = 'Portable: cryostudio.exe resolves shaders/compiled next to itself (vk/context.cpp resolveSpvDir). The window needs a Vulkan driver (without one it prints fatal: and exits). Solves run on the CPU by default; the Plate Lab toggle GPU (Vulkan f64) is off by default and needs a shaderFloat64 device.'
 }
 $release | ConvertTo-Json | Out-File -FilePath (Join-Path $pkg 'RELEASE.json') -Encoding utf8
 $zip = Join-Path $pkgRoot "$pkgName.zip"
