@@ -24,6 +24,13 @@ and engine-versioned fixtures. The durable cross-product contract is design-file
 native must keep reading web-authored v5 files and preserve keys it does not model. The binding
 policy and transitional legacy-gate rules live in `AGENTS.md` / `CLAUDE.md`.
 
+## User guides
+
+For engineers using the native app (`cryostudio.exe`). They also open from the app's **Help** menu.
+
+- [Getting started](docs/user/getting-started.md) — download, start and solve a liquid cold plate from the Waterblock template in about 15 minutes.
+- [Exporting from SolidWorks](docs/user/solidworks-export.md) — STL export settings, orientation and bodies the importer reads correctly.
+
 ## Architecture
 
 - [`docs/SCOPE-STATUS.md`](docs/SCOPE-STATUS.md) — current scope and supersession ledger; use it
