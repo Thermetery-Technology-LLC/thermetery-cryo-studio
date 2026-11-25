@@ -6,8 +6,8 @@ This guide takes you from download to a solved liquid cold plate in about 15 min
 
 1. Download the newest `cryostudio-<version>-<commit>.zip` from the Releases page of the Cryo Studio GitHub repository.
 2. Right-click the zip, choose *Properties*, tick *Unblock* if shown, click *OK*.
-3. Unzip it to a folder you can write to, for example `C:\Tools\CryoStudio`. Keep the `shaders` and `docs` folders and `RELEASE.json` next to `cryostudio.exe`.
-4. Double-click `cryostudio.exe`. There is no installer. If SmartScreen says *Windows protected your PC*, click *More info*, then *Run anyway*.
+3. Unzip it to a folder you can write to. Keep the `shaders` and `docs` folders and `RELEASE.json` next to `cryostudio.exe`.
+4. Double-click `cryostudio.exe`. If SmartScreen says *Windows protected your PC*, click *More info*, then *Run anyway*.
 5. A console window opens beside the app. Leave it open.
 
 The window needs a Vulkan graphics driver. If it never appears, run `cryostudio.exe` from Command Prompt and read the line starting `fatal:`.
@@ -32,7 +32,7 @@ Click the **Plate Lab** tab. In the **Geometry** card, left column, open **Load 
 
 ### Solve
 
-Click **Run plate sim**, the full-width button at the end of the **Plate sim** card. Expect under a minute on a fast workstation. **Cancel plate job** above the centre view stops the run.
+Click **Run plate sim**, the full-width button at the end of the **Plate sim** card. **Cancel plate job** above the centre view stops the run.
 
 ### Read the result
 
@@ -54,28 +54,25 @@ Hand check: all 200 W leave in the water. Its temperature rise is the power divi
 
 ### Save and export
 
-Use **File** > **Save** (Ctrl+S) or **Save** in the top bar, which reads `Save*` while changes are unsaved. **Save As...**, **Open...** and **Open Recent** are in the same menu. The `.cryostudio.json` file embeds the geometry.
+Use **File** > **Save** (Ctrl+S) or **Save** in the top bar, which reads `Save*` while changes are unsaved. **Save As...**, **Open...** and **Open Recent** are in the same menu.
 
 **File** > **Export** writes the result you are looking at, for example **Plate summary (CSV)** or **Temperature field for ParaView (VTK)**. A greyed-out item has no result yet; hover it for the reason.
 
 ## 3. Your own plate
 
-- From CAD: export as in [Exporting from SolidWorks](solidworks-export.md). In **Plate Lab**, set **STL units**, click **Import STL…**, then check **Load face** and **Bounding box**.
-- From dimensions: click **New cold plate**, then **Parallel** or **Serpentine**. A **Cold plate parameters** card holds the dimensions, such as **Channel count** and **Cover thickness**. **Detach** frees the plate, loads and ports for manual editing; **Regenerate** rebuilds the plate from the card.
-
-Then:
-
-1. Edit the loads in the **Loads** card.
-2. In **Refrigerant channels**, tick **enable**, choose **Single-phase (waterblock)** and set the coolant.
-3. Click **Auto-propose ports**. It bands the two ends of the plate's longest horizontal axis; check that they cover your channel ends. To place one by hand, choose **Place inlet** or **Place outlet** in the toolbar of the centre view and click a plate face over a channel.
-4. Click **Run plate sim** and read the result as above.
+- From CAD: export as in [Exporting from SolidWorks](solidworks-export.md). In **Plate Lab**, set **STL units**, click **Import STL…**, then check **Load face** and **Bounding box**. Then:
+  1. Edit the loads in the **Loads** card.
+  2. In **Refrigerant channels**, tick **enable**, choose **Single-phase (waterblock)** and set the coolant.
+  3. Click **Auto-propose ports**, which bands the two ends of the longest horizontal axis; check they cover your channel ends. Or choose **Place inlet** or **Place outlet** in the centre view toolbar and click a plate face over a channel.
+  4. Click **Run plate sim**.
+- From dimensions: click **New cold plate**, then **Parallel** or **Serpentine**. A **Cold plate parameters** card holds the dimensions, such as **Channel count**. The generator sets the water and ports, so **Auto-propose ports**, **Place inlet** and **Place outlet** stay disabled. Edit the loads, then click **Run plate sim**. **Regenerate** rebuilds the plate from the card. To move a port by hand, click **Detach** first, then follow steps 3 and 4 above. On a serpentine with an even pass count, place the outlet by hand.
 
 ## 4. Cycle plus cold plate (outline)
 
 1. Top bar **Demos**: choose **R290 chiller, 1 kW cold plate**, then **▶ Run**.
 2. In **Plate Lab**, click **Use sample plate**. In **Refrigerant channels**: tick **enable**, choose **Two-phase (boiling refrigerant)**, set **Inlet state source** to **From cycle**, click **Auto-propose ports**.
 3. **Run plate sim**; compare **vs loop Q_evap** and **Mixed exit SH** with the cycle.
-4. Click **Apply duty + ΔP to loop**, then **▶ Run** again. In **Builder**, select the cold plate and tick **Link to Plate Lab**.
+4. Click **Apply duty + ΔP to loop**, then **▶ Run** again. Do not tick **Link to Plate Lab** afterwards: it overwrites the applied duty.
 
 ## 5. Help and feedback
 

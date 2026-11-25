@@ -70,6 +70,14 @@ std::optional<std::string> releaseName(const std::string& exeDir) {
   if (it == doc.end() || !it->is_string()) return std::nullopt;
   std::string name = it->get<std::string>();
   if (name.empty()) return std::nullopt;
+  // The name goes to the About line and the clipboard: one line of text, never a megabyte. A
+  // newline or an embedded NUL would split or cut it, and ImGui draws it every frame.
+  constexpr std::size_t kMaxNameBytes = 200;
+  if (name.size() > kMaxNameBytes) return std::nullopt;
+  for (const char ch : name) {
+    const unsigned char c = static_cast<unsigned char>(ch);
+    if (c < 0x20 || c == 0x7F) return std::nullopt;  // C0 controls (newline, NUL, tab) and DEL
+  }
   return name;
 }
 
