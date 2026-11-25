@@ -409,6 +409,60 @@ drop: its post-solve suction pin goes from −69907.4 to −69803.7 Pa
 `COOLANT_TABLE_CEILING` (`cryostudio::plate_e2e_coolant_ceiling` and
 `cryostudio::plate_e2e_loop_secondary_setpoint` pass unchanged).
 
+The values in this section were moved again by the E18 2D.8 amendment; the re-recorded values are
+in the next section.
+
+## E18 2D.8 amendment re-record — loop-fixture dumps (2026-11-24)
+
+The [F] amendments of 2026-11-24 to step 2D.8, inside the same single-phase engine
+`e7-sp-native-1.1.0` (it has not left the branch, so it is not bumped again). On the voxel grid the
+walls of the plate's inlet port regions now take the developed `h = Nu_{dev}\,k/D_{h,c}` instead of
+the entrance mean of bin 0 (see "Port regions" in `docs/design/sp-duct-model.md`). The section, the
+shape and the flux do not change, so the plate's drop moves only through its fluid properties, by
+0.5 to 1.3 Pa; the peak temperature rises by 0.15 to 0.26 K, and the cycle readout's last digits
+move. The loop lines, the supply state, the line drops, the Reynolds numbers, the freeze margins and
+the inventories keep their values. Same command as "E18 2D re-record", same machine (Linux aarch64,
+GCC 13.3, `dev-linux-gcc`), same per-environment status (E18 [F] ruling 8). Every 1-thread dump is
+byte-identical to its 4-thread dump (`cmp`). The heat arm is the curve fixture with
+`"heatToFluid": true` added after `"efficiency": 0.6`, as `plate_e2e_loop_secondary_curve.cmake`
+makes it.
+
+| Fixture | SHA-256 (1 thread == 4 threads) | Bytes | Verdict line |
+|---|---|---|---|
+| `plate-e15-loop-secondary-setpoint` | `7d6f621bb34b46fc5c772774542ae649cc75cf65cf661fb977333ec01bf048f7` | 834,820 | `ok=1 stations=1 dPCommon 34072.9 Pa totalDuty 200.0 W split it=0 … solves=1` |
+| `plate-e15-loop-secondary-ua` | `925e82eb3c196fe05ccbfcc81baf9f333c39f545eaa427fc8a7d7b57146e629a` | 836,191 | `ok=1 stations=1 dPCommon 39204.4 Pa totalDuty 200.0 W split it=0 … solves=3` |
+| `plate-e15-loop-secondary-cycle` | `3dba0a7af16be42c27debc595f9baed72c5f0500e16556ff3529d32734bd5469` | 835,628 | `ok=1 stations=1 dPCommon 38058.3 Pa totalDuty 200.0 W split it=0 … solves=6` |
+| `plate-e15-loop-secondary-curve` | `8d4c6aa50dfa6dda7d195632429dfc5747055077a7882e9be8608f79a671f013` | 835,036 | `ok=1 stations=1 dPCommon 30010.6 Pa totalDuty 200.0 W split it=0 … solves=40` |
+| curve, `heatToFluid: true` (the e2e heat arm) | `3b9f915ebed19298f94d264ba1d70ba51944590c746d4cded73140eff22cced7` | 835,617 | `ok=1 stations=1 dPCommon 29997.7 Pa totalDuty 200.0 W split it=0 … solves=40` |
+| `plate-e13-loop-series-e0` | `55ba4737c2eb9b73418d18b9f91344cbd842a10d5019e8d54ced2d729fa789e0` | 1,189,341 | unchanged: the E0 stations run no channel march |
+| `plate-e13-loop-2x1` | `0b0cf7f852dcad7815228a778e3470a1ff3885425f7768cd4ab286279a6904dc` | 1,435,328 | unchanged: two-phase R134a |
+
+**Walkthrough values** (before is the 2D.8 re-record above, after is these dumps; a row not listed
+here did not move at its printed precision):
+
+| Quantity | Setpoint −15 °C | UA 1.2 kW/K at −22 °C | R404A fromCycle |
+|---|---|---|---|
+| Peak T (`Tmax`) | 282.41 → 282.56 K | 277.13 → 277.39 K | 278.31 → 278.54 K |
+| Plate ΔP (`dPCommon`) | 34072.4 → 34072.9 Pa (34.1 kPa) | 39203.2 → 39204.4 Pa (39.2 kPa) | 38057.0 → 38058.3 Pa (38.1 kPa) |
+| Cycle (apply and re-solve) | — | — | `mediumInletT` 252.98060038978156 → 252.98051611527669 K, Te 251.89658696092368 → 251.89650777850542 K, COP 2.5374292735197441 → 2.5374238193263947, seam `6.866 \times 10^{-8}` → `6.895 \times 10^{-8}` OK |
+
+The plate ΔP parts of channel 0 (10.15 / 23.92 / 0.00, 15.23 / 23.98 / 0.00 and 14.01 / 24.05 /
+0.00 kPa), the closure iterations (1, 3, 6), the pump ΔP and power (80.5 kPa / 40.3 W, 89.7 kPa /
+44.9 W, 87.7 kPa / 43.9 W) and the supply and return pressures keep their printed values.
+
+Pump-curve demo (before is the 2D.8 re-record above; rows not listed keep their values):
+
+| Quantity | `heatToFluid` absent | `heatToFluid: true` |
+|---|---|---|
+| Operating flow | 0.5871658 → 0.5871640 kg/s | 0.5872476 → 0.5872457 kg/s |
+| Head (`pumpCurveDP`) / system `pumpDP` | 70356.80 → 70357.20 / 70357.20 Pa | 70338.81 → 70339.21 / 70339.21 Pa |
+| Sink duty | 199.9992 → 199.9981 W | 253.9584 → 253.9575 W (`pumpHeatW` 53.9593 → 53.9595 W) |
+
+The curve e2e's floor arm moves with the plate: its post-solve suction pin goes from −69803.7 to
+−69804.6 Pa (`plate_e2e_loop_secondary_curve.cmake`). No station carries
+`CHANNEL_SPLIT_NOT_CONVERGED`, `splitConverged` is `true` in all seven dumps, and none carries a
+warning.
+
 ## M5 (ζ) — loop panel
 
 Built by E18 spec 2F ([2F-coolant-loop-panel.md](../specs/2F-coolant-loop-panel.md)), steps 2F.1
@@ -471,7 +525,8 @@ screen in the "On screen" column, with the date, the build commit and the machin
 value" column comes from the CLI on Linux aarch64 at the 2F.8 tree (E18 [F] ruling 8: a
 per-environment value); it is what the panel should show, and nobody has seen it on screen. E18
 2D.8 re-recorded every value at its tree: the step 3 pump row and the three step 6 numbers moved
-(each row says so), and every other value is unchanged.
+(each row says so), and every other value is unchanged. The 2D.8 amendment moved the three step 6
+numbers again (each row says so); the step 3 pump row keeps its printed value.
 
 1. Open `native/tests/fixtures/plate-e15-loop-secondary-setpoint.design.json`, then Plate Lab.
 2. Read the Loop card's sections.
@@ -499,14 +554,14 @@ per-environment value); it is what the panel should show, and nobody has seen it
 | 4 | −36 °C: run | runs; `COOLANT_FREEZE_MARGIN` ("sits only 2.975 K above the fluid's freezing point 234.174997 K (advisory band 5 K)"); both lines `LINE_LAMINAR` (Re 2128 / 2141), so the Reynolds row is a warning | not run |
 | 4 | −40 °C: Run | refused before any solve: `COOLANT_BELOW_FREEZE`, "the chiller setpoint 233.150000 K is at or below the fluid's freezing point 234.174997 K — the loop would be frozen." | not run |
 | 5 | Setpoint after Ctrl+Z | −15 °C | not run |
-| 6 | Evaporator Medium inlet | 252.981 K (`mediumInletT` 252.98060038978156 K, moved by E18 2D.8 from 252.98058457107925 K; `mediumFlowCapacity` 1739.52 W/K) | not run |
-| 6 | Re-solved Te | 251.897 K (251.89658696092368 K, moved by E18 2D.8 from 251.89657209831239 K) | not run |
-| 6 | COP | 2.537 (2.5374292735197441, moved by E18 2D.8 from 2.5374282497615361) | not run |
+| 6 | Evaporator Medium inlet | 252.981 K (`mediumInletT` 252.98051611527669 K, moved by the E18 2D.8 amendment from 252.98060038978156 K, by E18 2D.8 from 252.98058457107925 K; `mediumFlowCapacity` 1739.52 W/K) | not run |
+| 6 | Re-solved Te | 251.897 K (251.89650777850542 K, moved by the E18 2D.8 amendment from 251.89658696092368 K, by E18 2D.8 from 251.89657209831239 K) | not run |
+| 6 | COP | 2.537 (2.5374238193263947, moved by the E18 2D.8 amendment from 2.5374292735197441, by E18 2D.8 from 2.5374282497615361) | not run |
 
 Headless commands, from the repository root on the binary the native gate built: steps 3 and 6 are
 the "E18 2D re-record" command above on the setpoint and cycle fixtures (step 6 adds
 `--apply-loop-to-evaporator`, which applies, re-solves the cycle and checks the energy seam:
-`seam=6.527e-08 OK`; `seam=6.866e-08 OK` after E18 2D.8). Step 4 runs copies of the setpoint fixture with `supplyT` 237.15 K and
+`seam=6.527e-08 OK`; `seam=6.866e-08 OK` after E18 2D.8, `seam=6.895e-08 OK` after its amendment). Step 4 runs copies of the setpoint fixture with `supplyT` 237.15 K and
 233.15 K. Step 2's numbers are the fixture's fields and the dump's `freezeT`; how the panel words
 them is untested.
 

@@ -34,7 +34,7 @@ gives different single-phase h and pressure drop in the two apps, by policy (D-E
 | --- | --- |
 | Duct shape, section between the ports and leg count (`ductSectionFromVoxels`, `ductShapeFromSection`), friction, port loss, Nusselt correlations, uncertainty constants, tooltip text | `native/libs/plate/include/cryo/plate/channels/singlePhase/duct.hpp`, `src/channels/singlePhase/duct.cpp` |
 | Momentum march (friction, ports, acceleration, the pressure floor; `channelFlux`) | `src/channels/singlePhase/march.cpp` |
-| h field (bin-mean laminar entrance value, transition; `channelG`) | `src/channels/singlePhase/hField.cpp` |
+| h field (bin-mean laminar entrance value, transition; `channelG`; the developed h of the inlet port region's walls, `inletPortFace` and `singlePhaseDuctNuDeveloped`) | `src/channels/singlePhase/hField.cpp`, `duct.cpp` |
 | Uniform orchestrator (section between the ports, legs, `SP_PARALLEL_LEGS`, channel flux, `dPParts`) | `src/channels/singlePhase/couple.cpp` |
 | Adaptive orchestrator (`A_c = V/L`, one leg, per-bin flux, `dPParts`, `channelsEngineVersion`) | `src/adaptive_channels.cpp` |
 | `SP_PARALLEL_LEGS` factory and registration | `src/channels/singlePhase/warnings.cpp`, `native/libs/core/src/warnings_registry.cpp` |
@@ -168,6 +168,8 @@ returns `h = Nu\,k/D_h`, with `Re = G\,D_h/\mu` at the channel flux `G_c` on Uni
 `SinglePhaseFieldPack::channelG`) and the march's per-bin G on Adaptive. `D_h` is the bin's, so Nu,
 Re and h share one length; `DuctShape` has no
 diameter of its own ([F] ruling 30(a): the spec's five-argument form is a sixth argument short).
+On Uniform the walls of the inlet port region are the exception: they take the developed
+`h = Nu_{dev}\,k/D_{h,c}` (2D.8 amendment; see "Port regions" under Edge cases).
 
 - Bin-mean Lévêque term, scaled by wall shear (Shah and London 1978; Muzychka and Yovanovich):
   `Nu_{Lev} = 1.302\left(\frac{fRe_D}{64}\right)^{1/3}(D_h\,Re\,Pr)^{1/3}\,\frac{1.5\,(x_b^{2/3} - x_a^{2/3})}{x_b - x_a}`.
@@ -219,11 +221,48 @@ its Re floor; `x_b \leq 0` gives `+\infty` on every Re branch (the entrance sing
 - What is no longer followed on Uniform (2D.8): a channel whose section truly changes along its
   length runs at its median section, and the friction of a header narrower than its legs is
   under-predicted; header, turn, contraction and expansion losses are not modelled (follow-up 2D-B).
-- Port regions (2D.8, accepted by [F]): the walls inside a port box sit at `s = 0`, so all of
-  them take bin 0's entrance h; this is what a port region means in this model. With the channel
-  flux, a deeper inlet box raises the mean h and lowers the peak temperature: on the sample plate at 200 W the peak falls 1.40 K from a one-layer to a five-layer
-  inlet box (1.08 K before 2D.8). The section, the shape, the port loss and the per-bin friction and
-  h at equal distance from the port edge no longer move with the depth.
+- Port regions (2D.8 and its [F] amendments of 2026-11-24). Every inlet-port cell is a geodesic seed
+  at `s = 0`, so every wall face whose void cell is an inlet-port cell lies in bin 0: it reads bin
+  0's `T_f` and its heat goes to bin 0. On Uniform such a face takes the developed value
+  `h = Nu_{dev}\,k/D_{h,c}`, not bin 0's entrance mean. `Nu_{dev}` (`singlePhaseDuctNuDeveloped`,
+  beside `singlePhaseDuctNu` and built from the same blend) is the value the model's own Nu tends to
+  far downstream at the same Re and Pr: `Nu_{H1}` in laminar flow, and in the transition and in
+  turbulent flow the same blend and maximum with the laminar term at `Nu_{H1}`;
+  `Re = G_c D_{h,c}/\mu`, with bin 0's properties. The entrance profile is still measured from the
+  port edge. The outlet port region is unchanged: its faces lie at their own distance and read the
+  last bins. Adaptive has no such faces (its walls are binned by CAD axial position and no port cell
+  is a seed), and its results are unchanged byte for byte. The section, the shape, the port loss and
+  the per-bin friction and h at equal distance from the port edge do not move with the depth of a
+  port box.
+
+  Which numbers include the port-region faces: hMean (the channel table, the summary and the export)
+  and bin 0's mean h (`hBinMean[0]`, the first point of the h profile) are means over faces, so they
+  include the inlet port region's walls at the developed value. A deeper inlet box therefore lowers
+  hMean (sample plate at 200 W: 2001.2, 1982.0, 1964.4, 1947.6 and 1931.1 W/m²K for one to five
+  layers), while the peak falls slightly (below).
+
+  Residual. The depth of the inlet box still moves the peak, slightly and to the cool side. One more
+  layer moves the port edge one layer downstream; one slice of wall joins the port region at
+  `h_{dev}`, and the last slice of the entrance profile, at the outlet end, leaves it. The channel's
+  wall conductance changes by about `(h_{dev} - h(L))\,P\,\Delta x` per layer, which is negative
+  while the flow at the outlet is still developing and tends to zero once it is developed. On the 4
+  x 4 mm test bore of `plate::singlephase_unit` (1 mm voxels) the sum of face h falls by about 0.8 %
+  per layer, within 12 % of that expression (2 % and 1 % for the deeper steps), but the peak falls:
+  it sits at x = 44 mm, where the h rises by about 0.8 % per layer as the profile moves one layer
+  toward it. Measured: on the test bore -0.026 to -0.029 K per layer for a peak 15.7 K above the
+  inlet (-0.25 to -0.28 K per layer before the rule); on the sample plate at 200 W -0.015 to -0.019
+  K per layer from one to five layers, 340.737 to 340.669 K (-0.42 to -0.49 K per layer before); on
+  the reviewers' thick-port bores, inlet box 8 layers deeper and the outlet box too, 306.905 to
+  306.834 K (306.415 to 305.460 K before).
+
+  Cost against the first 2D.8 commits: on the sample plate at 200 W with a one-layer inlet box the
+  peak rises from 339.55 to 340.74 K and hMean falls from 2295.8 to 2001.2 W/m²K, because the
+  port-region walls no longer take the entrance value. The developed value is the lowest the model's
+  own correlation gives, so for those walls the model errs to the warm side.
+
+  Not adopted: measuring the entrance profile from the start of the port region. On the test bore it
+  makes the peak rise by 0.24 to 0.43 K per layer, a larger dependence on the depth of the box than
+  the one the rule removes.
 - Above Re 4000 the developing-flow friction term is off, and the laminar entrance value still
   floors h near the inlet.
 - Port losses can reach the pressure floor; the channel then raises the existing floor warning and
@@ -251,9 +290,10 @@ its Re floor; `x_b \leq 0` gives `+\infty` on every Re branch (the entrance sing
 
 On the single-phase Waterblock golden (`plate-sp-waterblock`: the five-bore sample plate, water at
 300 K and 0.02 kg/s, 200 W) the native self-golden at `e7-sp-native-1.1.0` against the web oracle:
-mean h 628.5 to 2405.7 W/m²K, peak temperature 367.20 to 324.77 K, Rjc 0.324 to 0.108 K/W, channel
+mean h 628.5 to 1982.2 W/m²K, peak temperature 367.20 to 326.42 K, Rjc 0.324 to 0.118 K/W, channel
 pressure drop 29.1 to 64.3 Pa (friction 34.2, ports 30.1, acceleration 0.03 Pa). These are the
-figures of record. At `e7-sp-native-1.0.0` they were 2277.6 W/m²K, 325.16 K, 0.110 K/W and 63.5 Pa
+figures of record, with the developed h on the inlet port region's walls (the 2D.8 amendment;
+before it, at the first 2D.8 commits, 2405.7 W/m²K, 324.77 K, 0.108 K/W and 64.3 Pa). At `e7-sp-native-1.0.0` they were 2277.6 W/m²K, 325.16 K, 0.110 K/W and 63.5 Pa
 (friction 30.5, ports 29.0, acceleration 3.9 Pa), with `A_c` 20.36 mm² and `\alpha = 0.70` from the
 two-layer inlet box where the bore is 20 mm² and `\alpha = 0.8`. The mixed exit temperature agrees to
 `2 \times 10^{-6}` K, because energy closure does not depend on the closure model.
