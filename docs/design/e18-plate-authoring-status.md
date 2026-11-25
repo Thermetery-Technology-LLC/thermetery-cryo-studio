@@ -5938,6 +5938,9 @@ autosave writer", and its check "Autosave creates no `*.cryoruns` file" need 1A.
 reserved for the owner's Windows machine and not built. No stand-in writer was written. Whichever
 of 1A.4 and 2E.3 merges second adds that case to `run_history_session_test.cpp` (consequence 1
 under "Execution environment and gates of record" in the E18 kickoff). The rest of test 7 passes.
+Superseded (2026-11-25, E17 1A.4, branch `agent/e17/1a.4-autosave`): the case is built in
+`cryostudio::run_history_session` (`autosaveWritesNoSidecar`) and runs; see the entry "2E.3 test 7,
+the autosave case (E17 1A.4)" at the end of this log.
 
 **Differences from the spec and the task text.**
 
@@ -8750,3 +8753,12 @@ Gates, on the committed tree:
 ### Wave 24, first merge on Linux aarch64 (2026-11-24)
 
 2F.9 merged with two E17 steps. Gates on the merged tree (`3f9f4cf1`): native 273 of 273 in the parallel run, and the Windows cross-compile. The race the step removes did not reproduce on demand (0 failures in 600 loaded runs before and after), so the evidence is the argument from the worker's code, which the reviewer checked.
+
+### 2E.3 test 7, the autosave case (E17 1A.4) — 2026-11-25, Windows
+
+Built by E17 step 1A.4 on branch `agent/e17/1a.4-autosave` (code commit `3c4c67e4`, test commit `3d4a6237`), on the owner's Windows machine. The evidence, the gates and what was not run are in the 1A.4 entry of `docs/design/e17-document-workflow-status.md`.
+
+- Case `autosaveWritesNoSidecar` in `native/apps/cryostudio/tests/run_history_session_test.cpp`, whose header comment now names it. A design path whose sidecar holds 2 records is adopted and 1 record appended (3 records). The history's 1A hooks are registered on a `DocumentSession`. An `AppState` made modified by `setAmbient(310.0, nullopt)` is autosaved through `AutosaveSession::tick`, with the state folder under the same temporary directory, and the write is waited for.
+- Checks: the autosave is queued and written, and the autosave file exists; "Autosave creates no *.cryoruns file" (one `*.cryoruns` file under the whole temporary directory, the adopted one, and none under the state folder); the adopted sidecar's bytes and the 3 in-memory records are unchanged.
+- Result: `cryostudio::run_history_session` passed (`2/3 Test #238: cryostudio::run_history_session ...   Passed    0.18 sec`), and passed again in the full battery.
+- Gate ε's other half, "neither headless paths ... write a sidecar", is not touched by this step.

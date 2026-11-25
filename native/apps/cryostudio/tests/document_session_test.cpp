@@ -1,16 +1,23 @@
 // ============================================================================================
-// document_session_test.cpp — spec 1A acceptance tests 6 (prompt, title and recent files)
-// and 7 (lifecycle hooks). Autosave-related tests land with 1A.4.
+// document_session_test.cpp — spec 1A acceptance tests 6 (prompt, title and recent files),
+// 7 (lifecycle hooks, with the autosave part from 1A.4) and 8 (autosave files, orphan rule and
+// delete ordering, E17 1A.4). Test 8 runs on Windows and POSIX alike (D-E17-12, [F] ruling 9).
 // ============================================================================================
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
+#include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifndef _WIN32
@@ -20,7 +27,10 @@
 
 #include <nlohmann/json.hpp>
 
+#include "cryo/app/app_state.hpp"
 #include "document_session.hpp"
+#include "plate_import.hpp"
+#include "window_startup.hpp"
 
 namespace {
 
@@ -863,6 +873,504 @@ void recentFiles() {
   staleEntryBeforePrompt(root);
 }
 
+// ---- E17 1A.4: autosave and recovery (spec 1A test 8, and the autosave part of test 7) ---------
+//
+// Everything here runs on Windows (CreateFileW share 0) and on POSIX (flock) alike, as D-E17-12
+// and [F] ruling 9 require: one process holds two sessions, and both locks are exclusive between
+// two opens in the same process (a share-0 handle; a flock on a second open file description).
+
+using cryostudio::AutosaveSession;
+using cryostudio::AutosaveTickInputs;
+using cryostudio::AutosaveTickResult;
+
+std::string readFileBytes(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+void writeFileBytes(const std::filesystem::path& path, const std::string& bytes) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out << bytes;
+}
+
+std::vector<std::string> fileNames(const std::filesystem::path& dir) {
+  std::vector<std::string> names;
+  std::error_code error;
+  for (std::filesystem::directory_iterator it(dir, error), end; !error && it != end;
+       it.increment(error)) {
+    names.push_back(utf8(it->path().filename()));
+  }
+  std::sort(names.begin(), names.end());
+  return names;
+}
+
+bool anyNameContains(const std::filesystem::path& dir, const std::string& part) {
+  for (const std::string& name : fileNames(dir))
+    if (name.find(part) != std::string::npos) return true;
+  return false;
+}
+
+bool waitUntil(const std::function<bool()>& done, int timeoutMs = 10000) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+  while (!done()) {
+    if (std::chrono::steady_clock::now() > deadline) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return true;
+}
+
+bool waitIdle(const AutosaveSession& session) {
+  return waitUntil([&] { return !session.writeInFlight(); });
+}
+
+// A scripted document: the dirty bit, the key and the bytes, with call counts.
+struct FakeDocument {
+  bool dirty{false};
+  std::string key{"k0"};
+  std::string bytes{"{\"version\":5}\n"};
+  int serializes{0};
+  int keys{0};
+  std::optional<std::string> originalPath{"/designs/a.cryostudio.json"};
+
+  AutosaveTickInputs at(double now, bool itemActive = false) {
+    AutosaveTickInputs in;
+    in.now = now;
+    in.itemActive = itemActive;
+    in.modified = [this] { return dirty; };
+    in.documentKey = [this] {
+      ++keys;
+      return key;
+    };
+    in.serialize = [this] {
+      ++serializes;
+      return bytes;
+    };
+    in.originalPath = originalPath;
+    return in;
+  }
+};
+
+// Test 8, scheduler and writer half: the interval, the four conditions, the write order, a delete
+// during a write, and the clean-exit delete order.
+void autosaveScheduler(const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  using namespace std::chrono_literals;
+  check(cryostudio::autosaveIntervalSeconds(0.0) == 60.0 &&
+            cryostudio::autosaveIntervalSeconds(1.2) == 60.0 &&
+            cryostudio::autosaveIntervalSeconds(2.0) == 100.0 &&
+            cryostudio::autosaveIntervalSeconds(-1.0) == 60.0 &&
+            cryostudio::autosaveIntervalSeconds(std::nan("")) == 60.0,
+        "interval is max(60 s, 50 x serialize time) (D-E17-1)");
+
+  const fs::path state = root / u8"autosave état 状態";
+  {
+    AutosaveSession off;
+    std::string error;
+    FakeDocument doc;
+    doc.dirty = true;
+    check(off.start({}, 0.0, error) && !off.enabled() && error.empty(),
+          "an empty state directory turns autosave off without an error");
+    check(off.tick(doc.at(1000.0)) == AutosaveTickResult::Disabled && doc.serializes == 0 &&
+              off.scan() == 0,
+          "a disabled session neither serializes nor scans");
+  }
+  check(!fs::exists(state), "a disabled session creates nothing");
+
+  AutosaveSession session;
+  std::string error;
+  check(session.start(state, 10.0, error) && session.enabled(), "autosave starts: " + error);
+  const fs::path dir = state / "autosave";
+  check(session.directory() == dir, "the autosave folder is <state>/autosave");
+  const std::string id = session.sessionId();
+  check(!id.empty() && id.find('-') != std::string::npos, "the session id is <pid>-<start time>");
+  const fs::path autosaveFile = dir / cryostudio::autosaveFileName(id);
+  const fs::path metaFile = dir / cryostudio::autosaveMetaFileName(id);
+  const fs::path lockFile = dir / cryostudio::autosaveLockFileName(id);
+  check(cryostudio::autosaveFileName(id) == "session-" + id + ".autosave.cryostudio.json" &&
+            cryostudio::autosaveMetaFileName(id) == "session-" + id + ".meta.json" &&
+            cryostudio::autosaveLockFileName(id) == "session-" + id + ".lock",
+        "the spec's file names");
+  check(fileNames(dir) == std::vector<std::string>{utf8(lockFile.filename())},
+        "a new session holds its lock and nothing else");
+#ifndef _WIN32
+  check((fs::status(dir).permissions() & fs::perms::all) == fs::perms::owner_all &&
+            (fs::status(state).permissions() & fs::perms::all) == fs::perms::owner_all,
+        "the state and autosave folders this app creates are private to their owner");
+#endif
+
+  FakeDocument doc;
+  check(session.tick(doc.at(30.0)) == AutosaveTickResult::NotDue && doc.keys == 0,
+        "nothing is due before the 60 s floor");
+  // E17 ruling 12: a plain launch is clean and never autosaves.
+  check(session.tick(doc.at(1000.0)) == AutosaveTickResult::Clean && doc.serializes == 0 &&
+            doc.keys == 0 && !fs::exists(autosaveFile),
+        "a clean design is never autosaved");
+  check(session.tick(doc.at(1000.5)) == AutosaveTickResult::NotDue,
+        "after an idle check the next waits kRecheckSeconds");
+  doc.dirty = true;
+  check(session.tick(doc.at(1001.5, true)) == AutosaveTickResult::Busy && doc.serializes == 0,
+        "no autosave while an item is active");
+  check(session.tick(doc.at(1001.5)) == AutosaveTickResult::Queued && doc.serializes == 1,
+        "a due, modified design with a new key is serialized once and queued");
+  check(waitIdle(session), "the writer finishes");
+  std::vector<cryostudio::AutosaveWriteReport> reports = session.takeReports();
+  check(reports.size() == 1 && reports[0].ok && reports[0].bytes == doc.bytes.size() &&
+            reports[0].intervalSeconds == 60.0,
+        "one report per autosave, with its bytes and interval");
+  check(readFileBytes(autosaveFile) == doc.bytes, "the autosave holds the serialized bytes");
+  const std::optional<cryostudio::AutosaveMeta> meta =
+      cryostudio::parseAutosaveMeta(readFileBytes(metaFile));
+  check(meta.has_value() && meta->originalPath == doc.originalPath && meta->savedAt.size() == 20 &&
+            meta->savedAt.back() == 'Z',
+        "the meta holds {originalPath, savedAt}");
+  check(!anyNameContains(dir, ".cryo-tmp-"), "a finished write leaves no temporary file");
+
+  check(session.tick(doc.at(1001.5 + 59.0)) == AutosaveTickResult::NotDue,
+        "the next autosave waits the interval");
+  check(session.tick(doc.at(1001.5 + 61.0)) == AutosaveTickResult::Unchanged &&
+            doc.serializes == 1,
+        "an unchanged key is not written again");
+  doc.key = "k1";
+  doc.bytes = "{\"version\":5,\"x\":1}\n";
+  check(session.tick(doc.at(1063.5)) == AutosaveTickResult::Queued && waitIdle(session) &&
+            readFileBytes(autosaveFile) == doc.bytes,
+        "a changed key is written at the next due tick");
+
+  // The interval follows the serialize time measured on this thread: 1.3 s gives at least 65 s.
+  doc.key = "k2";
+  AutosaveTickInputs slow = doc.at(2000.0);
+  slow.serialize = [&doc] {
+    std::this_thread::sleep_for(1300ms);
+    return doc.bytes;
+  };
+  check(session.tick(slow) == AutosaveTickResult::Queued && session.intervalSeconds() >= 65.0,
+        "a 1.3 s serialize sets an interval of at least 65 s");
+  check(waitIdle(session), "the writer finishes the slow autosave");
+  doc.key = "k3";
+  check(session.tick(doc.at(2064.0)) == AutosaveTickResult::NotDue,
+        "the adaptive interval delays the next autosave beyond 60 s");
+  check(session.tick(doc.at(2400.0)) == AutosaveTickResult::Queued && waitIdle(session),
+        "the next autosave fires once the adaptive interval has passed");
+  (void)session.takeReports();
+
+  // No autosave while a write is in flight.
+  std::atomic<bool> entered{false};
+  session.setWriterHookForTest([&entered] {
+    entered = true;
+    std::this_thread::sleep_for(500ms);
+  });
+  doc.key = "k4";
+  check(session.tick(doc.at(3000.0)) == AutosaveTickResult::Queued, "a held write is queued");
+  check(waitUntil([&] { return entered.load(); }), "the writer takes the held write");
+  doc.key = "k5";
+  const int before = doc.serializes;
+  check(session.writeInFlight() && session.tick(doc.at(5000.0)) == AutosaveTickResult::Busy &&
+            doc.serializes == before,
+        "no autosave while a write is in flight");
+  check(waitIdle(session), "the held write finishes");
+
+  // Test 8: delete during the write (500 ms writer delay). The delete waits for the write in
+  // flight, then deletes the autosave and the meta.
+  entered = false;
+  doc.key = "k6";
+  check(session.tick(doc.at(6000.0)) == AutosaveTickResult::Queued, "a second held write");
+  check(waitUntil([&] { return entered.load(); }), "the writer takes the second held write");
+  session.discardOwnAutosave();
+  check(!session.writeInFlight() && !fs::exists(autosaveFile) && !fs::exists(metaFile),
+        "no autosave file exists after the delete returns");
+  check(!anyNameContains(dir, ".cryo-tmp-"), "the delete leaves no .cryo-tmp-* file");
+  std::this_thread::sleep_for(700ms);
+  check(!fs::exists(autosaveFile) && !fs::exists(metaFile),
+        "the write that was in flight does not reappear after the delete");
+  check(fs::exists(lockFile), "the lock is held for the life of the session (D-E17-12)");
+  session.setWriterHookForTest({});
+  check(session.tick(doc.at(6200.0)) == AutosaveTickResult::Queued && waitIdle(session) &&
+            fs::exists(autosaveFile),
+        "after a delete the same key is written again at the next due tick");
+
+  // A serializer that throws queues nothing and reports the failure.
+  doc.key = "k7";
+  AutosaveTickInputs throwing = doc.at(7000.0);
+  throwing.serialize = []() -> std::string { throw std::runtime_error("encode failed"); };
+  (void)session.takeReports();
+  check(session.tick(throwing) == AutosaveTickResult::Failed && !session.writeInFlight(),
+        "a failed serialize queues nothing");
+  reports = session.takeReports();
+  check(reports.size() == 1 && !reports[0].ok &&
+            reports[0].error.find("encode failed") != std::string::npos,
+        "a failed serialize is reported");
+
+  // A clean exit deletes autosave, meta and lock.
+  session.finish();
+  check(fileNames(dir).empty(), "a clean exit deletes this session's autosave, meta and lock");
+  check(!session.enabled() && session.tick(doc.at(9000.0)) == AutosaveTickResult::Disabled,
+        "autosave is off after finish()");
+}
+
+// Test 7, the autosave part: an autosave runs no lifecycle hook and no save.
+void autosaveFiresNoHook(const std::filesystem::path& root) {
+  DocumentSession session;
+  FakeShell shell;
+  shell.record(session);
+  shell.path = "/designs/a.cryostudio.json";
+  shell.dirty = true;
+  AutosaveSession autosave;
+  std::string error;
+  check(autosave.start(root / "hook-state", 0.0, error), "hook test: autosave starts: " + error);
+  FakeDocument doc;
+  doc.dirty = true;
+  check(autosave.tick(doc.at(61.0)) == AutosaveTickResult::Queued && waitIdle(autosave),
+        "hook test: the autosave is written");
+  check(shell.log.empty() && shell.writes == 0 && shell.saveDialogs == 0 && shell.replaces == 0 &&
+            shell.dirty && shell.path == std::optional<std::string>("/designs/a.cryostudio.json"),
+        "an autosave logs no hook, writes no save and leaves the document as it was");
+  autosave.finish();
+}
+
+// One crashed session left in `state`: start, autosave `bytes`, then destroy (a crash leaves the
+// lock released and every file in place). Returns its id.
+std::string crashedSession(const std::filesystem::path& state, const std::string& bytes,
+                           const std::optional<std::string>& originalPath) {
+  // Two sessions started in the same millisecond of one process would share an id.
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  auto session = std::make_unique<AutosaveSession>();
+  std::string error;
+  if (!session->start(state, 0.0, error)) {
+    check(false, "crashed session: start: " + error);
+    return {};
+  }
+  FakeDocument doc;
+  doc.dirty = true;
+  doc.bytes = bytes;
+  doc.originalPath = originalPath;
+  check(session->tick(doc.at(61.0)) == AutosaveTickResult::Queued && waitIdle(*session),
+        "crashed session: its autosave is written");
+  const std::string id = session->sessionId();
+  session.reset();
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  return id;
+}
+
+bool sessionFilesExist(const std::filesystem::path& dir, const std::string& id) {
+  return std::filesystem::exists(dir / cryostudio::autosaveFileName(id)) &&
+         std::filesystem::exists(dir / cryostudio::autosaveMetaFileName(id)) &&
+         std::filesystem::exists(dir / cryostudio::autosaveLockFileName(id));
+}
+
+bool anySessionFile(const std::filesystem::path& dir, const std::string& id) {
+  return anyNameContains(dir, "session-" + id + ".");
+}
+
+// Test 8, recovery half: the orphan rule with the lock held and released, Recover (a real design
+// with its imported mesh, which also gives the serialize timing), Discard, Later, unpaired files
+// and their leftovers, and a lock that cannot be made.
+void autosaveRecovery(const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  const char* validation = std::getenv("CRYO_VALIDATION_DIR");
+  if (validation == nullptr || *validation == '\0') {
+    check(false, "CRYO_VALIDATION_DIR is set (ctest sets it for this test)");
+    return;
+  }
+  const fs::path designPath = fs::path(validation) / "designs" / "cpu-evap-import.design.json";
+  const fs::path meshPath = fs::path(validation) / "meshes" / "cpu-evap.stl";
+
+  cryo::app::AppState app(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+  cryostudio::WindowDocumentSession document;
+  std::string error;
+  check(cryostudio::openWindowDesign(app, document, utf8(designPath), error),
+        "recovery: open the validation design: " + error);
+  check(cryostudio::importStlIntoApp(app, utf8(meshPath), error),
+        "recovery: import the validation mesh: " + error);
+  check(app.documentDirty(), "recovery: the imported mesh makes the design modified");
+
+  // The serialize timing the step records (spec 1A step 4; handoff B17): serializeDesignCopy on
+  // the UI thread with the mesh imported, the median of five runs.
+  {
+    std::vector<double> ms;
+    std::size_t bytes = 0;
+    for (int i = 0; i < 5; ++i) {
+      const auto started = std::chrono::steady_clock::now();
+      bytes = app.serializeDesignCopy().size();
+      ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                             started)
+                       .count());
+    }
+    std::sort(ms.begin(), ms.end());
+    std::printf("autosave timing: cpu-evap-import.design.json + cpu-evap.stl: %zu bytes, "
+                "serializeDesignCopy median %.2f ms (min %.2f, max %.2f), interval %.0f s\n",
+                bytes, ms[2], ms.front(), ms.back(),
+                cryostudio::autosaveIntervalSeconds(ms[2] / 1000.0));
+  }
+
+  const fs::path state = root / "recovery-state";
+  const fs::path dir = state / "autosave";
+  const std::string keyBefore = app.documentKey();
+  auto sessionA = std::make_unique<AutosaveSession>();
+  check(sessionA->start(state, 0.0, error), "recovery: session A starts: " + error);
+  AutosaveTickInputs inputs;
+  inputs.now = 61.0;
+  inputs.modified = [&app] { return app.documentDirty(); };
+  inputs.documentKey = [&app] { return app.documentKey(); };
+  inputs.serialize = [&app] { return app.serializeDesignCopy(); };
+  inputs.originalPath = document.activeDocumentPath;
+  check(sessionA->tick(inputs) == AutosaveTickResult::Queued && waitIdle(*sessionA),
+        "recovery: session A autosaves the design with its mesh");
+  check(app.documentDirty() && app.documentKey() == keyBefore,
+        "an autosave leaves documentDirty() and the document key as they were (E17 ruling 13)");
+  const std::string idA = sessionA->sessionId();
+  const std::string autosaveBytes = readFileBytes(dir / cryostudio::autosaveFileName(idA));
+  check(!autosaveBytes.empty() && autosaveBytes == app.serializeDesignCopy(),
+        "the autosave holds serializeDesignCopy()'s bytes");
+  check(autosaveBytes.find("\"geometry\"") != std::string::npos,
+        "the autosave embeds the imported mesh");
+
+  // Scan from a second session while A holds its lock: 0 candidates, nothing touched.
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  AutosaveSession sessionB;
+  check(sessionB.start(state, 0.0, error), "recovery: session B starts: " + error);
+  check(sessionB.scan() == 0 && sessionFilesExist(dir, idA),
+        "0 candidates while the session's lock is held, and its files are untouched");
+
+  // A crashes: the lock is released and the files stay.
+  sessionA.reset();
+  check(sessionFilesExist(dir, idA), "a crash leaves autosave, meta and lock");
+  check(sessionB.scan() == 1 && sessionB.candidates().size() == 1 &&
+            sessionB.candidates()[0].sessionId == idA &&
+            sessionB.candidates()[0].originalPath == document.activeDocumentPath &&
+            !sessionB.candidates()[0].savedAt.empty(),
+        "1 candidate once the lock is released, with the meta's original path");
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    AutosaveSession sessionC;
+    check(sessionC.start(state, 0.0, error) && sessionC.scan() == 0,
+          "a second new instance cannot take an orphan the first holds");
+    sessionC.finish();
+  }
+  check(sessionFilesExist(dir, idA), "the held candidate is untouched by another scan");
+
+  // Recover.
+  std::string recoveredBytes;
+  check(sessionB.readCandidate(idA, recoveredBytes, error) && recoveredBytes == autosaveBytes,
+        "Recover reads the candidate's autosave: " + error);
+  cryo::app::AppState recovered(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+  const cryo::app::AppState::LoadResult loaded = recovered.loadDesign(recoveredBytes);
+  check(loaded.ok, "the recovered bytes load: " + loaded.error);
+  recovered.markDocumentUnsaved();
+  check(recovered.serializeDesignCopy() == recoveredBytes, "recovered bytes reserialize equal");
+  check(recovered.documentDirty(), "a recovered design reads modified until it is saved");
+  check(sessionB.adoptCandidate(idA, recovered.documentKey(), error),
+        "the recovered autosave becomes this session's: " + error);
+  check(!anySessionFile(dir, idA) && sessionB.candidates().empty(),
+        "after Recover no file of the crashed session remains");
+  const std::string idB = sessionB.sessionId();
+  const auto adoptedMeta =
+      cryostudio::parseAutosaveMeta(readFileBytes(dir / cryostudio::autosaveMetaFileName(idB)));
+  check(readFileBytes(dir / cryostudio::autosaveFileName(idB)) == recoveredBytes &&
+            adoptedMeta.has_value() && adoptedMeta->originalPath == document.activeDocumentPath,
+        "this session's autosave and meta now hold the recovered design and its original path");
+  AutosaveTickInputs recoveredInputs = inputs;
+  recoveredInputs.now = 61.0;
+  recoveredInputs.modified = [&recovered] { return recovered.documentDirty(); };
+  recoveredInputs.documentKey = [&recovered] { return recovered.documentKey(); };
+  recoveredInputs.serialize = [&recovered] { return recovered.serializeDesignCopy(); };
+  check(sessionB.tick(recoveredInputs) == AutosaveTickResult::Unchanged,
+        "the adopted autosave is not written again until the design changes");
+  sessionB.finish();
+  check(fileNames(dir).empty(), "a clean exit after Recover leaves nothing behind");
+
+  // Discard, with leftovers of an interrupted write.
+  const std::string idD = crashedSession(state, "{\"version\":5,\"d\":1}\n", std::nullopt);
+  const fs::path leftoverAutosave = dir / (cryostudio::autosaveFileName(idD) + ".cryo-tmp-123-4");
+  const fs::path leftoverMeta = dir / (cryostudio::autosaveMetaFileName(idD) + ".cryo-tmp-123-5");
+  writeFileBytes(leftoverAutosave, "partial");
+  writeFileBytes(leftoverMeta, "partial");
+  AutosaveSession sessionE;
+  check(sessionE.start(state, 0.0, error), "recovery: session E starts: " + error);
+  check(sessionE.scan() == 1 && sessionE.candidates()[0].sessionId == idD &&
+            !sessionE.candidates()[0].originalPath.has_value(),
+        "an Untitled crashed session is a candidate with no original path");
+  check(!fs::exists(leftoverAutosave) && !fs::exists(leftoverMeta),
+        "the scan deletes the .cryo-tmp-* leftovers of a session whose lock it took");
+  sessionE.discardCandidate(idD);
+  check(!anySessionFile(dir, idD) && !anyNameContains(dir, ".cryo-tmp-") &&
+            sessionE.candidates().empty(),
+        "Discard leaves no session files and no .cryo-tmp-* file");
+
+  // Later: the lock is released and the files stay for the next launch.
+  const std::string idF = crashedSession(state, "{\"version\":5,\"f\":1}\n", std::nullopt);
+  check(sessionE.scan() == 1, "a session that died after the first scan is found by a later one");
+  sessionE.releaseAllCandidates();
+  check(sessionE.candidates().empty() && sessionFilesExist(dir, idF),
+        "Later releases the candidate and leaves its files");
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    AutosaveSession sessionG;
+    check(sessionG.start(state, 0.0, error) && sessionG.scan() == 1,
+          "a candidate left for later is offered to the next session");
+    sessionG.finish();
+    check(sessionFilesExist(dir, idF), "finish() releases a held candidate without deleting it");
+  }
+
+  // Unpaired files of dead sessions and their leftovers are deleted; anything else is left alone.
+  writeFileBytes(dir / "session-777-1.autosave.cryostudio.json", "{}");
+  writeFileBytes(dir / "session-777-1.autosave.cryostudio.json.cryo-tmp-9-9", "{}");
+  writeFileBytes(dir / "session-778-2.meta.json", "{}");
+  writeFileBytes(dir / "session-779-3.lock", "");
+  writeFileBytes(dir / "notes.txt", "keep");
+  writeFileBytes(dir / "session-abc.lock", "keep");
+  writeFileBytes(dir / "session-780-4.meta.json", "{}");
+  fs::create_directory(dir / "session-780-4.autosave.cryostudio.json");
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    AutosaveSession sessionH;
+    check(sessionH.start(state, 0.0, error), "recovery: session H starts: " + error);
+    check(sessionH.scan() == 1 && sessionH.candidates()[0].sessionId == idF,
+          "unpaired sessions are not offered");
+    check(!anySessionFile(dir, "777-1") && !anySessionFile(dir, "778-2") &&
+              !anySessionFile(dir, "779-3"),
+          "unpaired files, their leftovers and lone locks are deleted");
+    check(fs::exists(dir / "notes.txt") && fs::exists(dir / "session-abc.lock"),
+          "files whose names are not session files are left alone");
+    check(fs::is_directory(dir / "session-780-4.autosave.cryostudio.json") &&
+              fs::exists(dir / "session-780-4.meta.json") &&
+              !fs::exists(dir / "session-780-4.lock"),
+          "a session with a non-file entry is left untouched (a damaged folder never blocks)");
+    sessionH.discardCandidate(idF);
+    sessionH.finish();
+  }
+
+  // A lock that cannot be made turns autosave and recovery off for the session.
+  const fs::path fileAsState = root / "state-is-a-file";
+  writeFileBytes(fileAsState, "occupied");
+  AutosaveSession blocked;
+  check(!blocked.start(fileAsState, 0.0, error) && !error.empty() && !blocked.enabled() &&
+            blocked.scan() == 0,
+        "a state folder that cannot be made disables autosave with an error");
+  const fs::path fileAsAutosave = root / "autosave-is-a-file";
+  fs::create_directories(fileAsAutosave);
+  writeFileBytes(fileAsAutosave / "autosave", "occupied");
+  AutosaveSession blocked2;
+  check(!blocked2.start(fileAsAutosave, 0.0, error) && !error.empty() && !blocked2.enabled(),
+        "an autosave entry that is not a folder disables autosave with an error");
+}
+
+void autosave() {
+  namespace fs = std::filesystem;
+  const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto root = fs::temp_directory_path() / ("cryostudio-autosave-test-" + std::to_string(suffix));
+  if (!fs::create_directory(root)) {
+    check(false, "create a fresh temporary autosave test root");
+    return;
+  }
+  struct Cleanup {
+    const fs::path& root;
+    ~Cleanup() { std::error_code ignored; fs::remove_all(root, ignored); }
+  } cleanup{root};
+  autosaveScheduler(root);
+  autosaveFiresNoHook(root);
+  autosaveRecovery(root);
+}
+
 }  // namespace
 
 int main() {
@@ -870,6 +1378,9 @@ int main() {
   titles();
   lifecycleHooks();
   recentFiles();
-  if (failures == 0) std::printf("document_session: prompt policy, titles, hooks and recent files pass\n");
+  autosave();
+  if (failures == 0) {
+    std::printf("document_session: prompt policy, titles, hooks, recent files and autosave pass\n");
+  }
   return failures == 0 ? 0 : 1;
 }

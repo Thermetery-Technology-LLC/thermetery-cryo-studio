@@ -4,13 +4,20 @@
 #include "document_session.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <exception>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <mutex>
+#include <stdexcept>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -22,6 +29,12 @@
 #ifdef DocumentEvent
 #undef DocumentEvent
 #endif
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace cryostudio {
@@ -418,6 +431,783 @@ std::string formatWindowTitle(const std::optional<std::string>& documentPath, bo
   if (modified) title += '*';
   title += " - Cryo Studio";
   return title;
+}
+
+// ============================================================================================
+// Autosave and recovery (E17 1A.4). See document_session.hpp for the rules.
+// ============================================================================================
+
+namespace {
+
+constexpr std::string_view kSessionPrefix = "session-";
+constexpr std::string_view kAutosaveSuffix = ".autosave.cryostudio.json";
+constexpr std::string_view kMetaSuffix = ".meta.json";
+constexpr std::string_view kLockSuffix = ".lock";
+constexpr std::string_view kTemporaryMarker = ".cryo-tmp-";  // writeProjectFileAtomic's names
+// A meta file larger than this was not written by this code: it is read as unreadable.
+constexpr std::uintmax_t kMetaMaxBytes = 64u * 1024u;
+// The design-file limit (cryo::app::kMaxGeometryFileBytes, which loadDesign also enforces).
+constexpr std::uintmax_t kAutosaveMaxBytes = 512ull * 1024ull * 1024ull;
+constexpr std::size_t kSessionIdMaxLength = 64;
+
+// Session ids are "<pid>-<start ms>": digits and '-' only. A name with any other id is never
+// treated as a session file, so the scan never deletes it.
+bool validSessionId(std::string_view id) {
+  if (id.empty() || id.size() > kSessionIdMaxLength) return false;
+  return std::all_of(id.begin(), id.end(),
+                     [](char c) { return (c >= '0' && c <= '9') || c == '-'; });
+}
+
+bool allDigits(std::string_view text) {
+  return !text.empty() &&
+         std::all_of(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; });
+}
+
+bool endsWith(std::string_view text, std::string_view suffix) {
+  return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
+}
+
+enum class SessionFileKind { Autosave, Meta, Lock, Leftover };
+
+struct SessionFileName {
+  std::string sessionId;
+  SessionFileKind kind{SessionFileKind::Autosave};
+};
+
+// "<pid>-<n>" after ".cryo-tmp-", as writeProjectFileAtomic names its temporary files.
+bool validTemporaryTail(std::string_view tail) {
+  const std::size_t dash = tail.find('-');
+  return dash != std::string_view::npos && allDigits(tail.substr(0, dash)) &&
+         allDigits(tail.substr(dash + 1));
+}
+
+std::optional<SessionFileName> parseSessionFileName(std::string_view name) {
+  if (name.substr(0, kSessionPrefix.size()) != kSessionPrefix) return std::nullopt;
+  std::string_view rest = name.substr(kSessionPrefix.size());
+  SessionFileKind kind = SessionFileKind::Autosave;
+  // A leftover is "<autosave or meta name>.cryo-tmp-<pid>-<n>".
+  if (const std::size_t marker = rest.find(kTemporaryMarker); marker != std::string_view::npos) {
+    if (!validTemporaryTail(rest.substr(marker + kTemporaryMarker.size()))) return std::nullopt;
+    rest = rest.substr(0, marker);
+    kind = SessionFileKind::Leftover;
+    if (!endsWith(rest, kAutosaveSuffix) && !endsWith(rest, kMetaSuffix)) return std::nullopt;
+  }
+  std::string_view suffix;
+  if (endsWith(rest, kAutosaveSuffix)) {
+    suffix = kAutosaveSuffix;
+  } else if (endsWith(rest, kMetaSuffix)) {
+    suffix = kMetaSuffix;
+    if (kind != SessionFileKind::Leftover) kind = SessionFileKind::Meta;
+  } else if (kind != SessionFileKind::Leftover && endsWith(rest, kLockSuffix)) {
+    suffix = kLockSuffix;
+    kind = SessionFileKind::Lock;
+  } else {
+    return std::nullopt;
+  }
+  const std::string_view id = rest.substr(0, rest.size() - suffix.size());
+  if (!validSessionId(id)) return std::nullopt;
+  return SessionFileName{std::string(id), kind};
+}
+
+// A regular file, not followed through a symbolic link.
+bool isRegularFile(const std::filesystem::path& path) {
+  std::error_code ignored;
+  return std::filesystem::symlink_status(path, ignored).type() ==
+         std::filesystem::file_type::regular;
+}
+
+void removeQuietly(const std::filesystem::path& path) {
+  std::error_code ignored;
+  std::filesystem::remove(path, ignored);
+}
+
+// Read a regular file of at most `limit` bytes. Never throws.
+bool readSmallFile(const std::filesystem::path& path, std::uintmax_t limit, std::string& bytes,
+                   std::string& error) {
+  try {
+    if (!isRegularFile(path)) {
+      error = "not a regular file";
+      return false;
+    }
+    std::error_code sizeError;
+    const auto size = std::filesystem::file_size(path, sizeError);
+    if (sizeError) {
+      error = sizeError.message();
+      return false;
+    }
+    if (size > limit) {
+      error = "the file is larger than " + std::to_string(limit) + " bytes";
+      return false;
+    }
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+      error = "cannot open the file";
+      return false;
+    }
+    bytes.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    if (input.bad()) {
+      error = "cannot read the file";
+      return false;
+    }
+    return true;
+  } catch (const std::exception& exception) {
+    error = exception.what();
+    return false;
+  }
+}
+
+std::string utcNowText() {
+  const std::time_t now = std::time(nullptr);
+  std::tm utc{};
+#ifdef _WIN32
+  if (gmtime_s(&utc, &now) != 0) return {};
+#else
+  if (gmtime_r(&now, &utc) == nullptr) return {};
+#endif
+  char text[32] = {0};
+  if (std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%SZ", &utc) == 0) return {};
+  return std::string(text);
+}
+
+std::string newSessionId() {
+#ifdef _WIN32
+  const unsigned long long processId = GetCurrentProcessId();
+#else
+  const unsigned long long processId = static_cast<unsigned long long>(getpid());
+#endif
+  const auto startMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::system_clock::now().time_since_epoch())
+                           .count();
+  return std::to_string(processId) + "-" + std::to_string(startMs < 0 ? 0 : startMs);
+}
+
+// One session's lock: held exclusively, or not at all. Move-only; destruction releases the lock
+// and leaves the file (a crashed process leaves exactly this).
+class SessionLock {
+ public:
+  enum class Outcome { Acquired, Busy, Failed };
+
+  SessionLock() = default;
+  SessionLock(const SessionLock&) = delete;
+  SessionLock& operator=(const SessionLock&) = delete;
+  SessionLock(SessionLock&& other) noexcept { swap(other); }
+  SessionLock& operator=(SessionLock&& other) noexcept {
+    if (this != &other) {
+      release();
+      swap(other);
+    }
+    return *this;
+  }
+  ~SessionLock() { release(); }
+
+  bool held() const {
+#ifdef _WIN32
+    return handle_ != INVALID_HANDLE_VALUE;
+#else
+    return fd_ >= 0;
+#endif
+  }
+
+  // Open (creating it when missing) and lock `path` exclusively without waiting. Busy: another
+  // holder (or, on POSIX, the name now points to a different file than the one locked).
+  Outcome acquire(const std::filesystem::path& path, std::string& error) {
+    release();
+#ifdef _WIN32
+    // Share mode 0 is the lock. Null security attributes: the handle is not inheritable. DELETE
+    // access lets releaseAndRemove mark the file for deletion before the handle closes.
+    const HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE, 0,
+                                      nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+      const DWORD code = GetLastError();
+      if (code == ERROR_SHARING_VIOLATION || code == ERROR_LOCK_VIOLATION) return Outcome::Busy;
+      error = std::error_code(static_cast<int>(code), std::system_category()).message();
+      return Outcome::Failed;
+    }
+    handle_ = handle;
+    return Outcome::Acquired;
+#else
+    // O_CLOEXEC: a child started by fork and exec (the zenity dialog) never inherits the lock.
+    // O_NONBLOCK: opening something that is not a regular file cannot block.
+    int fd = -1;
+    do {
+      fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NONBLOCK, 0600);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+      error = std::error_code(errno, std::generic_category()).message();
+      return Outcome::Failed;
+    }
+    int locked = -1;
+    do {
+      locked = ::flock(fd, LOCK_EX | LOCK_NB);
+    } while (locked != 0 && errno == EINTR);
+    if (locked != 0) {
+      const int code = errno;
+      ::close(fd);
+      if (code == EWOULDBLOCK) return Outcome::Busy;
+      error = std::error_code(code, std::generic_category()).message();
+      return Outcome::Failed;
+    }
+    // The holder before us may have unlinked the name between our open and our flock (it deletes
+    // a lock while holding it). Then we hold a lock on a file nobody can find: not the session's.
+    struct stat opened{};
+    struct stat named{};
+    if (::fstat(fd, &opened) != 0 || ::stat(path.c_str(), &named) != 0 ||
+        opened.st_dev != named.st_dev || opened.st_ino != named.st_ino ||
+        !S_ISREG(opened.st_mode)) {
+      ::close(fd);
+      return Outcome::Busy;
+    }
+    fd_ = fd;
+    return Outcome::Acquired;
+#endif
+  }
+
+  // Release and leave the file.
+  void release() {
+#ifdef _WIN32
+    if (handle_ != INVALID_HANDLE_VALUE) {
+      CloseHandle(handle_);
+      handle_ = INVALID_HANDLE_VALUE;
+    }
+#else
+    if (fd_ >= 0) {
+      ::close(fd_);
+      fd_ = -1;
+    }
+#endif
+  }
+
+  // Delete the file while it is still held, then release it, so no other process can find the
+  // name unlocked in between.
+  void releaseAndRemove(const std::filesystem::path& path) {
+    if (!held()) return;
+#ifdef _WIN32
+    FILE_DISPOSITION_INFO disposition{TRUE};
+    const BOOL marked = SetFileInformationByHandle(handle_, FileDispositionInfo, &disposition,
+                                                   sizeof(disposition));
+    release();
+    if (!marked) removeQuietly(path);
+#else
+    ::unlink(path.c_str());
+    release();
+#endif
+  }
+
+ private:
+  void swap(SessionLock& other) noexcept {
+#ifdef _WIN32
+    std::swap(handle_, other.handle_);
+#else
+    std::swap(fd_, other.fd_);
+#endif
+  }
+
+#ifdef _WIN32
+  HANDLE handle_{INVALID_HANDLE_VALUE};
+#else
+  int fd_{-1};
+#endif
+};
+
+struct WriteJob {
+  std::string bytes;
+  std::string metaBytes;
+  std::string autosavePath;  // UTF-8, for writeProjectFileAtomic
+  std::string metaPath;
+  double serializeMs{0.0};
+  double intervalSeconds{0.0};
+};
+
+double millisecondsSince(std::chrono::steady_clock::time_point start) {
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+      .count();
+}
+
+}  // namespace
+
+std::string autosaveFileName(const std::string& sessionId) {
+  return std::string(kSessionPrefix) + sessionId + std::string(kAutosaveSuffix);
+}
+
+std::string autosaveMetaFileName(const std::string& sessionId) {
+  return std::string(kSessionPrefix) + sessionId + std::string(kMetaSuffix);
+}
+
+std::string autosaveLockFileName(const std::string& sessionId) {
+  return std::string(kSessionPrefix) + sessionId + std::string(kLockSuffix);
+}
+
+double autosaveIntervalSeconds(double serializeSeconds) {
+  const double scaled = AutosaveSession::kSerializeFactor * serializeSeconds;
+  // NaN and negative times fall to the floor (the comparison is false for NaN).
+  return scaled > AutosaveSession::kFloorSeconds ? scaled : AutosaveSession::kFloorSeconds;
+}
+
+std::string autosaveMetaJson(const AutosaveMeta& meta) {
+  nlohmann::ordered_json json;
+  json["originalPath"] = meta.originalPath.has_value() ? nlohmann::ordered_json(*meta.originalPath)
+                                                       : nlohmann::ordered_json(nullptr);
+  json["savedAt"] = meta.savedAt;
+  return json.dump(2) + '\n';
+}
+
+std::optional<AutosaveMeta> parseAutosaveMeta(const std::string& bytes) {
+  const auto json = nlohmann::json::parse(bytes, nullptr, false);
+  if (!json.is_object()) return std::nullopt;
+  AutosaveMeta meta;
+  if (const auto it = json.find("originalPath"); it != json.end() && it->is_string()) {
+    meta.originalPath = it->get<std::string>();
+  }
+  if (const auto it = json.find("savedAt"); it != json.end() && it->is_string()) {
+    meta.savedAt = it->get<std::string>();
+  }
+  return meta;
+}
+
+struct AutosaveSession::Impl {
+  // Owned by the UI thread.
+  bool enabled{false};
+  std::string sessionId;
+  std::filesystem::path directory;
+  SessionLock ownLock;
+  struct Held {
+    RecoveryCandidate candidate;
+    SessionLock lock;
+  };
+  std::vector<Held> held;
+  std::vector<RecoveryCandidate> candidates;  // mirrors `held`, newest first
+  double nextCheck{0.0};
+  double lastSerializeSeconds{0.0};
+  std::optional<std::string> lastKey;
+
+  // Shared with the writer thread, under `mutex`.
+  mutable std::mutex mutex;
+  std::condition_variable wake;  // a job was queued, or stop
+  std::condition_variable idle;  // the job in flight finished
+  std::optional<WriteJob> queued;
+  bool inFlight{false};
+  bool stop{false};
+  bool writeFailed{false};  // a write failed since the last tick: the next one may rewrite
+  std::vector<AutosaveWriteReport> reports;
+  std::function<void()> writerHook;
+  std::thread worker;
+
+  std::filesystem::path file(const std::string& name) const { return directory / name; }
+
+  void rebuildCandidates() {
+    candidates.clear();
+    for (const Held& entry : held) candidates.push_back(entry.candidate);
+  }
+
+  std::vector<Held>::iterator findHeld(const std::string& id) {
+    return std::find_if(held.begin(), held.end(),
+                        [&](const Held& entry) { return entry.candidate.sessionId == id; });
+  }
+
+  void writerLoop() {
+    std::unique_lock<std::mutex> lock(mutex);
+    while (true) {
+      wake.wait(lock, [&] { return stop || queued.has_value(); });
+      if (stop) break;  // a queued write is dropped; nothing is in flight here
+      WriteJob job = std::move(*queued);
+      queued.reset();
+      inFlight = true;
+      const std::function<void()> hook = writerHook;
+      lock.unlock();
+
+      if (hook) hook();
+      AutosaveWriteReport report;
+      report.bytes = job.bytes.size();
+      report.serializeMs = job.serializeMs;
+      report.intervalSeconds = job.intervalSeconds;
+      const auto started = std::chrono::steady_clock::now();
+      std::string error;
+      // The autosave first, then the meta (spec 1A): a crash between them leaves an autosave with
+      // no meta, which the next scan treats as unpaired.
+      report.ok = cryo::app::writeProjectFileAtomic(job.autosavePath, job.bytes, error) &&
+                  cryo::app::writeProjectFileAtomic(job.metaPath, job.metaBytes, error);
+      report.writeMs = millisecondsSince(started);
+      report.error = std::move(error);
+
+      lock.lock();
+      inFlight = false;
+      if (!report.ok) writeFailed = true;
+      reports.push_back(std::move(report));
+      idle.notify_all();
+    }
+  }
+
+  void startWorker() {
+    stop = false;
+    worker = std::thread([this] { writerLoop(); });
+  }
+
+  void stopWorker() {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      stop = true;
+      queued.reset();
+    }
+    wake.notify_all();
+    if (worker.joinable()) worker.join();
+  }
+
+  // Drop the queued write and wait for the one in flight.
+  void drainWriter() {
+    std::unique_lock<std::mutex> lock(mutex);
+    queued.reset();
+    idle.wait(lock, [&] { return !inFlight; });
+  }
+};
+
+AutosaveSession::AutosaveSession() : impl_(std::make_unique<Impl>()) {}
+
+AutosaveSession::~AutosaveSession() {
+  impl_->stopWorker();
+  // The lock members close their handles without deleting anything.
+}
+
+bool AutosaveSession::start(const std::filesystem::path& stateDirectory, double now,
+                            std::string& error) {
+  error.clear();
+  Impl& s = *impl_;
+  if (s.enabled) return true;
+  if (stateDirectory.empty()) return true;
+  try {
+    const std::filesystem::path directory = stateDirectory / "autosave";
+    std::error_code existsError;
+    const bool stateExisted = std::filesystem::exists(stateDirectory, existsError);
+    std::error_code directoryError;
+    const bool created = std::filesystem::create_directories(directory, directoryError);
+    if (directoryError) {
+      error = "cannot create " + pathToUtf8(directory) + ": " + directoryError.message();
+      return false;
+    }
+    if (!std::filesystem::is_directory(directory, directoryError)) {
+      error = pathToUtf8(directory) + " is not a folder";
+      return false;
+    }
+#ifndef _WIN32
+    // Autosaves hold the design and the meta names its file: folders this app creates are
+    // private to their owner, as the recent list's folder is.
+    if (created) {
+      std::error_code permissionError;
+      if (!stateExisted) {
+        std::filesystem::permissions(stateDirectory, std::filesystem::perms::owner_all,
+                                     std::filesystem::perm_options::replace, permissionError);
+      }
+      std::filesystem::permissions(directory, std::filesystem::perms::owner_all,
+                                   std::filesystem::perm_options::replace, permissionError);
+    }
+#else
+    (void)created;
+    (void)stateExisted;
+#endif
+    const std::string id = newSessionId();
+    const std::filesystem::path lockPath = directory / autosaveLockFileName(id);
+    std::string lockError;
+    switch (s.ownLock.acquire(lockPath, lockError)) {
+      case SessionLock::Outcome::Acquired: break;
+      case SessionLock::Outcome::Busy:
+        error = "the session lock " + pathToUtf8(lockPath) + " is held by another process";
+        return false;
+      case SessionLock::Outcome::Failed:
+        error = "cannot create the session lock " + pathToUtf8(lockPath) + ": " + lockError;
+        return false;
+    }
+    s.sessionId = id;
+    s.directory = directory;
+    s.nextCheck = now + kFloorSeconds;
+    s.lastSerializeSeconds = 0.0;
+    s.lastKey.reset();
+    s.startWorker();
+    s.enabled = true;
+    return true;
+  } catch (const std::exception& exception) {
+    s.ownLock.release();
+    error = std::string("autosave folder: ") + exception.what();
+    return false;
+  }
+}
+
+bool AutosaveSession::enabled() const { return impl_->enabled; }
+
+const std::string& AutosaveSession::sessionId() const { return impl_->sessionId; }
+
+const std::filesystem::path& AutosaveSession::directory() const { return impl_->directory; }
+
+std::size_t AutosaveSession::scan() {
+  Impl& s = *impl_;
+  if (!s.enabled) return 0;
+  try {
+    struct Group {
+      bool autosave{false};
+      bool meta{false};
+      bool lock{false};
+      bool blocked{false};  // a session name that is not a regular file: leave the session alone
+      std::vector<std::filesystem::path> leftovers;
+    };
+    std::map<std::string, Group> groups;
+    std::error_code iterationError;
+    std::filesystem::directory_iterator it(s.directory, iterationError);
+    const std::filesystem::directory_iterator end;
+    for (; !iterationError && it != end; it.increment(iterationError)) {
+      const auto u8name = it->path().filename().u8string();
+      const std::string name(u8name.begin(), u8name.end());
+      const std::optional<SessionFileName> parsed = parseSessionFileName(name);
+      if (!parsed.has_value() || parsed->sessionId == s.sessionId) continue;
+      if (s.findHeld(parsed->sessionId) != s.held.end()) continue;
+      Group& group = groups[parsed->sessionId];
+      if (!isRegularFile(it->path())) {
+        group.blocked = true;
+        continue;
+      }
+      switch (parsed->kind) {
+        case SessionFileKind::Autosave: group.autosave = true; break;
+        case SessionFileKind::Meta: group.meta = true; break;
+        case SessionFileKind::Lock: group.lock = true; break;
+        case SessionFileKind::Leftover: group.leftovers.push_back(it->path()); break;
+      }
+    }
+
+    for (auto& [id, group] : groups) {
+      if (group.blocked) continue;
+      const std::filesystem::path lockPath = s.file(autosaveLockFileName(id));
+      SessionLock lock;
+      std::string lockError;
+      // A lock held by a live process, or one that cannot be opened: its state is unknown, so
+      // the session is neither offered nor touched.
+      if (lock.acquire(lockPath, lockError) != SessionLock::Outcome::Acquired) continue;
+      const std::filesystem::path autosavePath = s.file(autosaveFileName(id));
+      const std::filesystem::path metaPath = s.file(autosaveMetaFileName(id));
+      // Look again under the lock: the session may have finished between the listing and now.
+      const bool paired = isRegularFile(autosavePath) && isRegularFile(metaPath);
+      for (const auto& leftover : group.leftovers) removeQuietly(leftover);
+      if (!paired) {
+        if (isRegularFile(autosavePath)) removeQuietly(autosavePath);
+        if (isRegularFile(metaPath)) removeQuietly(metaPath);
+        lock.releaseAndRemove(lockPath);
+        continue;
+      }
+      RecoveryCandidate candidate;
+      candidate.sessionId = id;
+      std::string metaBytes;
+      std::string metaError;
+      if (readSmallFile(metaPath, kMetaMaxBytes, metaBytes, metaError)) {
+        if (const std::optional<AutosaveMeta> meta = parseAutosaveMeta(metaBytes)) {
+          candidate.originalPath = meta->originalPath;
+          candidate.savedAt = meta->savedAt;
+        }
+      }
+      s.held.push_back(Impl::Held{std::move(candidate), std::move(lock)});
+    }
+    std::stable_sort(s.held.begin(), s.held.end(), [](const Impl::Held& a, const Impl::Held& b) {
+      if (a.candidate.savedAt != b.candidate.savedAt) return a.candidate.savedAt > b.candidate.savedAt;
+      return a.candidate.sessionId > b.candidate.sessionId;
+    });
+  } catch (...) {
+    // A damaged autosave folder never stops or blocks startup: keep what was found so far.
+  }
+  s.rebuildCandidates();
+  return s.candidates.size();
+}
+
+const std::vector<RecoveryCandidate>& AutosaveSession::candidates() const {
+  return impl_->candidates;
+}
+
+bool AutosaveSession::readCandidate(const std::string& sessionId, std::string& bytes,
+                                    std::string& error) const {
+  error.clear();
+  Impl& s = *impl_;
+  if (s.findHeld(sessionId) == s.held.end()) {
+    error = "the autosave is no longer available";
+    return false;
+  }
+  const std::filesystem::path path = s.file(autosaveFileName(sessionId));
+  std::string readError;
+  if (!readSmallFile(path, kAutosaveMaxBytes, bytes, readError)) {
+    error = "cannot read the autosave " + pathToUtf8(path) + ": " + readError;
+    return false;
+  }
+  return true;
+}
+
+void AutosaveSession::discardCandidate(const std::string& sessionId) {
+  Impl& s = *impl_;
+  const auto it = s.findHeld(sessionId);
+  if (it == s.held.end()) return;
+  const std::filesystem::path autosavePath = s.file(autosaveFileName(sessionId));
+  const std::filesystem::path metaPath = s.file(autosaveMetaFileName(sessionId));
+  if (isRegularFile(autosavePath)) removeQuietly(autosavePath);
+  if (isRegularFile(metaPath)) removeQuietly(metaPath);
+  try {
+    // Leftovers written after the scan cannot exist (the session is dead and its lock is ours),
+    // but a leftover the listing missed is removed here too.
+    std::error_code iterationError;
+    std::filesystem::directory_iterator dir(s.directory, iterationError);
+    const std::filesystem::directory_iterator end;
+    for (; !iterationError && dir != end; dir.increment(iterationError)) {
+      const auto u8name = dir->path().filename().u8string();
+      const std::optional<SessionFileName> parsed =
+          parseSessionFileName(std::string(u8name.begin(), u8name.end()));
+      if (parsed && parsed->sessionId == sessionId && parsed->kind == SessionFileKind::Leftover &&
+          isRegularFile(dir->path())) {
+        removeQuietly(dir->path());
+      }
+    }
+  } catch (...) {
+    // Best effort: the lock is still removed below.
+  }
+  it->lock.releaseAndRemove(s.file(autosaveLockFileName(sessionId)));
+  s.held.erase(it);
+  s.rebuildCandidates();
+}
+
+void AutosaveSession::releaseCandidate(const std::string& sessionId) {
+  Impl& s = *impl_;
+  const auto it = s.findHeld(sessionId);
+  if (it == s.held.end()) return;
+  it->lock.release();
+  s.held.erase(it);
+  s.rebuildCandidates();
+}
+
+void AutosaveSession::releaseAllCandidates() {
+  Impl& s = *impl_;
+  for (Impl::Held& entry : s.held) entry.lock.release();
+  s.held.clear();
+  s.rebuildCandidates();
+}
+
+bool AutosaveSession::adoptCandidate(const std::string& sessionId, const std::string& recoveredKey,
+                                     std::string& error) {
+  error.clear();
+  Impl& s = *impl_;
+  const auto it = s.findHeld(sessionId);
+  if (!s.enabled || it == s.held.end()) {
+    error = "the autosave is no longer available";
+    return false;
+  }
+  discardOwnAutosave();
+  const RecoveryCandidate candidate = it->candidate;
+  const std::filesystem::path ownAutosave = s.file(autosaveFileName(s.sessionId));
+  const std::filesystem::path ownMeta = s.file(autosaveMetaFileName(s.sessionId));
+  // The meta first: a crash after it and before the rename leaves this session's meta alone
+  // (unpaired, deleted by the next scan) and the candidate whole (offered again).
+  AutosaveMeta meta{candidate.originalPath,
+                    candidate.savedAt.empty() ? utcNowText() : candidate.savedAt};
+  std::string writeError;
+  if (!cryo::app::writeProjectFileAtomic(pathToUtf8(ownMeta), autosaveMetaJson(meta), writeError)) {
+    error = "cannot write " + pathToUtf8(ownMeta) + ": " + writeError;
+    releaseCandidate(sessionId);
+    return false;
+  }
+  std::error_code renameError;
+  std::filesystem::rename(s.file(autosaveFileName(sessionId)), ownAutosave, renameError);
+  if (renameError) {
+    error = "cannot move the recovered autosave: " + renameError.message();
+    removeQuietly(ownMeta);
+    releaseCandidate(sessionId);
+    return false;
+  }
+  s.lastKey = recoveredKey;
+  discardCandidate(sessionId);  // its autosave is gone; removes its meta, leftovers and lock
+  return true;
+}
+
+AutosaveTickResult AutosaveSession::tick(const AutosaveTickInputs& inputs) {
+  Impl& s = *impl_;
+  if (!s.enabled) return AutosaveTickResult::Disabled;
+  {
+    std::lock_guard<std::mutex> lock(s.mutex);
+    if (s.writeFailed) {
+      s.writeFailed = false;
+      s.lastKey.reset();  // the failed key was never written: the next due tick tries again
+    }
+    if (inputs.now < s.nextCheck) return AutosaveTickResult::NotDue;
+    if (inputs.itemActive || s.queued.has_value() || s.inFlight) return AutosaveTickResult::Busy;
+  }
+  if (!inputs.modified || !inputs.modified()) {
+    s.nextCheck = inputs.now + kRecheckSeconds;
+    return AutosaveTickResult::Clean;
+  }
+  const std::string key = inputs.documentKey ? inputs.documentKey() : std::string();
+  if (s.lastKey.has_value() && *s.lastKey == key) {
+    s.nextCheck = inputs.now + kRecheckSeconds;
+    return AutosaveTickResult::Unchanged;
+  }
+  WriteJob job;
+  try {
+    if (!inputs.serialize) throw std::runtime_error("no serializer");
+    const auto started = std::chrono::steady_clock::now();
+    job.bytes = inputs.serialize();
+    job.serializeMs = millisecondsSince(started);
+    job.metaBytes = autosaveMetaJson(AutosaveMeta{inputs.originalPath, utcNowText()});
+  } catch (const std::exception& exception) {
+    s.nextCheck = inputs.now + autosaveIntervalSeconds(s.lastSerializeSeconds);
+    std::lock_guard<std::mutex> lock(s.mutex);
+    AutosaveWriteReport report;
+    report.error = std::string("cannot serialize the design: ") + exception.what();
+    s.reports.push_back(std::move(report));
+    return AutosaveTickResult::Failed;
+  }
+  s.lastSerializeSeconds = job.serializeMs / 1000.0;
+  job.intervalSeconds = autosaveIntervalSeconds(s.lastSerializeSeconds);
+  job.autosavePath = pathToUtf8(s.file(autosaveFileName(s.sessionId)));
+  job.metaPath = pathToUtf8(s.file(autosaveMetaFileName(s.sessionId)));
+  s.nextCheck = inputs.now + job.intervalSeconds;
+  s.lastKey = key;
+  {
+    std::lock_guard<std::mutex> lock(s.mutex);
+    s.queued = std::move(job);
+  }
+  s.wake.notify_all();
+  return AutosaveTickResult::Queued;
+}
+
+double AutosaveSession::intervalSeconds() const {
+  return autosaveIntervalSeconds(impl_->lastSerializeSeconds);
+}
+
+bool AutosaveSession::writeInFlight() const {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  return impl_->queued.has_value() || impl_->inFlight;
+}
+
+std::vector<AutosaveWriteReport> AutosaveSession::takeReports() {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  std::vector<AutosaveWriteReport> reports = std::move(impl_->reports);
+  impl_->reports.clear();
+  return reports;
+}
+
+void AutosaveSession::discardOwnAutosave() {
+  Impl& s = *impl_;
+  if (!s.enabled) return;
+  s.drainWriter();
+  // The autosave first, then the meta: a scan never sees a meta paired with a stale autosave.
+  removeQuietly(s.file(autosaveFileName(s.sessionId)));
+  removeQuietly(s.file(autosaveMetaFileName(s.sessionId)));
+  s.lastKey.reset();
+}
+
+void AutosaveSession::finish() {
+  Impl& s = *impl_;
+  if (!s.enabled) {
+    releaseAllCandidates();
+    return;
+  }
+  discardOwnAutosave();
+  s.ownLock.releaseAndRemove(s.file(autosaveLockFileName(s.sessionId)));
+  releaseAllCandidates();
+  s.stopWorker();
+  s.enabled = false;
+}
+
+void AutosaveSession::setWriterHookForTest(std::function<void()> hook) {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->writerHook = std::move(hook);
 }
 
 }  // namespace cryostudio

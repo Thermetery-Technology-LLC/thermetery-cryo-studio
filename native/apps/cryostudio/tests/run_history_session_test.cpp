@@ -5,10 +5,12 @@
 // In a temporary directory: adopt a path whose sidecar holds 2 records, append 1 and persist;
 // the same with a sidecar that was never adopted and with no path; the beforeDocumentReplace
 // handler during a running sweep and afterDocumentReplaced with no path, both through 1A's
-// DocumentSession; afterDocumentSaved with a new path. Not built: the spec's last action, "run
-// 1A's autosave writer" ("Autosave creates no *.cryoruns file"). Step 1A.4 (autosave) is not
-// built; whichever of 1A.4 and 2E.3 merges second adds that case here.
+// DocumentSession; afterDocumentSaved with a new path; and the spec's last action, "run 1A's
+// autosave writer" ("Autosave creates no *.cryoruns file"), added by E17 1A.4 because 2E.3
+// merged first: an autosave of a modified design whose sidecar is adopted, with the history's
+// hooks registered, writes the autosave and creates or changes no sidecar anywhere.
 // ============================================================================================
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +18,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -432,6 +435,61 @@ void idsAndSweepIds() {
         "cap: the in-memory history keeps 500 records");
 }
 
+// ---- spec 2E test 7, the autosave case (E17 1A.4) ----------------------------------------------
+
+std::size_t sidecarCountRecursive(const fs::path& dir) {
+  std::size_t n = 0;
+  std::error_code ec;
+  for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+    if (it->path().extension() == ".cryoruns") ++n;
+  }
+  return n;
+}
+
+void autosaveWritesNoSidecar(const fs::path& dir) {
+  const fs::path root = dir / "autosave-case";
+  fs::create_directories(root);
+  const std::string design = (root / "z.design.json").string();
+  writeTwoRecordSidecar(design);
+  RunHistorySession history("Z");
+  history.adopt(design);
+  history.append({emitted(370)}, "2026-11-25T09:00:00Z");
+  const std::string sidecarBytes = readBytes(cryo::app::runHistorySidecarPath(design));
+  check(history.history().records.size() == 3 && !sidecarBytes.empty(),
+        "autosave case: the adopted sidecar holds 3 records");
+  cryostudio::DocumentSession documents;
+  cryostudio::registerRunHistoryHooks(documents, history, [] {});
+
+  AppState app(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+  app.setAmbient(310.0, std::nullopt);
+  check(app.documentDirty(), "autosave case: the design is modified");
+  cryostudio::AutosaveSession autosave;
+  std::string error;
+  check(autosave.start(root / "state", 0.0, error), "autosave case: autosave starts: " + error);
+  cryostudio::AutosaveTickInputs inputs;
+  inputs.now = 61.0;
+  inputs.modified = [&app] { return app.documentDirty(); };
+  inputs.documentKey = [&app] { return app.documentKey(); };
+  inputs.serialize = [&app] { return app.serializeDesignCopy(); };
+  inputs.originalPath = design;
+  check(autosave.tick(inputs) == cryostudio::AutosaveTickResult::Queued,
+        "autosave case: the autosave is queued");
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (autosave.writeInFlight() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  const std::vector<cryostudio::AutosaveWriteReport> reports = autosave.takeReports();
+  check(reports.size() == 1 && reports[0].ok, "autosave case: the autosave is written");
+  check(fs::exists(autosave.directory() / cryostudio::autosaveFileName(autosave.sessionId())),
+        "autosave case: the autosave file exists");
+  check(sidecarCountRecursive(root) == 1 && sidecarCountRecursive(root / "state") == 0,
+        "Autosave creates no *.cryoruns file");
+  check(readBytes(cryo::app::runHistorySidecarPath(design)) == sidecarBytes &&
+            history.history().records.size() == 3,
+        "autosave case: the adopted sidecar and the history are unchanged");
+  autosave.finish();
+}
+
 }  // namespace
 
 int main() {
@@ -447,6 +505,7 @@ int main() {
   blockedAndEmptyFiles(dir);
   becomesBlockedAfterAdoption(dir);
   idsAndSweepIds();
+  autosaveWritesNoSidecar(dir);
   std::error_code ec;
   fs::remove_all(dir, ec);
   if (failures != 0) {

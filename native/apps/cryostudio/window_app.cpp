@@ -173,6 +173,15 @@ struct ShellState {
   // The lifecycle hook lists are registered once in runWindowSession (registerShellDocumentHooks).
   cryostudio::DocumentSession session;
   cryostudio::RecentFiles recentFiles;
+  // E17 1A.4: autosave, the session lock and the recovery candidates (spec 1A "Autosave and
+  // recovery"). Declared before `app`, so it is destroyed after it; its destructor leaves every
+  // file in place (an unclean exit stays recoverable), and only a clean exit calls finish().
+  cryostudio::AutosaveSession autosave;
+  /// meta.originalPath of a recovered design while it stays Untitled: the title shows
+  /// '<file> (recovered)*' and Save As offers this path (D-E17-1). Cleared by a save or another
+  /// replace.
+  std::optional<std::string> recoveredFrom;
+  bool autosaveFailureShown{false};  ///< the one banner for a failed autosave write
   bool closeRequested{false};  ///< the window asked to close this iteration (X, Alt+F4, simulated)
   bool closeApproved{false};   ///< Close ran (clean, saved or Don't Save): leave the main loop
   /// The modified marker shown in the title and top bar, re-evaluated at most every 250 ms
@@ -652,6 +661,48 @@ void requestDocumentAction(ShellState& st, cryostudio::PendingAction action,
   if (st.session.request(action, std::move(argument))) ImGui::ClearActiveID();
 }
 
+// E17 1A.4, the Recover replace (spec 1A "Autosave and recovery", D-E17-1). The candidate's bytes
+// are an ordinary v5 design: loadDesign, then markDocumentUnsaved, with an empty path, so the
+// design opens as an unsaved Untitled one whose title names the original file. The candidate's
+// autosave then becomes this session's (adoptCandidate), so a second crash before the next edit
+// still has it. A failed load leaves the current design, and the candidate held, in place.
+bool recoverAutosave(ShellState& st, const std::string& sessionId, std::string& error) {
+  const auto& candidates = st.autosave.candidates();
+  const auto candidate =
+      std::find_if(candidates.begin(), candidates.end(),
+                   [&](const cryostudio::RecoveryCandidate& c) { return c.sessionId == sessionId; });
+  if (candidate == candidates.end()) {
+    error = "Recover: the autosave is no longer available";
+    return false;
+  }
+  const std::optional<std::string> originalPath = candidate->originalPath;
+  std::string bytes;
+  if (!st.autosave.readCandidate(sessionId, bytes, error)) {
+    error = "Recover: " + error;
+    return false;
+  }
+  const cryo::app::AppState::LoadResult loaded = st.app.loadDesign(bytes);
+  if (!loaded.ok) {
+    error = "Recover: the autosave cannot be opened: " + loaded.error;
+    return false;
+  }
+  st.app.markDocumentUnsaved();
+  st.document.activeDocumentPath.reset();
+  st.recoveredFrom = originalPath;
+  st.autosave.discardOwnAutosave();  // the replaced design's autosave goes, as on every replace
+  std::string adoptError;
+  if (!st.autosave.adoptCandidate(sessionId, st.app.documentKey(), adoptError)) {
+    // The design is recovered; only the hand-over of its autosave failed. The candidate stays on
+    // disk and is offered again at the next launch.
+    std::fprintf(stderr, "recovery: %s\n", adoptError.c_str());
+  }
+  // One design at a time: any other candidate is left for a later launch (Later).
+  st.autosave.releaseAllCandidates();
+  std::printf("recovery: recovered session %s\n", sessionId.c_str());
+  error.clear();
+  return true;
+}
+
 // The shell's effects for document_session. Every replace path is here, and nowhere else.
 cryostudio::DocumentPorts makeDocumentPorts(ShellState& st) {
   cryostudio::DocumentPorts ports;
@@ -662,12 +713,14 @@ cryostudio::DocumentPorts makeDocumentPorts(ShellState& st) {
     flushWorkshopWrites(st);
     return documentModified(st);
   };
-  // Save on Untitled and Save As: the native save dialog, defaulting to the current file name or
-  // a date-stamped name (web handleSave()).
+  // Save on Untitled and Save As: the native save dialog, defaulting to the current file name, the
+  // original path of a recovered design (E17 1A.4, D-E17-1), or a date-stamped name (web
+  // handleSave()).
   ports.chooseSavePath = [&st](cryostudio::SaveMode) {
-    const std::string defaultName = st.document.activeDocumentPath.has_value()
-                                        ? cryostudio::documentDisplayName(st.document.activeDocumentPath)
-                                        : dateStampedSaveName();
+    const std::string defaultName =
+        st.document.activeDocumentPath.has_value()
+            ? cryostudio::documentDisplayName(st.document.activeDocumentPath)
+            : (st.recoveredFrom.has_value() ? *st.recoveredFrom : dateStampedSaveName());
     return cryostudio::saveDesignDialog(st.hwnd, defaultName);
   };
   // Publish pending Workshop route writes and commit a pending transient draft (as Run does, its
@@ -678,36 +731,45 @@ cryostudio::DocumentPorts makeDocumentPorts(ShellState& st) {
     if (transientDraftPending(st)) commitTransientDraftAsStep(st);
     if (!cryostudio::saveWindowDesign(st.app, st.document, path, error)) return false;
     st.chrome.loadError.clear();
+    // E17 1A.4: the saved file now holds this design, so its autosave goes (the queued write is
+    // dropped, the in-flight one waited for, then autosave and meta are deleted).
+    st.autosave.discardOwnAutosave();
+    st.recoveredFrom.reset();
     return true;
   };
   ports.chooseOpenPath = [&st]() { return cryostudio::openDesignDialog(st.hwnd); };
   ports.replaceDocument = [&st](const cryostudio::PendingRequest& request,
                                 const std::optional<std::string>& path, std::string& error) {
+    bool replaced = false;
     switch (request.action) {
       case cryostudio::PendingAction::Open:
       case cryostudio::PendingAction::OpenRecent:
         if (!path.has_value()) return false;
-        if (cryostudio::openWindowDesign(st.app, st.document, *path, error)) return true;
-        if (request.action == cryostudio::PendingAction::OpenRecent) {
+        replaced = cryostudio::openWindowDesign(st.app, st.document, *path, error);
+        if (!replaced && request.action == cryostudio::PendingAction::OpenRecent) {
           std::string recentError;
           if (!st.recentFiles.removeMissing(*path, recentError)) {
             error += "\nOpen Recent: cannot save recent.json: " + recentError;
           }
         }
-        return false;
+        break;
       case cryostudio::PendingAction::New:
         st.app.newDesign(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
         st.document.activeDocumentPath.reset();
         error.clear();
-        return true;
+        replaced = true;
+        break;
       case cryostudio::PendingAction::LoadDemo:
-        return cryostudio::openWindowDemo(st.app, st.document, request.argument, error);
+        replaced = cryostudio::openWindowDemo(st.app, st.document, request.argument, error);
+        break;
       case cryostudio::PendingAction::Recover:
-        error = "design recovery is not available yet";  // 1A.4 adds the recovery replace
-        return false;
+        return recoverAutosave(st, request.argument, error);
       case cryostudio::PendingAction::Close: break;
     }
-    return false;
+    // E17 1A.4: the replaced design's autosave goes with it. A failed replace keeps the current
+    // design, and its autosave with it.
+    if (replaced) st.autosave.discardOwnAutosave();
+    return replaced;
   };
   ports.approveClose = [&st]() { st.closeApproved = true; };
   ports.reportError = [&st](const std::string& error) { showFileError(st, error); };
@@ -742,6 +804,8 @@ void registerShellDocumentHooks(ShellState& st) {
     st.plateViewportCache.lastRenderKey.reset();
     st.app.setView(cryo::app::AppView::Builder);
     st.modifiedRefreshDue = true;
+    // E17 1A.4: only a Recover leaves a recovered original path behind.
+    if (event.kind != cryostudio::DocumentEventKind::Recover) st.recoveredFrom.reset();
     if (event.kind == cryostudio::DocumentEventKind::Open ||
         event.kind == cryostudio::DocumentEventKind::OpenRecent) {
       recordRecentFile(st, event.newPath);
@@ -830,6 +894,87 @@ void drawSavePrompt(ShellState& st) {
       outcome == cryostudio::ActionOutcome::Completed) {
     std::printf("close: exit after prompt\n");
   }
+}
+
+// E17 1A.4: the startup recovery modal, 'Recover, Discard or Later' for the newest candidate the
+// scan holds. Hidden while a document request or the save prompt is pending, and shown again if a
+// Recover is cancelled at the prompt or fails, since the candidate is still held. Recover is a
+// replace (the save prompt first when the open design is modified); Discard deletes the
+// candidate's files and shows the next one; Later releases every candidate's lock and leaves the
+// files for a later launch.
+void drawRecoveryPrompt(ShellState& st) {
+  constexpr const char* kRecoveryId = "Recover unsaved work?";
+  if (st.autosave.candidates().empty() || st.session.busy()) return;
+  if (!ImGui::IsPopupOpen(kRecoveryId)) ImGui::OpenPopup(kRecoveryId);
+  const ImGuiViewport* vp = ImGui::GetMainViewport();
+  ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+  if (!ImGui::BeginPopupModal(kRecoveryId, nullptr,
+                              ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+    return;
+  }
+  // A copy: Discard and Later change the list.
+  const cryostudio::RecoveryCandidate candidate = st.autosave.candidates().front();
+  const std::string name = cryostudio::documentDisplayName(candidate.originalPath);
+  ImGui::TextUnformatted("Cryo Studio did not close normally. An autosave was found:");
+  ImGui::Spacing();
+  ImGui::Text("Design: %s", name.c_str());
+  if (candidate.originalPath.has_value()) ImGui::TextDisabled("%s", candidate.originalPath->c_str());
+  ImGui::Text("Saved: %s", candidate.savedAt.empty() ? "unknown" : candidate.savedAt.c_str());
+  const std::size_t others = st.autosave.candidates().size() - 1;
+  if (others > 0) {
+    ImGui::TextDisabled("%d more autosave(s) after this one.", static_cast<int>(others));
+  }
+  ImGui::Spacing();
+  bool close = false;
+  if (ImGui::Button("Recover")) {
+    requestDocumentAction(st, cryostudio::PendingAction::Recover, candidate.sessionId);
+    close = true;
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Discard")) {
+    st.autosave.discardCandidate(candidate.sessionId);
+    std::printf("recovery: discarded session %s\n", candidate.sessionId.c_str());
+    close = true;
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Later") || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    st.autosave.releaseAllCandidates();
+    close = true;
+  }
+  if (close) ImGui::CloseCurrentPopup();
+  ImGui::EndPopup();
+}
+
+// E17 1A.4: one autosave tick per frame (spec 1A "Autosave and recovery"), after the frame's
+// document edit is committed. It serializes on this thread with serializeDesignCopy and never
+// marks the document or fires a hook. Each finished write logs one line (bytes and ms); the first
+// failed write also shows a banner, later ones only log.
+void autosaveTick(ShellState& st) {
+  for (const cryostudio::AutosaveWriteReport& report : st.autosave.takeReports()) {
+    if (report.ok) {
+      std::printf("autosave: %zu bytes, serialize %.1f ms, write %.1f ms, next in %.0f s\n",
+                  report.bytes, report.serializeMs, report.writeMs, report.intervalSeconds);
+      continue;
+    }
+    std::fprintf(stderr, "autosave: failed: %s\n", report.error.c_str());
+    if (!st.autosaveFailureShown) {
+      st.autosaveFailureShown = true;
+      showFileError(st, "Autosave failed: " + report.error);
+    }
+  }
+  if (!st.autosave.enabled()) return;
+  cryostudio::AutosaveTickInputs inputs;
+  inputs.now = ImGui::GetTime();
+  // A gesture whose document edit is still open (a drag on the canvas) counts as an active item.
+  inputs.itemActive = ImGui::IsAnyItemActive() || st.documentEditOpen;
+  // Modified is the document key against the last save or load (E17 rulings 13 and 49); an
+  // uncommitted transient draft is not in the autosave, so it does not count here.
+  inputs.modified = [&st]() { return st.app.documentDirty(); };
+  inputs.documentKey = [&st]() { return st.app.documentKey(); };
+  inputs.serialize = [&st]() { return st.app.serializeDesignCopy(); };
+  inputs.originalPath = st.document.activeDocumentPath.has_value() ? st.document.activeDocumentPath
+                                                                    : st.recoveredFrom;
+  (void)st.autosave.tick(inputs);
 }
 
 // Build the ChromeActions surface the TopBar invokes. Constructed fresh each frame (cheap —
@@ -2801,6 +2946,8 @@ void buildUi(ShellState& st) {
     (void)commitDocumentEditFlushed(st);
     st.documentEditOpen = false;
   }
+  // E17 1A.4: after the commit, before this frame's save or replace acts.
+  autosaveTick(st);
   const bool settled = !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left);
   if (completeSaveRequest != ShellState::SaveRequest::None && settled) {
     st.saveRequest = ShellState::SaveRequest::None;
@@ -2812,6 +2959,7 @@ void buildUi(ShellState& st) {
   // E17 1A.2: act on the request queued before this frame (clean: run it; modified: open the
   // prompt), then draw the prompt while it is open.
   if (resolveQueuedRequest && settled) resolveDocumentRequest(st);
+  drawRecoveryPrompt(st);  // E17 1A.4: only while no request or prompt is pending
   drawSavePrompt(st);
   // E17 1C.6: last, so every area is laid out and the footer is drawn above everything.
   st.png.viewportShown = st.png.viewportDrawnThisFrame;
@@ -2899,7 +3047,23 @@ int runWindowSession(const Options& opts) {
   ShellState app;
   ShellSessionLifetime shellLifetime{app, gpu->device()};
   app.cpuThreads = opts.cpuThreads;
-  app.recentFiles.load(cryostudio::resolveStateDirectory(opts.stateDir, opts.frameLimited));
+  const std::filesystem::path stateDirectory =
+      cryostudio::resolveStateDirectory(opts.stateDir, opts.frameLimited);
+  app.recentFiles.load(stateDirectory);
+  // E17 1A.4: autosave and recovery live under the same state folder; an empty one (--frames
+  // without --state-dir) turns both off. A folder or lock that cannot be made turns them off for
+  // this session with one banner, and never stops the app from starting. The scan holds each
+  // candidate's lock until Recover, Discard or Later.
+  {
+    std::string autosaveError;
+    if (!app.autosave.start(stateDirectory, ImGui::GetTime(), autosaveError)) {
+      std::fprintf(stderr, "autosave: off for this session: %s\n", autosaveError.c_str());
+      showFileError(app, "Autosave and recovery are off for this session: " + autosaveError);
+    } else if (app.autosave.enabled()) {
+      const std::size_t candidates = app.autosave.scan();
+      std::printf("recovery: %zu candidate%s\n", candidates, candidates == 1 ? "" : "s");
+    }
+  }
   // E17 1A.2: the shell's lifecycle hooks go first in each list; later specs append theirs.
   registerShellDocumentHooks(app);
   // E18 2E.3: run history follows every replace and save; a replace cancels a running sweep
@@ -3073,7 +3237,7 @@ int runWindowSession(const Options& opts) {
     // E17 1A.2: '<file>*', 'Untitled*' (and 1A.4's '<file> (recovered)*'), then ' - Cryo Studio'.
     // setTitle reaches GLFW only when the text changes.
     gpu->setTitle(cryostudio::formatWindowTitle(app.document.activeDocumentPath,
-                                                app.modifiedDisplay));
+                                                app.modifiedDisplay, app.recoveredFrom));
 
     ImGui::Render();
     ImDrawData* drawData = ImGui::GetDrawData();
@@ -3102,6 +3266,10 @@ int runWindowSession(const Options& opts) {
     if (cryostudio::countsAsPresented(frame.outcome)) ++rendered;
   }
 
+  // E17 1A.4: a clean exit (Close ran, or --frames ended) deletes this session's autosave, meta
+  // and lock in that order, and leaves every candidate's files for a later launch. The fatal
+  // returns above skip this, so their autosave stays recoverable.
+  app.autosave.finish();
   std::printf("rendered %d frames\n", rendered);
   return 0;
 }

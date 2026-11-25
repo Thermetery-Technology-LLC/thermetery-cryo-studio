@@ -25,11 +25,18 @@
 // register too.
 //
 // The shell also owns a list of recently opened and saved paths, persisted separately from designs.
+//
+// Autosave and recovery (E17 1A.4, spec 1A "Autosave and recovery", D-E17-1, D-E17-12). Also
+// ImGui-free and AppState-free: AutosaveSession takes the shell's clock, the exact modified state,
+// the document key and the serializer as values and callbacks. See the block above
+// AutosaveSession for the files, the lock, the writer and the scan.
 // ============================================================================================
 #pragma once
 
+#include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -186,5 +193,173 @@ std::string documentDisplayName(const std::optional<std::string>& path);
 /// design; it is used only when `documentPath` is empty.
 std::string formatWindowTitle(const std::optional<std::string>& documentPath, bool modified,
                               const std::optional<std::string>& recoveredFrom = std::nullopt);
+
+// ============================================================================================
+// Autosave and recovery (E17 1A.4).
+//
+// Files. Everything lives in <state>/autosave, where <state> is resolveStateDirectory(): an empty
+// state directory turns autosave and recovery off. A session's id is "<pid>-<start time in ms>",
+// and its files are session-<id>.autosave.cryostudio.json (an ordinary v5 design),
+// session-<id>.meta.json ({originalPath, savedAt}) and session-<id>.lock.
+//
+// Lock. A session takes its lock when it starts and holds it for its whole life (D-E17-12): on
+// Windows CreateFileW with share mode 0 and a non-inheritable handle, on POSIX an exclusive
+// non-blocking flock on a descriptor opened with O_CLOEXEC (so no child process keeps it). If the
+// lock cannot be taken, autosave and recovery are off for the session and start() reports why
+// (the shell shows one banner).
+//
+// Scheduler. tick() runs on the UI thread every frame. An autosave fires only when it is due
+// (interval max(60 s, 50 x the last serialize time), D-E17-1), no item is active, no write is
+// queued or in flight, the design is modified (its document key differs from the key at the last
+// save or load) and the key differs from the one the last autosave wrote. The serialize runs on
+// the UI thread through the callback (AppState::serializeDesignCopy, never serializeDesign, [F]
+// rulings 36, 49, 50) and is timed there; one worker thread writes the autosave and then the meta
+// with writeProjectFileAtomic. An autosave calls neither markDocumentSaved nor
+// markDocumentUnsaved, fires no lifecycle hook and never touches a .cryoruns sidecar: this class
+// knows nothing of DocumentSession or of the history.
+//
+// Delete order. discardOwnAutosave() (Save, Don't Save, a replace) drops a queued write, waits
+// for the one in flight, then deletes the autosave and then the meta. finish() (a clean exit) does
+// the same and then releases and deletes the lock. The lock outlives a mid-session delete because
+// D-E17-12 holds it for the life of the session.
+//
+// Scan. scan() looks at every other session in the folder. A session whose lock is held by a live
+// process (or cannot be opened for any reason: its state is unknown) is never touched. Otherwise
+// this session takes that lock (creating the file when it is missing): a session whose autosave
+// and meta both exist becomes a candidate and its lock stays held until Recover, Discard or Later;
+// any other files of that session, and the .cryo-tmp-* leftovers of every session whose lock was
+// taken, are deleted. Only names this code writes are ever deleted; anything else in the folder,
+// and anything that is not a regular file, is left alone. Nothing here throws: a damaged folder
+// gives no candidates and never blocks startup.
+// ============================================================================================
+
+/// The file names of one session, inside <state>/autosave.
+std::string autosaveFileName(const std::string& sessionId);
+std::string autosaveMetaFileName(const std::string& sessionId);
+std::string autosaveLockFileName(const std::string& sessionId);
+
+/// max(60 s, 50 x serializeSeconds) (D-E17-1, [F] ruling 1).
+double autosaveIntervalSeconds(double serializeSeconds);
+
+/// session-<id>.meta.json. originalPath is the UTF-8 path the design was opened from or saved to
+/// (or the original of a recovered design); nullopt for an Untitled design. savedAt is UTC,
+/// "YYYY-MM-DDTHH:MM:SSZ".
+struct AutosaveMeta {
+  std::optional<std::string> originalPath;
+  std::string savedAt;
+};
+std::string autosaveMetaJson(const AutosaveMeta& meta);
+/// nullopt when the bytes are not a JSON object; a missing or non-string field reads as absent.
+std::optional<AutosaveMeta> parseAutosaveMeta(const std::string& bytes);
+
+/// A crashed session the scan offers; its lock is held by the scanning AutosaveSession.
+struct RecoveryCandidate {
+  std::string sessionId;
+  std::optional<std::string> originalPath;  ///< from the meta; nullopt when Untitled or unreadable
+  std::string savedAt;                      ///< from the meta; empty when unreadable
+};
+
+/// What one tick() did. Only Queued serialized anything.
+enum class AutosaveTickResult {
+  Disabled,   ///< no state directory, the lock failed, or finish() ran
+  NotDue,     ///< the interval (or the 1 s recheck after an idle check) has not elapsed
+  Busy,       ///< an item is active, or a write is queued or in flight
+  Clean,      ///< the design is not modified
+  Unchanged,  ///< modified, but the key is the one the last autosave wrote
+  Queued,     ///< serialized on this thread and handed to the writer
+  Failed,     ///< the serialize threw; nothing was queued
+};
+
+/// The shell's inputs to one tick(). The callbacks run on the calling (UI) thread, and only when
+/// they are needed: modified when the tick is due and nothing is busy, documentKey when modified,
+/// serialize when the key changed.
+struct AutosaveTickInputs {
+  double now{0.0};          ///< seconds on the shell's clock (ImGui::GetTime)
+  bool itemActive{false};   ///< ImGui::IsAnyItemActive(), or a gesture whose edit is still open
+  std::function<bool()> modified;             ///< AppState::documentDirty()
+  std::function<std::string()> documentKey;   ///< AppState::documentKey()
+  std::function<std::string()> serialize;     ///< AppState::serializeDesignCopy()
+  std::optional<std::string> originalPath;    ///< written to the meta
+};
+
+/// One finished write, for the shell's log line.
+struct AutosaveWriteReport {
+  bool ok{false};
+  std::size_t bytes{0};
+  double serializeMs{0.0};   ///< the UI-thread serializeDesignCopy time
+  double writeMs{0.0};       ///< the worker's autosave + meta write time
+  double intervalSeconds{0.0};  ///< the interval to the next autosave that this serialize set
+  std::string error;
+};
+
+class AutosaveSession {
+ public:
+  static constexpr double kFloorSeconds = 60.0;
+  static constexpr double kSerializeFactor = 50.0;
+  /// After a due check that found nothing to write, the next check waits this long, so the
+  /// document key is not recomputed every frame.
+  static constexpr double kRecheckSeconds = 1.0;
+
+  AutosaveSession();
+  /// Stops the writer (a queued write is dropped, one in flight finishes) and closes every lock
+  /// handle WITHOUT deleting anything: what a crash leaves, so an unclean exit stays recoverable.
+  ~AutosaveSession();
+  AutosaveSession(const AutosaveSession&) = delete;
+  AutosaveSession& operator=(const AutosaveSession&) = delete;
+
+  /// Start under `stateDirectory`. Empty: autosave and recovery stay off and the call succeeds.
+  /// Otherwise creates <state>/autosave (owner-only on POSIX when created), takes this session's
+  /// lock and starts the writer; the first autosave is due kFloorSeconds after `now`. False, with
+  /// `error`, when the folder or the lock cannot be made: autosave and recovery are off for the
+  /// session. Never throws.
+  bool start(const std::filesystem::path& stateDirectory, double now, std::string& error);
+  bool enabled() const;
+  const std::string& sessionId() const;
+  /// <state>/autosave (empty when disabled).
+  const std::filesystem::path& directory() const;
+
+  /// The startup scan (see above). Returns the number of candidates now held, newest first by
+  /// savedAt. Calling it again adds sessions that have died since.
+  std::size_t scan();
+  const std::vector<RecoveryCandidate>& candidates() const;
+  /// Read a held candidate's autosave. False + error when it is not held or cannot be read.
+  bool readCandidate(const std::string& sessionId, std::string& bytes, std::string& error) const;
+  /// Discard: delete the candidate's autosave, meta and leftovers, then release and delete its lock.
+  void discardCandidate(const std::string& sessionId);
+  /// Later: release the lock and leave the files for a later launch.
+  void releaseCandidate(const std::string& sessionId);
+  void releaseAllCandidates();
+  /// After a successful Recover (loadDesign + markDocumentUnsaved): this session's own autosave
+  /// is discarded, a meta with the candidate's originalPath and savedAt is written for this
+  /// session, the candidate's autosave is renamed to this session's autosave, and then the
+  /// candidate's meta, leftovers and lock are deleted. `recoveredKey` is the recovered design's
+  /// documentKey(), so the same bytes are not written again. False + error: the candidate is
+  /// released with its files in place (offered again at the next launch).
+  bool adoptCandidate(const std::string& sessionId, const std::string& recoveredKey,
+                      std::string& error);
+
+  AutosaveTickResult tick(const AutosaveTickInputs& inputs);
+  /// The current interval, from the last measured serialize.
+  double intervalSeconds() const;
+  /// True while a write is queued or in flight.
+  bool writeInFlight() const;
+  /// Writes finished since the last call.
+  std::vector<AutosaveWriteReport> takeReports();
+
+  /// Save, Don't Save, a replace: drop the queued write, wait for the in-flight one, then delete
+  /// the autosave and then the meta. The lock stays held. The next autosave needs a key change.
+  void discardOwnAutosave();
+  /// A clean exit: discardOwnAutosave(), then release and delete the lock, release every held
+  /// candidate (Later) and stop the writer. Autosave is off afterwards.
+  void finish();
+
+  /// Test hook (spec 1A test 8): runs on the writer thread after it takes a write and before it
+  /// writes anything, so a test can hold a write in flight.
+  void setWriterHookForTest(std::function<void()> hook);
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
 
 }  // namespace cryostudio
