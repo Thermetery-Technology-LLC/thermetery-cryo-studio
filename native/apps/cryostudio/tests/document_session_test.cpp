@@ -21,6 +21,8 @@
 #include <vector>
 
 #ifndef _WIN32
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -1362,6 +1364,553 @@ void autosaveRecovery(const std::filesystem::path& root) {
         "an autosave entry that is not a folder disables autosave with an error");
 }
 
+// ---- E17 1A.8: the shell's bindings with a real AppState, the delete order, the POSIX lock -----
+
+// A design whose plate.transient block carries a key this build does not model (the probe of
+// edit_history_test's K1 cases): serializeDesign patches the backing document and drops it when
+// the block is removed; serializeDesignCopy leaves the backing document alone.
+std::string transientVendorDesign() {
+  cryo::app::AppState t(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+  t.plate.transient = cryo::app::PlateTransientConfig{};
+  t.plate.transient->durationS = 10;
+  t.plate.transient->dtMaxS = 1;
+  nlohmann::ordered_json d = nlohmann::ordered_json::parse(t.serializeDesign());
+  nlohmann::ordered_json& block = d["plate"]["transient"];
+  nlohmann::ordered_json tagged = nlohmann::ordered_json::object();
+  tagged["vendorNote"] = "keep me";
+  for (auto it = block.begin(); it != block.end(); ++it) tagged[it.key()] = it.value();
+  block = tagged;
+  return d.dump(2);
+}
+
+// One user edit: the plate's transient block set to `block` (removed when nullopt).
+void setTransientBlock(cryo::app::AppState& app,
+                       const std::optional<cryo::app::PlateTransientConfig>& block) {
+  app.beginDocumentEdit();
+  app.markUserEdit(block.has_value() ? "Add transient" : "Remove transient");
+  app.plate.transient = block;
+  app.markPlateInputChanged();
+  (void)app.commitDocumentEdit();
+}
+
+bool anyFileEndsWith(const std::filesystem::path& root, const std::string& suffix) {
+  std::error_code error;
+  for (std::filesystem::recursive_directory_iterator it(root, error), end; !error && it != end;
+       it.increment(error)) {
+    const std::string name = utf8(it->path().filename());
+    if (name.size() >= suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(),
+                                                     suffix) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::optional<std::string> metaOriginalPath(const std::filesystem::path& dir, const std::string& id) {
+  const auto meta =
+      cryostudio::parseAutosaveMeta(readFileBytes(dir / cryostudio::autosaveMetaFileName(id)));
+  return meta.has_value() ? meta->originalPath : std::optional<std::string>("<no meta>");
+}
+
+// A1/A2: cryostudio::tickWindowAutosave, the shell's tick, with a real AppState.
+void autosaveTickBinding(const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  using cryostudio::tickWindowAutosave;
+  const fs::path base = root / "tick-binding";
+  const fs::path designs = base / "designs";
+  fs::create_directories(designs);
+  const fs::path state = base / "state";
+  const fs::path dir = state / "autosave";
+
+  const std::string file = transientVendorDesign();
+  cryo::app::AppState app(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+  check(app.loadDesign(file).ok && !app.documentDirty(), "binding: the design loads clean");
+  const std::string opened = app.serializeDesignCopy();
+  check(opened.find("vendorNote") != std::string::npos, "binding: the opened bytes keep the key");
+  const std::optional<cryo::app::PlateTransientConfig> block = app.plate.transient;
+  setTransientBlock(app, std::nullopt);
+  check(app.documentDirty(), "binding: removing the transient block makes the design modified");
+
+  cryostudio::WindowDocumentSession document;
+  document.activeDocumentPath = utf8(designs / "a.cryostudio.json");
+  DocumentSession session;
+  FakeShell shell;
+  shell.record(session);
+  AutosaveSession autosave;
+  std::string error;
+  check(autosave.start(state, 0.0, error), "binding: autosave starts: " + error);
+  const std::string id = autosave.sessionId();
+  const fs::path autosaveFile = dir / cryostudio::autosaveFileName(id);
+
+  // Each hold-back reason alone keeps an autosave that is otherwise due from firing.
+  check(tickWindowAutosave(autosave, app, document, std::nullopt, 61.0, true, false) ==
+                AutosaveTickResult::Busy &&
+            !fs::exists(autosaveFile),
+        "binding: an active ImGui item alone holds a due autosave back");
+  check(tickWindowAutosave(autosave, app, document, std::nullopt, 61.0, false, true) ==
+                AutosaveTickResult::Busy &&
+            !fs::exists(autosaveFile),
+        "binding: an open document edit alone holds a due autosave back");
+
+  const bool dirtyBefore = app.documentDirty();
+  const std::string keyBefore = app.documentKey();
+  check(tickWindowAutosave(autosave, app, document, std::nullopt, 61.0, false, false) ==
+                AutosaveTickResult::Queued &&
+            waitIdle(autosave),
+        "binding: with neither reason a due autosave fires");
+  check(fs::exists(autosaveFile) && readFileBytes(autosaveFile) == app.serializeDesignCopy(),
+        "binding: the autosave holds the edited design's bytes");
+  check(shell.log.empty() && shell.writes == 0,
+        "binding: an autosave calls no lifecycle hook (spec 1A test 7)");
+  check(app.documentDirty() == dirtyBefore && app.documentKey() == keyBefore,
+        "binding: an autosave leaves documentDirty() and the document key as they were");
+  check(!anyFileEndsWith(base, ".cryoruns"), "binding: an autosave writes no .cryoruns file");
+  check(metaOriginalPath(dir, id) == document.activeDocumentPath,
+        "binding: the meta's original path is the active path");
+
+  // The edit back to the saved value reads clean: the saved state is still the opened one.
+  setTransientBlock(app, block);
+  check(!app.documentDirty(),
+        "binding: an edit back to the saved value reads clean after an autosave (no "
+        "markDocumentSaved)");
+  // serializeDesign would have patched the backing document with the block removed, and the
+  // unknown key would be gone now; serializeDesignCopy leaves it ([F] rulings 36, 49, 50).
+  check(app.serializeDesignCopy() == opened,
+        "binding: the autosave serialized with serializeDesignCopy, not serializeDesign (the "
+        "backing document still holds the unknown key)");
+
+  // E17 1A.8 B2 on the real path: a due check back at the saved state deletes the autosave.
+  check(tickWindowAutosave(autosave, app, document, std::nullopt, 200.0, false, false) ==
+                AutosaveTickResult::Clean &&
+            !fs::exists(autosaveFile) && !fs::exists(dir / cryostudio::autosaveMetaFileName(id)) &&
+            fs::exists(dir / cryostudio::autosaveLockFileName(id)),
+        "binding: an undo back to the saved state deletes the autosave and its meta at the next due "
+        "check; the lock stays");
+
+  // The original path in the meta: the active path when there is one, else the recovered one.
+  setTransientBlock(app, std::nullopt);
+  const std::optional<std::string> recoveredFrom = utf8(designs / u8"recovered ü.cryostudio.json");
+  check(tickWindowAutosave(autosave, app, document, recoveredFrom, 300.0, false, false) ==
+                AutosaveTickResult::Queued &&
+            waitIdle(autosave) && metaOriginalPath(dir, id) == document.activeDocumentPath,
+        "binding: with an active path and a recovered one, the meta holds the active path");
+  autosave.discardOwnAutosave();
+  document.activeDocumentPath.reset();
+  check(tickWindowAutosave(autosave, app, document, recoveredFrom, 400.0, false, false) ==
+                AutosaveTickResult::Queued &&
+            waitIdle(autosave) && metaOriginalPath(dir, id) == recoveredFrom,
+        "binding: with no active path, the meta holds the recovered-from path");
+  autosave.discardOwnAutosave();
+  check(tickWindowAutosave(autosave, app, document, std::nullopt, 500.0, false, false) ==
+                AutosaveTickResult::Queued &&
+            waitIdle(autosave) && metaOriginalPath(dir, id) == std::nullopt,
+        "binding: an Untitled design that was not recovered has no original path");
+  check(shell.log.empty(), "binding: no autosave called a lifecycle hook");
+  autosave.finish();
+}
+
+// A1/A2: cryostudio::recoverWindowAutosave, the shell's Recover, with a real AppState.
+void autosaveRecoverBinding(const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  const fs::path state = root / "recover-binding";
+  const fs::path dir = state / "autosave";
+  const std::string goodBytes = transientVendorDesign();
+  const std::string otherBytes = [] {
+    cryo::app::AppState other(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+    return other.serializeDesignCopy();
+  }();
+  const std::optional<std::string> original{"/designs/orig \xC3\xBC.cryostudio.json"};
+  const std::string idGood = crashedSession(state, goodBytes, original);
+  const std::string idOther = crashedSession(state, otherBytes, std::nullopt);
+  const std::string idUnreadable = crashedSession(state, otherBytes, std::nullopt);
+  const std::string idGarbage = crashedSession(state, "not a design", std::nullopt);
+
+  // The recovering session R has an autosave of its own design.
+  cryo::app::AppState app(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+  cryo::app::PlateTransientConfig ownBlock;
+  ownBlock.durationS = 1.0;
+  ownBlock.dtMaxS = 1.0;
+  setTransientBlock(app, ownBlock);
+  check(app.documentDirty(), "recover binding: R's design is modified");
+  cryostudio::WindowDocumentSession document;
+  document.activeDocumentPath = "/designs/current.cryostudio.json";
+  std::optional<std::string> recoveredFrom;
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  auto sessionR = std::make_unique<AutosaveSession>();
+  std::string error;
+  check(sessionR->start(state, 0.0, error), "recover binding: R starts: " + error);
+  const std::string idR = sessionR->sessionId();
+  check(cryostudio::tickWindowAutosave(*sessionR, app, document, recoveredFrom, 61.0, false,
+                                       false) == AutosaveTickResult::Queued &&
+            waitIdle(*sessionR),
+        "recover binding: R autosaves its own design");
+  const std::string ownBytes = readFileBytes(dir / cryostudio::autosaveFileName(idR));
+  check(!ownBytes.empty(), "recover binding: R's own autosave exists");
+  check(sessionR->scan() == 4, "recover binding: R holds the four crashed sessions");
+  fs::remove(dir / cryostudio::autosaveFileName(idUnreadable));
+
+  // Failures leave the design, the path, the recovered-from path and the candidate as they were.
+  const std::string bytesBefore = app.serializeDesignCopy();
+  const auto unchanged = [&](const std::string& id) {
+    const auto& c = sessionR->candidates();
+    return app.serializeDesignCopy() == bytesBefore && app.documentDirty() &&
+           document.activeDocumentPath == std::optional<std::string>("/designs/current.cryostudio.json") &&
+           !recoveredFrom.has_value() && c.size() == 4 &&
+           std::any_of(c.begin(), c.end(), [&](const auto& x) { return x.sessionId == id; }) &&
+           fs::exists(dir / cryostudio::autosaveMetaFileName(id)) &&
+           fs::exists(dir / cryostudio::autosaveLockFileName(id)) &&
+           readFileBytes(dir / cryostudio::autosaveFileName(idR)) == ownBytes;
+  };
+  std::string adoptError;
+  check(!cryostudio::recoverWindowAutosave(*sessionR, app, document, recoveredFrom, "999-1", error,
+                                           adoptError) &&
+            error == "Recover: the autosave is no longer available" && unchanged(idGood),
+        "recover binding: an unknown candidate fails with today's text and changes nothing: " +
+            error);
+  check(!cryostudio::recoverWindowAutosave(*sessionR, app, document, recoveredFrom, idUnreadable,
+                                           error, adoptError) &&
+            error.rfind("Recover: cannot read the autosave ", 0) == 0 && unchanged(idUnreadable),
+        "recover binding: an unreadable autosave fails with today's text and changes nothing: " +
+            error);
+  check(!cryostudio::recoverWindowAutosave(*sessionR, app, document, recoveredFrom, idGarbage,
+                                           error, adoptError) &&
+            error.rfind("Recover: the autosave cannot be opened: ", 0) == 0 &&
+            unchanged(idGarbage) && fs::exists(dir / cryostudio::autosaveFileName(idGarbage)),
+        "recover binding: an autosave that does not load fails with today's text and changes "
+        "nothing: " + error);
+
+  // Recover.
+  check(cryostudio::recoverWindowAutosave(*sessionR, app, document, recoveredFrom, idGood, error,
+                                          adoptError) &&
+            error.empty() && adoptError.empty(),
+        "recover binding: Recover succeeds: " + error + adoptError);
+  check(app.documentDirty(), "recover binding: the recovered design reads modified");
+  check(app.serializeDesignCopy().find("vendorNote") != std::string::npos,
+        "recover binding: the candidate's design was loaded");
+  check(!document.activeDocumentPath.has_value(), "recover binding: the active path is empty");
+  check(recoveredFrom == original,
+        "recover binding: the recovered-from path is the meta's originalPath (Save As default)");
+  check(readFileBytes(dir / cryostudio::autosaveFileName(idR)) == goodBytes &&
+            metaOriginalPath(dir, idR) == original,
+        "recover binding: R's autosave is now the candidate's, and R's previous autosave is gone");
+  check(!anySessionFile(dir, idGood) && sessionR->candidates().empty(),
+        "recover binding: the candidate's own files are gone and nothing is held");
+  check(sessionFilesExist(dir, idOther) &&
+            fs::exists(dir / cryostudio::autosaveFileName(idGarbage)) &&
+            fs::exists(dir / cryostudio::autosaveMetaFileName(idUnreadable)),
+        "recover binding: the other candidates are still on disk");
+  // The adopted autosave is modified by definition: a due check neither rewrites nor deletes it.
+  check(cryostudio::tickWindowAutosave(*sessionR, app, document, recoveredFrom, 1000.0, false,
+                                       false) == AutosaveTickResult::Unchanged &&
+            readFileBytes(dir / cryostudio::autosaveFileName(idR)) == goodBytes,
+        "recover binding: the adopted autosave is not deleted by the clean-check rule");
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    AutosaveSession sessionS;
+    check(sessionS.start(state, 0.0, error), "recover binding: S starts: " + error);
+    sessionS.scan();
+    const auto& c = sessionS.candidates();
+    const auto has = [&](const std::string& id) {
+      return std::any_of(c.begin(), c.end(), [&](const auto& x) { return x.sessionId == id; });
+    };
+    check(has(idOther) && has(idGarbage),
+          "recover binding: the other candidates were released (another session is offered them)");
+    check(!has(idR) && sessionFilesExist(dir, idR),
+          "recover binding: another session sees R's adopted autosave as live and leaves it");
+    sessionS.releaseAllCandidates();
+    sessionS.finish();
+  }
+  // A second crash still has the recovered design.
+  sessionR.reset();
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    AutosaveSession sessionT;
+    check(sessionT.start(state, 0.0, error), "recover binding: T starts: " + error);
+    sessionT.scan();
+    const auto& c = sessionT.candidates();
+    const auto it = std::find_if(c.begin(), c.end(), [&](const auto& x) { return x.sessionId == idR; });
+    std::string bytes;
+    check(it != c.end() && it->originalPath == original &&
+              sessionT.readCandidate(idR, bytes, error) && bytes == goodBytes,
+          "recover binding: after a second crash the recovered design is offered again");
+    for (const auto& x : std::vector<cryostudio::RecoveryCandidate>(c)) {
+      sessionT.discardCandidate(x.sessionId);
+    }
+    sessionT.finish();
+  }
+}
+
+// A3: the order of the deletes, seen from inside each step.
+void autosaveDeleteOrder(const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  const fs::path state = root / "delete-order";
+  const fs::path dir = state / "autosave";
+  AutosaveSession session;
+  std::string error;
+  check(session.start(state, 0.0, error), "delete order: autosave starts: " + error);
+  const std::string id = session.sessionId();
+  const fs::path autosaveFile = dir / cryostudio::autosaveFileName(id);
+  const fs::path metaFile = dir / cryostudio::autosaveMetaFileName(id);
+  const fs::path lockFile = dir / cryostudio::autosaveLockFileName(id);
+  std::vector<int> steps;
+  session.setDeleteHookForTest([&](int step) {
+    steps.push_back(step);
+    if (step == AutosaveSession::kDeletedAutosave) {
+      check(!fs::exists(autosaveFile) && fs::exists(metaFile) && fs::exists(lockFile),
+            "delete order: after the autosave is deleted, the meta and the lock still exist");
+    } else if (step == AutosaveSession::kDeletedMeta) {
+      check(!fs::exists(autosaveFile) && !fs::exists(metaFile) && fs::exists(lockFile),
+            "delete order: after the meta is deleted, the lock still exists");
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      AutosaveSession other;
+      std::string otherError;
+      check(other.start(state, 0.0, otherError) && other.scan() == 0 && fs::exists(lockFile),
+            "delete order: after the meta is deleted the lock is still held (another scan takes "
+            "nothing and deletes nothing)");
+      other.finish();
+    } else if (step == AutosaveSession::kDeletedLock) {
+      check(!fs::exists(lockFile) && !fs::exists(autosaveFile) && !fs::exists(metaFile),
+            "delete order: the lock goes last");
+    }
+  });
+  FakeDocument doc;
+  doc.dirty = true;
+  check(session.tick(doc.at(61.0)) == AutosaveTickResult::Queued && waitIdle(session),
+        "delete order: an autosave is written");
+  session.discardOwnAutosave();
+  check(steps == std::vector<int>{AutosaveSession::kDeletedAutosave, AutosaveSession::kDeletedMeta},
+        "delete order: discardOwnAutosave deletes the autosave, then the meta, and keeps the lock");
+  steps.clear();
+  check(session.tick(doc.at(200.0)) == AutosaveTickResult::Queued && waitIdle(session),
+        "delete order: a second autosave is written");
+  session.finish();
+  check(steps == std::vector<int>{AutosaveSession::kDeletedAutosave, AutosaveSession::kDeletedMeta,
+                                  AutosaveSession::kDeletedLock},
+        "delete order: finish deletes the autosave, the meta, then the lock");
+}
+
+// B2: an autosave of an edited state goes when a due check finds the design back at its saved
+// state, and the next modified state is written again, even one equal to the deleted autosave.
+void autosaveStaleAfterUndo(const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  const fs::path state = root / "stale-undo";
+  const fs::path dir = state / "autosave";
+  AutosaveSession session;
+  std::string error;
+  check(session.start(state, 0.0, error), "stale: autosave starts: " + error);
+  const std::string id = session.sessionId();
+  const fs::path autosaveFile = dir / cryostudio::autosaveFileName(id);
+  const fs::path metaFile = dir / cryostudio::autosaveMetaFileName(id);
+  const fs::path lockFile = dir / cryostudio::autosaveLockFileName(id);
+  FakeDocument doc;
+  doc.dirty = true;
+  doc.key = "edited";
+  doc.bytes = "{\"version\":5,\"edited\":1}\n";
+  check(session.tick(doc.at(61.0)) == AutosaveTickResult::Queued && waitIdle(session) &&
+            fs::exists(autosaveFile) && fs::exists(metaFile),
+        "stale: the edited state is autosaved");
+  doc.dirty = false;  // an undo back to the saved state
+  check(session.tick(doc.at(130.0)) == AutosaveTickResult::Clean && !fs::exists(autosaveFile) &&
+            !fs::exists(metaFile) && fs::exists(lockFile),
+        "stale: a due check back at the saved state deletes the autosave and its meta; the lock "
+        "stays");
+  doc.dirty = true;  // a redo to exactly the deleted autosave's state
+  check(session.tick(doc.at(131.5)) == AutosaveTickResult::Queued && waitIdle(session) &&
+            readFileBytes(autosaveFile) == doc.bytes,
+        "stale: the same state as the deleted autosave is written again (the last key is "
+        "forgotten)");
+
+  // Never while a write is in flight, and never waiting for one.
+  std::atomic<bool> entered{false};
+  std::atomic<bool> release{false};
+  session.setWriterHookForTest([&] {
+    entered = true;
+    (void)waitUntil([&] { return release.load(); }, 5000);
+  });
+  doc.key = "edited again";
+  doc.bytes = "{\"version\":5,\"edited\":2}\n";
+  check(session.tick(doc.at(200.0)) == AutosaveTickResult::Queued &&
+            waitUntil([&] { return entered.load(); }),
+        "stale: a write is held in flight");
+  doc.dirty = false;
+  const AutosaveTickResult held = session.tick(doc.at(300.0));
+  const bool stillInFlight = session.writeInFlight();
+  check(held == AutosaveTickResult::Busy && stillInFlight,
+        "stale: a due check during a write in flight neither deletes nor waits for the write");
+  release = true;
+  check(waitIdle(session) && readFileBytes(autosaveFile) == doc.bytes && fs::exists(metaFile),
+        "stale: the write in flight lands");
+  session.setWriterHookForTest({});
+  check(session.tick(doc.at(400.0)) == AutosaveTickResult::Clean && !fs::exists(autosaveFile) &&
+            !fs::exists(metaFile) && fs::exists(lockFile),
+        "stale: the next due check after the write deletes it");
+  session.finish();
+}
+
+#ifndef _WIN32
+// A4 and B1: the POSIX lock. Each case fails when its detail is removed.
+void posixLockDetails(const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  std::string error;
+#ifdef __linux__
+  // O_CLOEXEC on the descriptors that hold a lock: this session's own and a held candidate's.
+  {
+    const fs::path state = root / "cloexec";
+    const fs::path dir = state / "autosave";
+    const std::string crashed = crashedSession(state, "{\"version\":5}\n", std::nullopt);
+    AutosaveSession session;
+    check(session.start(state, 0.0, error) && session.scan() == 1, "cloexec: start and scan: " + error);
+    const auto flagsOf = [](const fs::path& file) {
+      std::vector<int> flags;
+      const fs::path target = fs::weakly_canonical(file);
+      std::error_code iterationError;
+      for (fs::directory_iterator it("/proc/self/fd", iterationError), end;
+           !iterationError && it != end; it.increment(iterationError)) {
+        std::error_code linkError;
+        const fs::path link = fs::read_symlink(it->path(), linkError);
+        if (linkError || link != target) continue;
+        flags.push_back(::fcntl(std::stoi(utf8(it->path().filename())), F_GETFD));
+      }
+      return flags;
+    };
+    const std::vector<int> own = flagsOf(dir / cryostudio::autosaveLockFileName(session.sessionId()));
+    check(own.size() == 1 && own[0] >= 0 && (own[0] & FD_CLOEXEC) != 0,
+          "cloexec: the descriptor holding this session's lock has FD_CLOEXEC");
+    const std::vector<int> held = flagsOf(dir / cryostudio::autosaveLockFileName(crashed));
+    check(held.size() == 1 && held[0] >= 0 && (held[0] & FD_CLOEXEC) != 0,
+          "cloexec: the descriptor holding a candidate's lock has FD_CLOEXEC");
+    session.discardCandidate(crashed);
+    session.finish();
+  }
+#endif
+
+  // The inode check, on the start path: the starting lock file is replaced between the open and
+  // the flock (a scan removed it, another instance made one under the name). The session must not
+  // run on the unlinked file.
+  {
+    const fs::path state = root / "inode-start";
+    const fs::path dir = state / "autosave";
+    fs::create_directories(dir);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    AutosaveSession session;
+    int calls = 0;
+    session.setLockHookForTest([&](const fs::path& path) {
+      if (calls++ != 0) return;
+      ::unlink(path.c_str());
+      writeFileBytes(path, "");
+    });
+    const bool started = session.start(state, 0.0, error);
+    check(calls == 1, "inode, start: the lock hook ran once");
+    check(!started && !session.enabled() && error.find("held by another process") != std::string::npos,
+          "inode, start: a lock file replaced before the flock is not reported as taken; the "
+          "session does not run on the unlinked file");
+    if (session.enabled()) session.finish();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    AutosaveSession next;
+    check(next.start(state, 0.0, error) && next.enabled(), "inode, start: a later start works: " + error);
+    next.finish();
+  }
+
+  // The inode check, on the scan path: a dead session's lock is replaced between the scan's open
+  // and its flock, and the new file is held by another instance. The scan must take nothing and
+  // delete nothing.
+  {
+    const fs::path state = root / "inode-scan";
+    const fs::path dir = state / "autosave";
+    const std::string paired = crashedSession(state, "{\"version\":5,\"p\":1}\n", std::nullopt);
+    const std::string unpaired = crashedSession(state, "{\"version\":5,\"u\":1}\n", std::nullopt);
+    fs::remove(dir / cryostudio::autosaveMetaFileName(unpaired));
+    std::vector<int> holders;
+    AutosaveSession scanner;
+    check(scanner.start(state, 0.0, error), "inode, scan: the scanner starts: " + error);
+    scanner.setLockHookForTest([&](const fs::path& path) {
+      const std::string name = utf8(path.filename());
+      if (name != cryostudio::autosaveLockFileName(paired) &&
+          name != cryostudio::autosaveLockFileName(unpaired)) {
+        return;
+      }
+      ::unlink(path.c_str());
+      const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+      if (fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0) holders.push_back(fd);
+    });
+    check(scanner.scan() == 0 && holders.size() == 2,
+          "inode, scan: a lock replaced before the flock and held elsewhere is not taken");
+    check(sessionFilesExist(dir, paired) &&
+              fs::exists(dir / cryostudio::autosaveFileName(unpaired)) &&
+              fs::exists(dir / cryostudio::autosaveLockFileName(unpaired)),
+          "inode, scan: nothing of another session is deleted");
+    for (const int fd : holders) ::close(fd);
+    scanner.setLockHookForTest({});
+    check(scanner.scan() == 1 && scanner.candidates()[0].sessionId == paired,
+          "inode, scan: once the other holder is gone the same session is a candidate");
+    scanner.discardCandidate(paired);
+    scanner.finish();
+  }
+
+  // B1: a scan that runs while a session starts (between its create and its flock) cannot take or
+  // remove the fresh lock, so the start succeeds.
+  {
+    const fs::path state = root / "start-race";
+    const fs::path dir = state / "autosave";
+    fs::create_directories(dir);
+    AutosaveSession starter;
+    int scans = 0;
+    std::size_t offered = 1;
+    starter.setLockHookForTest([&](const fs::path&) {
+      if (scans++ != 0) return;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      AutosaveSession scanning;
+      std::string scanError;
+      if (scanning.start(state, 0.0, scanError)) offered = scanning.scan();
+      scanning.finish();
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    check(starter.start(state, 0.0, error) && starter.enabled() && scans == 1 && offered == 0,
+          "start race: a scan between a session's create and its flock leaves the fresh lock alone "
+          "and the start succeeds: " + error);
+    check(fileNames(dir) == std::vector<std::string>{cryostudio::autosaveLockFileName(starter.sessionId())},
+          "start race: the started session holds its lock under the session name, and no "
+          "starting-* file remains");
+    starter.finish();
+  }
+
+  // B1: leftovers of the starting name after a crash between the create and the rename.
+  {
+    const fs::path state = root / "starting-leftovers";
+    const fs::path dir = state / "autosave";
+    const std::string crashed = crashedSession(state, "{\"version\":5,\"c\":1}\n", std::nullopt);
+    const auto plant = [&](const std::string& id, bool old) {
+      const fs::path path = dir / cryostudio::autosaveStartingLockFileName(id);
+      writeFileBytes(path, "");
+      if (old) fs::last_write_time(path, fs::file_time_type::clock::now() - std::chrono::hours(2));
+      return path;
+    };
+    const fs::path oldFree = plant("900-1", true);
+    const fs::path youngFree = plant("901-2", false);
+    const fs::path oldHeld = plant("902-3", true);
+    const fs::path sameId = plant(crashed, true);
+    const int holder = ::open(oldHeld.c_str(), O_RDWR | O_CLOEXEC);
+    check(holder >= 0 && ::flock(holder, LOCK_EX | LOCK_NB) == 0, "leftovers: hold one leftover");
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    AutosaveSession scanner;
+    check(scanner.start(state, 0.0, error), "leftovers: the scanner starts: " + error);
+    check(scanner.scan() == 1 && scanner.candidates()[0].sessionId == crashed,
+          "leftovers: a starting-* file is never offered and does not hide the real session of "
+          "the same id");
+    check(!fs::exists(oldFree) && !fs::exists(sameId),
+          "leftovers: an old starting-* file whose flock is free is deleted");
+    check(fs::exists(youngFree), "leftovers: a young starting-* file is left alone (a start in progress)");
+    check(fs::exists(oldHeld), "leftovers: a starting-* file whose flock is held is left alone");
+    if (holder >= 0) ::close(holder);
+    scanner.discardCandidate(crashed);
+    check(scanner.scan() == 0 && !fs::exists(oldHeld) && fs::exists(youngFree),
+          "leftovers: once released the old one goes at the next scan");
+    scanner.finish();
+    fs::remove(youngFree);
+  }
+}
+#endif
+
 void autosave() {
   namespace fs = std::filesystem;
   const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -1377,6 +1926,13 @@ void autosave() {
   autosaveScheduler(root);
   autosaveFiresNoHook(root);
   autosaveRecovery(root);
+  autosaveTickBinding(root);
+  autosaveRecoverBinding(root);
+  autosaveDeleteOrder(root);
+  autosaveStaleAfterUndo(root);
+#ifndef _WIN32
+  posixLockDetails(root);
+#endif
 }
 
 }  // namespace

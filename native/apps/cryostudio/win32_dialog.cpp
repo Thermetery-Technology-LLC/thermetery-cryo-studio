@@ -203,7 +203,7 @@ std::optional<std::string> openFileDialog(void* owner, const std::vector<FileFil
 std::optional<std::string> saveFileDialog(void* owner, const std::string& defaultName,
                                            const std::vector<FileFilter>& filters,
                                            const std::string& defaultExt) {
-  const std::wstring wname(defaultName.begin(), defaultName.end());  // ASCII default names only
+  const std::wstring wname = toWide(defaultName);  // UTF-8, as every path here (E17 1A.8)
   return runDialog(owner, true, wname, filters, toWide(defaultExt));
 }
 

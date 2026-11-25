@@ -30,6 +30,11 @@
 // ImGui-free and AppState-free: AutosaveSession takes the shell's clock, the exact modified state,
 // the document key and the serializer as values and callbacks. See the block above
 // AutosaveSession for the files, the lock, the writer and the scan.
+//
+// The shell's two autosave bindings (E17 1A.8) are the exception: tickWindowAutosave and
+// recoverWindowAutosave, at the end of this header, take the AppState and the window's document
+// session, so that the document session test runs them with a real AppState. They still need no
+// ImGui; the shell passes its clock and its two hold-back reasons in.
 // ============================================================================================
 #pragma once
 
@@ -48,7 +53,13 @@
 #undef DocumentEvent
 #endif
 
+namespace cryo::app {
+class AppState;
+}
+
 namespace cryostudio {
+
+struct WindowDocumentSession;  // window_startup.hpp
 
 /// Resolve the window session's state root. A frame-limited run needs an explicit override.
 /// Empty means disabled. Creates nothing; an override is returned as given. Off Windows the
@@ -206,12 +217,25 @@ std::string formatWindowTitle(const std::optional<std::string>& documentPath, bo
 // Windows CreateFileW with share mode 0 and a non-inheritable handle, on POSIX an exclusive
 // non-blocking flock on a descriptor opened with O_CLOEXEC (so no child process keeps it). If the
 // lock cannot be taken, autosave and recovery are off for the session and start() reports why
-// (the shell shows one banner).
+// (the shell shows one banner). On POSIX a starting session creates and locks its lock file as
+// starting-<id>.lock, which the scan never reads as a session file, and renames it to
+// session-<id>.lock once the flock is held (E17 1A.8): rename keeps the inode and the flock
+// belongs to the open file, so the session name never exists unlocked and a scan by another
+// instance cannot take or remove a fresh lock. A starting-<id>.lock left by a crash between the
+// create and the rename is deleted by a later scan once it is kStartingLeftoverSeconds old and its
+// flock can be taken; a younger one, or one whose flock is held, is left alone. Windows creates
+// and locks in one CreateFileW call and uses the session name directly.
 //
 // Scheduler. tick() runs on the UI thread every frame. An autosave fires only when it is due
 // (interval max(60 s, 50 x the last serialize time), D-E17-1), no item is active, no write is
 // queued or in flight, the design is modified (its document key differs from the key at the last
-// save or load) and the key differs from the one the last autosave wrote. The serialize runs on
+// save or load) and the key differs from the one the last autosave wrote. A due check that finds
+// the design not modified (an undo back to the saved state) while this session has an autosave
+// on disk deletes that autosave and then its meta, and forgets the last key, so a crash then
+// offers nothing and the next modified state is written again, even one equal to the deleted
+// autosave (E17 1A.8). It never runs while a write is queued or in flight (that check is Busy
+// first) and never waits for one. A recovered design reads modified until it is saved, so its
+// adopted autosave is not deleted this way. The serialize runs on
 // the UI thread through the callback (AppState::serializeDesignCopy, never serializeDesign, [F]
 // rulings 36, 49, 50) and is timed there; one worker thread writes the autosave and then the meta
 // with writeProjectFileAtomic. An autosave calls neither markDocumentSaved nor
@@ -221,7 +245,7 @@ std::string formatWindowTitle(const std::optional<std::string>& documentPath, bo
 // Delete order. discardOwnAutosave() (Save, Don't Save, a replace) drops a queued write, waits
 // for the one in flight, then deletes the autosave and then the meta. finish() (a clean exit) does
 // the same and then releases and deletes the lock. The lock outlives a mid-session delete because
-// D-E17-12 holds it for the life of the session.
+// D-E17-12 holds it for the life of the session ([F] ruling 59 (b)).
 //
 // Scan. scan() looks at every other session in the folder. A session whose lock is held by a live
 // process (or cannot be opened for any reason: its state is unknown) is never touched. Otherwise
@@ -230,13 +254,17 @@ std::string formatWindowTitle(const std::optional<std::string>& documentPath, bo
 // any other files of that session, and the .cryo-tmp-* leftovers of every session whose lock was
 // taken, are deleted. Only names this code writes are ever deleted; anything else in the folder,
 // and anything that is not a regular file, is left alone. Nothing here throws: a damaged folder
-// gives no candidates and never blocks startup.
+// gives no candidates and never blocks startup, and one entry whose name cannot be converted is
+// skipped without hiding the others (E17 1A.8).
 // ============================================================================================
 
 /// The file names of one session, inside <state>/autosave.
 std::string autosaveFileName(const std::string& sessionId);
 std::string autosaveMetaFileName(const std::string& sessionId);
 std::string autosaveLockFileName(const std::string& sessionId);
+/// starting-<id>.lock: the name a POSIX session creates and locks its lock file under before it
+/// renames it to autosaveLockFileName (E17 1A.8). Not a session file: the scan never offers it.
+std::string autosaveStartingLockFileName(const std::string& sessionId);
 
 /// max(60 s, 50 x serializeSeconds) (D-E17-1, [F] ruling 1).
 double autosaveIntervalSeconds(double serializeSeconds);
@@ -299,6 +327,13 @@ class AutosaveSession {
   /// After a due check that found nothing to write, the next check waits this long, so the
   /// document key is not recomputed every frame.
   static constexpr double kRecheckSeconds = 1.0;
+  /// A starting-<id>.lock at least this old whose flock can be taken is a crash's leftover, and
+  /// the scan deletes it (POSIX). Creating and renaming it takes microseconds.
+  static constexpr double kStartingLeftoverSeconds = 60.0;
+  /// The steps setDeleteHookForTest reports: this session's autosave, its meta, its lock.
+  static constexpr int kDeletedAutosave = 1;
+  static constexpr int kDeletedMeta = 2;
+  static constexpr int kDeletedLock = 3;
 
   AutosaveSession();
   /// Stops the writer (a queued write is dropped, one in flight finishes) and closes every lock
@@ -356,10 +391,45 @@ class AutosaveSession {
   /// Test hook (spec 1A test 8): runs on the writer thread after it takes a write and before it
   /// writes anything, so a test can hold a write in flight.
   void setWriterHookForTest(std::function<void()> hook);
+  /// Test hook (E17 1A.8): runs on the calling thread after each delete of this session's own
+  /// files, with kDeletedAutosave, kDeletedMeta or kDeletedLock, so a test can see the order.
+  void setDeleteHookForTest(std::function<void(int step)> hook);
+  /// Test hook (E17 1A.8), POSIX only: runs inside every lock acquire of this session (start and
+  /// scan) after the open and before the flock, with the path opened. Never called on Windows.
+  void setLockHookForTest(std::function<void(const std::filesystem::path& path)> hook);
 
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
+
+// ============================================================================================
+// The shell's autosave bindings (E17 1A.8). window_app.cpp keeps only what reads ImGui or prints.
+// ============================================================================================
+
+/// One frame's autosave tick. Builds AutosaveTickInputs from the design: modified is
+/// app.documentDirty(), the key app.documentKey(), the bytes app.serializeDesignCopy() (never
+/// serializeDesign, [F] rulings 36, 49, 50), the meta's original path the active path when there
+/// is one and `recoveredFrom` otherwise. An autosave is held back when an ImGui item is active
+/// (`itemActive`) or a document edit is still open (`documentEditOpen`, a canvas drag between
+/// frames). Then calls autosave.tick() and returns its result. It marks nothing and fires no hook:
+/// the AppState is const here and no DocumentSession is reachable.
+AutosaveTickResult tickWindowAutosave(AutosaveSession& autosave, const cryo::app::AppState& app,
+                                      const WindowDocumentSession& document,
+                                      const std::optional<std::string>& recoveredFrom, double now,
+                                      bool itemActive, bool documentEditOpen);
+
+/// The Recover replace (spec 1A "Autosave and recovery", D-E17-1). Finds the held candidate,
+/// reads its autosave, loadDesign, markDocumentUnsaved, clears the active path and sets
+/// `recoveredFrom` to the meta's original path, discards this session's own autosave and adopts
+/// the candidate's (so a second crash before the next edit still has it), then releases every
+/// other candidate (Later). False + `error` ("Recover: ...") when the candidate is gone, its
+/// autosave cannot be read or does not load: the design, the path, `recoveredFrom` and the
+/// candidate are left as they were. A failed adopt still returns true (the design is recovered)
+/// and leaves its reason in `adoptError` for the shell's log; the candidate's files stay on disk.
+bool recoverWindowAutosave(AutosaveSession& autosave, cryo::app::AppState& app,
+                           WindowDocumentSession& document,
+                           std::optional<std::string>& recoveredFrom, const std::string& sessionId,
+                           std::string& error, std::string& adoptError);
 
 }  // namespace cryostudio
