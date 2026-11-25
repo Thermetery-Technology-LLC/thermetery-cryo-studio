@@ -26,7 +26,9 @@ copy has a single place to read from.
   keeps its new position in the world. The same holds through Undo and Redo: a placed value that
   is back, with the component hidden or shown as it was, at a value it held there before (an undo
   of a show or of an edit, a redo) comes back to exactly its earlier digits on the next hide or
-  show. This changes what
+  show. Adding or removing a placed item between two hides or shows starts this over: the values
+  then present come back by the plain move, which can differ in the last digit, and an undo of
+  the add or the remove does not bring the earlier digits back. This changes what
   D-E14-7 kept for x and y on a hide; [F] ruling 44 records why and puts it to the owner. On a
   generated cold plate: the inlet and outlet are always the bands its parameters derive. A design
   file that states other ports opens on the derived ones, in the app and in `--run-plate` alike,
