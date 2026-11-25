@@ -11,7 +11,7 @@
 #include <thread>
 #include <vector>
 
-#include "cryo/app/app_state.hpp"  // E18 2B.5: the Adaptive Waterblock preset (CoolProp-free)
+#include "cryo/app/app_state.hpp"  // E18 2B.5: the Waterblock preset with an explicit Adaptive policy (CoolProp-free)
 #include "cryo/app/engine_coordinator.hpp"
 #include "cryo/plate/adaptive_channels.hpp"  // E18 2B.5: solveAdaptiveChannels' refusal code
 #include "cryo/plate/adaptive_plate.hpp"
@@ -85,20 +85,26 @@ bool anyThinDiagnostic(const cryo::app::PlatePreparationReport& report) {
 }
 
 // E18 2B.5, spec 2B acceptance test 8 (Adaptive prepare verdict): Prepare / check Adaptive on the
-// Adaptive Waterblock preset completes with its preset ports and no channel diagnostic; with the
+// Waterblock preset with an Adaptive policy completes with its preset ports and no channel diagnostic; with the
 // inlet moved to y 0-2 mm it fails with one Critical diagnostic carrying the engine's refusal text
 // and the code the Adaptive run refuses with. Geometry only: no property table is needed.
 void checkAdaptivePortVerdict() {
   const char* const kNotFed =
       "An internal cavity is not fed by both physical ports; no uniform-h substitution is "
       "permitted.";
+  // E17 1D.9 ([F] ruling 52): the Waterblock template is created Uniform, so the Adaptive verdict
+  // runs on the Waterblock with its former template policy (minimum cell 0.5 mm) set explicitly.
   cryo::app::AppState st;
   st.loadPlateDesignPreset("waterblock", cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+  cryo::AdaptiveDiscretizationPolicy formerTemplatePolicy;
+  formerTemplatePolicy.minCellSize = 0.0005;
+  st.plate.discretization =
+      cryo::DiscretizationSpec{1, cryo::DiscretizationMode::Adaptive, formerTemplatePolicy};
   const auto input = st.plateInput();
   check(input && input->discretization &&
             input->discretization->mode == cryo::DiscretizationMode::Adaptive &&
             input->channels.has_value(),
-        "2B.5: the Adaptive Waterblock preset assembles an Adaptive input with channels");
+        "2B.5: the Waterblock with an explicit Adaptive policy assembles an Adaptive input with channels");
   if (!input || !input->discretization || !input->channels) return;
 
   auto noChannels = *input;

@@ -1,5 +1,6 @@
 #include "solver_thread.hpp"
 #include "cryo/app/app_state.hpp"
+#include "cryo/plate/cold_plate_generator.hpp"
 #include <chrono>
 #include <algorithm>
 #include <thread>
@@ -25,31 +26,85 @@ namespace {
 // preset dev-linux-gcc, engine e7-sp-native-1.0.0, tree 49784c8, 2026-11-24, full precision
 // exitRiseK=2.3923367888969 (mixedExitT=302.392336788897 K, duty=199.99999999869 W). It awaits the
 // confirming run on the owner's Windows machine; if Windows differs by more than the band, the
-// owner decides what happens to it.
+// owner decides what happens to it. E17 1D.9: the default run is Uniform at 0.25 mm since; on the
+// same machine it gives exitRiseK=2.39233672080172 (mixedExitT=302.392336720802 K,
+// duty=199.999145829719 W), 6.8e-8 K from the Adaptive value, so the pin is unchanged.
 constexpr double kWaterblockExitRiseK=2.3923;
 constexpr double kWaterblockExitBandK=0.02;
+// E17 1D.9 ([F] ruling 52; owner decision of 2026-11-24): the Waterblock and the parallel cold
+// plate are Uniform templates, at 0.25 mm and 0.5 mm, with no adaptive policy.
+// The Waterblock template also authors a solid-cell cap of 1,200,000 (E17 1D.9, second part).
+// kWaterblockDefaultSolidCap runs it as created with that override removed: the template must not
+// depend on the raised cap (542,720 solid voxels, under the default 600,000).
+constexpr const char* kWaterblockDefaultSolidCap="waterblock-default-solid-cap";
+constexpr int64_t kWaterblockTemplateMaxSolidCells=1200000;
+bool uniformTemplate(const std::string& id){
+  return id=="waterblock" || id=="cold-plate-parallel" || id==kWaterblockDefaultSolidCap;
+}
+double uniformTemplateVoxel(const std::string& id){return id=="cold-plate-parallel"?.0005:.00025;}
+std::optional<int64_t> uniformTemplateSolidCap(const std::string& id){
+  return id=="waterblock"?std::optional<int64_t>(kWaterblockTemplateMaxSolidCells):std::nullopt;
+}
+// The Waterblock's former authored Adaptive policy (minimum cell 0.5 mm, 4 passes, defaults
+// otherwise), kept in the battery as an explicit-policy case so the E16 qualification of Adaptive
+// coupling on a channel plate is not lost when the template turns Uniform.
+constexpr const char* kWaterblockExplicitAdaptive="waterblock-explicit-adaptive";
 }
 int main(int argc,char** argv) {
   const std::vector<std::string> presets=argc>1?std::vector<std::string>{argv[1]}:
-      std::vector<std::string>{"ln2-pot","dry-ice-pot","waterblock","novec-immersion","water-vacuum-bath","thermetery-2hp-404a-14900k"};
+      std::vector<std::string>{"ln2-pot","dry-ice-pot","waterblock",kWaterblockDefaultSolidCap,"novec-immersion",
+                               "water-vacuum-bath","thermetery-2hp-404a-14900k","cold-plate-parallel",
+                               kWaterblockExplicitAdaptive};
   const double trialMinimum=argc>2?std::strtod(argv[2],nullptr):.00025;
   if(!std::isfinite(trialMinimum)||trialMinimum<=0||trialMinimum>.004)return 2;
   cryostudio::SolverThread worker;int failures=0;
   for(const auto& id:presets) {
-    cryo::app::AppState app;app.loadPlateDesignPreset(id,cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+    const bool explicitAdaptive=id==kWaterblockExplicitAdaptive;
+    const bool defaultSolidCap=id==kWaterblockDefaultSolidCap;
+    cryo::app::AppState app;
+    if(id=="cold-plate-parallel")app.createColdPlate(cryo::plate::ColdPlatePattern::Parallel);
+    else app.loadPlateDesignPreset(explicitAdaptive||defaultSolidCap?"waterblock":id,
+                                   cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+    if(explicitAdaptive) {
+      // The former template had no cell-cap override either.
+      cryo::AdaptiveDiscretizationPolicy former;former.minCellSize=.0005;
+      app.plate.discretization=cryo::DiscretizationSpec{1,cryo::DiscretizationMode::Adaptive,former};
+      app.plate.maxSolidCells.reset();
+    }
+    if(defaultSolidCap) {
+      if(app.plate.maxSolidCells!=std::optional<int64_t>(kWaterblockTemplateMaxSolidCells)) {
+        std::cerr<<id<<": the Waterblock template does not author the 1,200,000 solid-cell cap to remove\n";
+        ++failures;continue;
+      }
+      app.plate.maxSolidCells.reset();
+    }
     auto input=app.plateInput();
     // Qualification trial only: production creation/load/runtime policies are unchanged.
     if(argc>2&&input)input->discretization=cryo::DiscretizationSpec{1,cryo::DiscretizationMode::Adaptive,cryo::AdaptiveDiscretizationPolicy{}};
     if(argc>2&&input)input->discretization->adaptive->minCellSize=trialMinimum;
     // E17 1D.8 ([F] ruling 51): the four bath templates author a 0.125 mm minimum cell, 5 passes
-    // and a marking fraction of 0.5; the Waterblock 0.5 mm and the 404a 0.25 mm, 4 passes and no
-    // fraction, as before. A trial override carries the default policy and no fraction.
+    // and a marking fraction of 0.5; the 404a 0.25 mm, 4 passes and no fraction, as before. The
+    // Waterblock is Uniform since E17 1D.9; its former 0.5 mm Adaptive policy is only the explicit
+    // case waterblock-explicit-adaptive. A trial override carries the default policy and no fraction.
     const bool bath=id=="ln2-pot" || id=="dry-ice-pot" || id=="novec-immersion" || id=="water-vacuum-bath";
     const bool authored=argc<=2;
-    const double minimum=!authored?trialMinimum:bath?.000125:(id=="waterblock"?.0005:.00025);
+    // E17 1D.9: the two Uniform templates as created (no trial override): Uniform at the template's
+    // voxel size, no adaptive policy, the default total-cell cap, and the solid-cell cap the
+    // template authors (1,200,000 for the Waterblock, the default for the parallel plate; the
+    // default-cap Waterblock case has its override removed above).
+    const bool uniform=authored&&uniformTemplate(id);
+    const double minimum=!authored?trialMinimum:bath?.000125:(explicitAdaptive?.0005:.00025);
     const int64_t passes=authored&&bath?5:4;
     const std::optional<double> fraction=authored&&bath?std::optional<double>(.5):std::nullopt;
-    if(!input || !input->discretization || input->discretization->mode!=cryo::DiscretizationMode::Adaptive ||
+    if(uniform) {
+      if(!input || !input->discretization || input->discretization->mode!=cryo::DiscretizationMode::Uniform ||
+          input->discretization->adaptive || input->voxelSize!=uniformTemplateVoxel(id) ||
+          input->maxSolidCells!=uniformTemplateSolidCap(id) || input->maxTotalCells) {
+        std::cerr<<id<<": missing actual authored Uniform template method (voxel "<<uniformTemplateVoxel(id)<<
+            " m, no adaptive policy, solid-cell cap "<<uniformTemplateSolidCap(id).value_or(0)<<
+            " (0 = default), default total-cell cap)\n";++failures;continue;
+      }
+    } else if(!input || !input->discretization || input->discretization->mode!=cryo::DiscretizationMode::Adaptive ||
         !input->discretization->adaptive || input->discretization->adaptive->minCellSize!=minimum ||
         input->discretization->adaptive->maxRefinementPasses!=passes ||
         input->discretization->adaptive->markingFraction!=fraction) {
@@ -62,9 +117,12 @@ int main(int argc,char** argv) {
       done=worker.takePlateAutoResult();if(!done)std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
-    bool valid=done&&done->result&&done->result->ok&&done->result->adaptive&&
-        done->result->T.empty()&&std::isfinite(done->result->Tmax);
-    std::cout<<id<<" minCellSize="<<minimum<<" ok="<<valid<<" seconds="<<seconds;
+    // An Adaptive run publishes the Adaptive field and no lattice; a Uniform run the reverse.
+    bool valid=done&&done->result&&done->result->ok&&std::isfinite(done->result->Tmax)&&
+        (uniform?!done->result->adaptive&&!done->result->T.empty():
+                 done->result->adaptive&&done->result->T.empty());
+    if(uniform)std::cout<<id<<" uniform voxelSize="<<input->voxelSize<<" ok="<<valid<<" seconds="<<seconds;
+    else std::cout<<id<<" minCellSize="<<minimum<<" ok="<<valid<<" seconds="<<seconds;
     if(done&&done->result) {
       const auto& result=*done->result;
       if(input->wettedMode==cryo::WettedMode::Bath)valid=valid&&result.bath.has_value();
@@ -80,10 +138,16 @@ int main(int argc,char** argv) {
       }
       // E17 ruling 39 (a): the 1D test 7 checks below are nested in the channel guards, which skip
       // them silently if the Waterblock template ever loses its channels. Each absence fails here.
+      // E17 1D.9: the Waterblock template's default run is Uniform, so the checks need a Uniform
+      // result (a lattice and no Adaptive field) as well.
       if(id=="waterblock"&&argc<=2) {
         if(!input->channels){std::cerr<<id<<": the template has no channels, so the 1D test 7 checks cannot run\n";valid=false;}
         else if(!result.channels){std::cerr<<id<<": the result has no channels block, so the 1D test 7 checks cannot run\n";valid=false;}
-        else if(!result.adaptive){std::cerr<<id<<": the result has no Adaptive field, so the 1D test 7 checks cannot run\n";valid=false;}
+        else if(result.adaptive || result.T.empty()){std::cerr<<id<<": the result is not a Uniform field, so the 1D test 7 checks cannot run on the Uniform default\n";valid=false;}
+      }
+      // The explicit-policy case keeps the Adaptive coupling checks it had as the template default.
+      if(explicitAdaptive&&(!input->channels || !result.channels || !result.adaptive)) {
+        std::cerr<<id<<": the explicit Adaptive Waterblock run lacks channels or the Adaptive field\n";valid=false;
       }
       if(input->channels) {
         valid=valid&&result.channels&&result.channels->converged;
@@ -95,8 +159,16 @@ int main(int argc,char** argv) {
           valid=valid&&std::isfinite(discrepancy)&&discrepancy<=1e-3&&result.energyBalance.relError<=1e-3;
           std::cout<<" channelConverged="<<result.channels->converged<<" outerIterations="<<result.channels->outerIterations<<
               " transferRel="<<discrepancy<<" energyRel="<<result.energyBalance.relError;
+        }
+        if(result.channels&&uniform) {
+          valid=valid&&std::isfinite(result.energyBalance.relError)&&result.energyBalance.relError<=1e-3;
+          std::cout<<" channelConverged="<<result.channels->converged<<" outerIterations="<<result.channels->outerIterations<<
+              " energyRel="<<result.energyBalance.relError;
+        }
+        if(result.channels) {
           // 1D test 7: the numbers the user guides quote for the Waterblock template (default run only;
-          // a minimum-cell override is its own trial and pins nothing).
+          // a minimum-cell override is its own trial and pins nothing). Since E17 1D.9 that run is
+          // Uniform at 0.25 mm.
           if(id=="waterblock"&&argc<=2) {
             const double inletK=300.0;  // the preset's chInletTemperature
             const bool hasExit=result.channels->mixedExitTemperature.has_value();
@@ -120,11 +192,25 @@ int main(int argc,char** argv) {
       if(result.error)std::cout<<" error="<<*result.error;
       size_t unresolved=0;
       std::string unresolvedText;
-      bool resolutionUnmetWarning=false;
+      bool resolutionUnmetWarning=false,resourceLimitWarning=false;
       for(const auto& warning:result.warnings) {
         std::cout<<" warning="<<warning.code<<" message=["<<warning.message<<"]";
         if(warning.code=="THIN_FEATURE_UNRESOLVED"){++unresolved;unresolvedText=warning.message;}
         if(warning.code=="E16_RESOLUTION_UNMET")resolutionUnmetWarning=true;
+        if(warning.code=="E16_RESOURCE_LIMIT")resourceLimitWarning=true;
+      }
+      if(uniform) {
+        size_t solid=0;for(const auto cell:result.solid)solid+=cell!=0;
+        std::cout<<" grid="<<result.grid.nx<<"x"<<result.grid.ny<<"x"<<result.grid.nz<<" solidVoxels="<<solid;
+        // E17 1D.9 ([F] ruling 52): the first run of the template as created, with the caps it
+        // authors, is a result (no cap refused it) and carries neither resolution nor resource
+        // warning; so is the Waterblock's run with its solid-cell cap removed (the default 600,000).
+        if(!result.ok || result.error || resolutionUnmetWarning || resourceLimitWarning) {
+          std::cerr<<id<<": the first Uniform run is refused or warned (ok="<<result.ok<<", error="<<
+              result.error.value_or("")<<", E16_RESOLUTION_UNMET="<<resolutionUnmetWarning<<
+              ", E16_RESOURCE_LIMIT="<<resourceLimitWarning<<")\n";
+          valid=false;
+        }
       }
       // E17 1D.8: the observables and the per-level sequence, at full precision, so a run is
       // evidence on its own (the step's measurement table is built from these lines).

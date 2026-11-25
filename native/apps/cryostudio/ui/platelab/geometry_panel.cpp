@@ -290,7 +290,7 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     ImGui::OpenPopup("##new-cold-plate");
   if (ImGui::IsItemHovered())
     wrappedTooltip("Build a liquid cold plate from typed dimensions, with ports, single-phase "
-                   "water and a die. Parallel bores solve on Adaptive; a serpentine on Uniform.");
+                   "water and a die. Both patterns solve on Uniform.");
   if (ImGui::BeginPopup("##new-cold-plate")) {
     std::optional<cryo::plate::ColdPlatePattern> pattern;
     if (ImGui::Selectable("Parallel")) pattern = cryo::plate::ColdPlatePattern::Parallel;

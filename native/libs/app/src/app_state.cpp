@@ -1172,19 +1172,27 @@ DerivedImport deriveImportedMesh(const TriangleMesh& raw, const MeshImportSettin
 NativePlateCreationMethod nativePlateTemplateCreationMethod(const PlateSimInput& input,const std::string& presetId) {
   NativePlateCreationMethod result;
   const auto issue=cryo::plate::adaptivePlateCapabilityIssue(input);
-  // E18 / spec 2A (2A.3): the two generated cold plates. "cold-plate-parallel" is separate
-  // straight bores, which Adaptive qualifies (spec 2A test 1), at the waterblock's 0.5 mm minimum
-  // cell. "cold-plate-serpentine" is one multi-pass void, which Adaptive refuses (several section
-  // contours), so it is created Uniform with a notice (D-E18-5); createColdPlate sets 0.5 mm.
+  // E18 / spec 2A (2A.3): the two generated cold plates. "cold-plate-serpentine" is one
+  // multi-pass void, which Adaptive refuses (several section contours), so it is created Uniform
+  // with a notice (D-E18-5); createColdPlate sets 0.5 mm.
+  // E17 1D.9 ([F] ruling 52; owner decision of 2026-11-24): the Waterblock and
+  // "cold-plate-parallel" are created Uniform too, at 0.25 mm (loadPlateDesignPreset) and 0.5 mm
+  // (createColdPlate). No Adaptive policy measured meets the 0.2 K target on either plate within
+  // the default budgets, and Uniform at these sizes is closer to a finer run and far faster. The
+  // notice states the measured accuracy and that a Uniform run has no Resolution check, which is
+  // the only reason the first run carries no resolution warning.
   const bool serpentine=presetId=="cold-plate-serpentine";
-  if(issue || presetId=="sco2-block" || serpentine) {
+  const bool waterblock=presetId=="waterblock";
+  const bool parallel=presetId=="cold-plate-parallel";
+  if(issue || presetId=="sco2-block" || serpentine || waterblock || parallel) {
     result.discretization=DiscretizationSpec{1,DiscretizationMode::Uniform,std::nullopt};
     result.notice=issue?"This new template uses Uniform/manual: "+*issue:
         serpentine?"This new serpentine cold plate uses Uniform/manual at 0.5 mm: Adaptive coupling does not qualify a multi-pass channel, so the solve is coarser and slower than a parallel-bore plate's. Its pressure drop leaves out the turn losses and is a lower bound.":
+        waterblock?"This new waterblock uses Uniform/manual at 0.25 mm. Its peak temperature was measured about 0.2 K below a run at half the voxel size (0.125 mm), and the finer run is not the limit either. A Uniform run has no Resolution check, so no resolution warning appears and the result carries no evidence of its own accuracy. Adaptive did not reach its 0.2 K target on this plate within the default budgets.":
+        parallel?"This new parallel cold plate uses Uniform/manual at 0.5 mm. Its peak temperature was measured about 0.15 K below a run at half the voxel size (0.25 mm), and the finer run is not the limit either. A Uniform run has no Resolution check, so no resolution warning appears and the result carries no evidence of its own accuracy. Adaptive did not reach its 0.2 K target on this plate within the default budgets.":
         "This new experimental supercritical CO2 template uses Uniform/manual: its operating point has not qualified Adaptive coupling within the default budgets. Explicit Adaptive remains available for qualified operating points.";
   } else {
     AdaptiveDiscretizationPolicy policy;
-    if(presetId=="waterblock" || presetId=="cold-plate-parallel")policy.minCellSize=.0005;
     // E17 1D.8 ([F] ruling 51): the four bath templates mark at half the target, to a 0.125 mm
     // floor in 5 passes, so their first run meets the Resolution check. By preset id, not by
     // wetted mode: the 404a is a pool template too and keeps today's policy.
@@ -1800,6 +1808,21 @@ std::shared_ptr<PlateSimResult> voidClassificationRefusal(std::string error) {
 
 }  // namespace
 
+// E17 1D.9 ([F] ruling 52): the Waterblock template's Uniform voxel size, m. Its 542,720 solid
+// voxels sit about 10% under the default solid cap of 600,000 (voxelize.hpp MAX_SOLID_CELLS).
+constexpr double kWaterblockTemplateVoxelSize = 0.25e-3;
+// E17 1D.9: the Waterblock template's authored solid-cell cap, twice MAX_SOLID_CELLS. D-V4-7
+// (docs/PLAN-v0.4-batch.md) records the 600,000 default as a latency guard of the web era, not a
+// correctness limit. The template's measured run at 542,720 solid voxels takes about 2 s; with the
+// default cap it sits 10% under it and its own grid note (a 240 x 80 x 32 = 614,400-cell box) warns
+// that it may exceed the cap. The template does not depend on the raised cap: its first run is
+// also accepted at the default (cryostudio::e16_defaults).
+constexpr int64_t kWaterblockTemplateMaxSolidCells = 1'200'000;
+// E17 1D.9 (third part; ruling 55): the voxel size of a fresh state, which every plate design
+// preset other than the Waterblock created Uniform authors. Read from the member initializer so
+// the value is written once.
+const double kFreshPlateVoxelSize = PlateLabState{}.voxelSize;
+
 // loadPlateDesignPreset (plateSlice.ts): seed mesh (via setPlateMesh — clears the stale result +
 // resets import state, one revision bump) then the plate config + channels-UI bath keys. Unknown
 // id ⇒ no-op (matches the web find-or-return).
@@ -1896,10 +1919,25 @@ void AppState::loadPlateDesignPreset(const std::string& id,PlateCreationPolicy c
   }
 
   if(creationPolicy==PlateCreationPolicy::NativeQualifiedDefaults) {
+    // E17 1D.9 (third part; ruling 55): a template creation authors the whole discretization of
+    // the new plate, so a template as created does not depend on what was created before it: the
+    // voxel size a fresh state has and no cell cap, unless the template authors its own below.
+    // Set before the void-classification guard, which then checks the cavity at the size that will
+    // run. (LegacyUniform keeps the state's voxel size and caps: it mirrors the frozen web store.)
+    plate.voxelSize=kFreshPlateVoxelSize;
+    plate.maxSolidCells.reset();
+    plate.maxTotalCells.reset();
     const auto input=plateInput();
     if(input) {
       const auto method=nativePlateTemplateCreationMethod(*input,id);
       plate.discretization=method.discretization;plate.creationMethodNotice=method.notice;
+      // E17 1D.9 ([F] ruling 52): the Waterblock template runs Uniform at 0.25 mm. Its solid-cell
+      // cap is authored beside the voxel size (saved present-iff-set, part of the document key and
+      // of the undo snapshot like any user-set cap).
+      if(id=="waterblock" && plate.discretization->mode==DiscretizationMode::Uniform) {
+        plate.voxelSize=kWaterblockTemplateVoxelSize;
+        plate.maxSolidCells=kWaterblockTemplateMaxSolidCells;
+      }
     } else {
       plate.discretization=DiscretizationSpec{1,DiscretizationMode::Uniform,std::nullopt};
       plate.creationMethodNotice="This new template uses Uniform/manual: geometry is unresolved; review its physical assignments.";
@@ -2238,10 +2276,14 @@ void AppState::createColdPlate(cryo::plate::ColdPlatePattern pattern) {
     plate.creationMethodNotice = "This new template uses Uniform/manual: geometry is unresolved; "
                                  "review its physical assignments.";
   }
-  // Uniform at 0.5 mm (kMinGeneratedWall, the thinnest wall the generator builds), whether the
-  // method chose it (a serpentine, D-E18-5) or a capability issue forced it.
-  if (plate.discretization->mode == DiscretizationMode::Uniform)
-    plate.voxelSize = cryo::plate::kMinGeneratedWall;
+  // 0.5 mm (kMinGeneratedWall, the thinnest wall the generator builds): both patterns are created
+  // Uniform (a serpentine, D-E18-5; the parallel plate, E17 1D.9), as is a plate a capability
+  // issue forces Uniform. E17 1D.9 (third part; ruling 55): the creation authors the whole
+  // discretization, so the voxel size is set whatever the mode and both cell caps are cleared; the
+  // new plate does not depend on what was open before it.
+  plate.voxelSize = cryo::plate::kMinGeneratedWall;
+  plate.maxSolidCells.reset();
+  plate.maxTotalCells.reset();
   checkGeneratedVoids(*this, spec);
 }
 
