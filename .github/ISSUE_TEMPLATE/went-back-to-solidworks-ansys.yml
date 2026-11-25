@@ -23,16 +23,6 @@ body:
         - Other
     validations:
       required: true
-  - type: dropdown
-    id: app
-    attributes:
-      label: Which Cryo Studio app were you using?
-      options:
-        - Native desktop app (cryostudio.exe)
-        - Web app (browser)
-        - Both
-    validations:
-      required: true
   - type: input
     id: version
     attributes:

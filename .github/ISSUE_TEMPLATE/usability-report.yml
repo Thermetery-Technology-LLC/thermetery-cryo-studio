@@ -8,21 +8,11 @@ body:
       value: |
         Short reports are fine. One problem per report.
         Do not attach customer-confidential geometry.
-  - type: dropdown
-    id: app
-    attributes:
-      label: Which app?
-      options:
-        - Native desktop app (cryostudio.exe)
-        - Web app (browser)
-        - Both
-    validations:
-      required: true
   - type: input
     id: version
     attributes:
       label: Version
-      description: In Help > About / Credits, click "Copy release line" and paste the line starting "Release:". Older builds without that line - copy the "name" value from RELEASE.json next to cryostudio.exe. For the web app, give the date you used it.
+      description: In Help > About / Credits, click "Copy release line" and paste the line starting "Release:". Older builds without that line - copy the "name" value from RELEASE.json next to cryostudio.exe.
     validations:
       required: true
   - type: textarea
