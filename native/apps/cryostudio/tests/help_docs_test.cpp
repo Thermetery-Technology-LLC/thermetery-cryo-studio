@@ -917,7 +917,10 @@ void guideLengthAndLinkCases(const fs::path& repo) {
     const char* file;
     std::size_t words;
   };
-  for (const Limit& limit : {Limit{"solidworks-export.md", 450}, Limit{"getting-started.md", 900}}) {
+  // E17 1D.10: the getting-started limit is 800, not the 900 of spec 1D test 3. The owner had the
+  // guide trimmed on 2026-11-25 ("Intimidatingly verbose text is also bad user experience"), and it
+  // stands at 744 words; the lower limit keeps it from growing back ([F] ruling 58).
+  for (const Limit& limit : {Limit{"solidworks-export.md", 450}, Limit{"getting-started.md", 800}}) {
     const fs::path path = repo / "docs" / "user" / limit.file;
     check(fs::is_regular_file(path), std::string("1D test 3: ") + limit.file + " exists", path.string());
     if (!fs::is_regular_file(path)) continue;
