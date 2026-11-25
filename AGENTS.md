@@ -97,6 +97,16 @@ continue to evolve independently: the former web-first physics, 1:1 transliterat
 and twin-commit rules remain retired, and native features need no exception to diverge. See the
 2026-10-31 amendment in `docs/PLAN-v2.md` and `docs/legal/license-posture.md`.
 
+**Web app frozen (2026-11-24, user decision).** The web app (`src/`) is frozen: it gets no new
+feature and no work to keep it level with the native app, which is the product. It is not
+deleted; `src/`, its tests, its goldens and `npm run gates:web` stay. Do not add web features,
+web/native parity work, or new tests of native behaviour or of repository documents under `src/`;
+new checks go into the native ctest battery. A change under `src/` is limited to the web freeze
+track of `docs/PLAN-E17-kickoff.md` and to repairs the owner asks for, and it still runs
+`gates:web`. The 48 web expected files were last minted on linux/node22 (E18 2B.1);
+`goldens:check` byte-gates a file in the environment that minted it and tolerance-gates it
+elsewhere. See the 2026-11-24 amendment in `docs/PLAN-v2.md`.
+
 What still binds (per-engine, not cross-engine):
 
 - **Design-file compatibility.** Native must keep READING web-authored v5 design files, and its

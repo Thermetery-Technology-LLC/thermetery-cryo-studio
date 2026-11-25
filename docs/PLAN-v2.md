@@ -1605,3 +1605,57 @@ deviations": the secondary admission checks move from the run gate into a pure f
 (accepted under D-E18-10, on hold); the walkthrough uses the committed MCA-28 % fixtures, because
 40 % MPG at −25 °C is below that brine's freezing point; the mass fraction is a number field and not
 a slider; pump curves are entered as coefficients; pump and chiller Builder parts stay deferred.
+
+## Amendment 2026-11-24 — the web app is frozen; the native app is the product
+
+On 2026-11-24 the owner decided to freeze the web app (`src/`). The owner's words: "Yes, let's
+fossilize Web for now. I think at the end of day we won't provide "hosting" services for less
+powerful machines, and I don't mind gating Cryo studio for more hardware capable computers."
+
+**The decision.** The native app (`native/`) is the product. The web app gets no new feature and
+no work to keep it level with the native app. It is frozen and not deleted: `src/`, its tests, its
+48 golden cases and `npm run gates:web` stay in the repository. Cryo Studio needs a machine that
+can run the native app, and there is no plan to host the solver for machines that cannot.
+
+**Why.** Parity with the native app costs more than it returns, which the owner said earlier the
+same day (E17 [F] ruling 31). Phases 1 and 2 had already cut the web down to keep-and-note steps,
+and those were on hold. The web's remaining purpose was to serve machines too weak for the native
+app, and that is not a service the owner will offer.
+
+**What it changes.** The amendment of 2026-10-31, "open-source web and native", stands for
+licensing: both implementations stay open source. Where it says the two engines may continue to
+evolve independently, the web engine now does not evolve. D-E17-2 (web scope in phase 1) and
+D-E18-8 (web parity for phase 2 features) are superseded: phases 1 and 2 build nothing on the
+web, and steps 1A.5, 2A.5 and 2F.7 and the web half of 2B.6 are struck (E17 [F] ruling 45, E18
+[F] ruling 46). `CLAUDE.md` and `AGENTS.md` carry the rule for agents.
+
+**What still binds.**
+
+- Native keeps reading web-authored v5 design files and keeps preserving keys it does not model.
+- `npm run gates:web` still gates every change under `src/`, `scripts/`, the package files and
+  the web golden files. Such changes are now limited to the two freeze steps below and to repairs
+  the owner asks for.
+- The native tests that read `validation/` stay, the web expected files among them: frozen
+  goldens are a stable reference. A native result that moves away from one on purpose gets a
+  native self-golden, as `native-sp` and `native-transient` already have.
+
+**What the freeze adds**, as the web freeze track of `docs/PLAN-E17-kickoff.md`:
+
+- W1, the last web change. The web app says that it is frozen, and it refuses to run or save a
+  design that carries content it would drop or ignore, naming that content. Without it, a design
+  written by the native app can lose keys in a web save, or be solved as a different problem,
+  with no message.
+- W2. Native tests stop reading files under `src/`, and web tests stop reading native sources, so
+  a change on one side can no longer fail the other side's gate.
+
+**Two points here are defaults of the [F] session and not the owner's words**, and the owner may
+strike either. The first is W1 itself; the alternative is to leave the web app exactly as it is.
+The second is that the 48 web expected files minted on linux/node22 by E18 2B.1 stay the files of
+record and are not minted again on win32/node24. `goldens:check` reads a file's minting
+environment back from the file, byte-gates it there and tolerance-gates it elsewhere, so the
+Windows machine runs the tolerance gate on them.
+
+**Not decided.** Deleting `src/`, its goldens and the web tooling is deferred; "for now" is the
+owner's wording. The CI workflow is untouched. The license check of the native third-party
+manifest runs through a node script that only the dispatch-only CI job calls, and it needs a
+native home before anything is deleted.

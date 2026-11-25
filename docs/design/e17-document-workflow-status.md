@@ -23,7 +23,8 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | 1A.2 | α · Prompt, title, New, Save As, Exit, demo, lifecycle hooks | [O] | MERGED (PR #91) | `cryostudio::document_session` (tests 6 and 7 without the recent-list and autosave parts), `cryostudio::window_startup` (4), `cryostudio::window_staging` (5), `cryostudio::cli_options` and the two close cases of `gpu::window_lifecycle` (9) pass; native gate 247 of 247; wincross PASSED (re-run after the review fixes in `4b1912c`). Recovery case of 9, recent list and autosave are 1A.3 and 1A.4. |
 | 1A.3 | α · Recent files and state dir | [S] | MERGED (PR #103) | PR #103 plus the verification-fix commits on `agent/e17/1a.3-recent-files`. Linux (dev-linux-gcc, this machine): native gate PASSED, 249 of 249; `wincross.sh` PASSED; `cryostudio::document_session`, `cryostudio::cli_options` and `gpu::window_lifecycle` pass, with new cases for a directory and a FIFO at `recent.json`, a partly valid list, an unparseable file, a relative `XDG_STATE_HOME` or `HOME`, an ASCII case twin and a stale entry. Negative control: the directory case fails and the FIFO case hangs (killed by `alarm`) against the old `load()`. Windows evidence is the other session's (w64devkit GCC 16.1, RTX 5080 driver 621.01): standalone parser and session tests, and `gpu::window_lifecycle` passing after `066f1ea`. The `_WIN32` branches compile under wincross only. Accepted deviations: `main.cpp` builds the Windows argument list with `CommandLineToArgvW` (ruling 29), and the README Open Recent and `--state-dir` text moved forward from 1A.6. `gates:web` not run (no web file changed). |
 | 1A.4 | α · Autosave and recovery | [O] | RESERVED (Windows session, 2026-11-24) | — |
-| 1A.5 | α · Web minimum | [S] | ON HOLD ([F] ruling 31) | — |
+| 1A.5 | α · Web minimum | [S] | STRUCK (web frozen, [F] ruling 45) | Not built. |
+| 1A.6a | α · The "document state" rule block ([F] ruling 45) | [S] | NOT STARTED | — |
 | 1A.6 | α · Docs, ledger and manual pass | [S] | NOT STARTED | — |
 | 1B.1 | β · History core with graph, ambient and plate slices | [O] | MERGED (PR #104) | New `app::edit_history` passes (tests 3 and 4, test 8 without the demo replace, the Recording rules, restore staleness, plate wrappers); `app::geometry_document`, `app::app_state`, `cryostudio::plate_panel_model` and `cryostudio::plate_import` pass with no test edited (part of 10); native gate 250 of 250; wincross passes. Route check of test 3 deferred to 1B.3. `gates:web` not run (no web file changed). |
 | 1B.2 | β · Document subtree preservation | [O] | MERGED (PR #110) | `app::edit_history` passes tests 1 (delete, save, undo gives S0 byte for byte with `demo1-cond` 2nd and `vendorNote` kept; redo gives S1) and 2 (dirty after the delete, clean after undo with the saved bytes, dirty after redo, through `saveDesignFileAtomic` then `markDocumentSaved`); the 1B.1 cases pass unedited; native gate 255 of 255; wincross passes. The settle before S0 waits for 1B.3's helper. `gates:web` not run (no web file changed). |
@@ -48,6 +49,8 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | P3 | Platform · Linux build and gate documentation | [S] | MERGED (PR #99) | `native/README.md` gains "Build on Linux" (prerequisites checked against this machine, commands, differences from Windows); `CLAUDE.md` and `AGENTS.md` gain the Linux commands (bodies diff-identical); `-O2` corrected to CMake's default Release `-O3 -DNDEBUG` in four places, wording only. The section was followed from a clean build directory: configure, 785 of 785 build steps, `plate::system` and `canary::fp_contract` pass; native gate 247 of 247; wincross PASSED. Review fixes (commit `cb1e00b`): the golden tolerance note is split into web and native, x86-64 is marked unverified, three wording points. `gates:web` not run (no file under `src/`, `validation/`, `scripts/` or the package files changed). |
 | P4 | Platform · mingw-w64 cross-compile check in the repo | [S] | MERGED (PR #92) | `cmake --preset check-mingw-cross` and `cmake --build --preset check-mingw-cross -j 8` build the whole tree (779 of 779 steps, rc 0) with no source change; `dev-linux-gcc` still configures; native gate 246 of 246; wincross PASSED. Compile-only: nothing executed, GCC 13 not 16.1, no MSVC. |
 | P5 | Platform · Filtered predicates for the Adaptive geometry ([F] ruling 24) | [O] | MERGED (PR #109) | Ray casting, the nearest-normal search and `triangleBox` decide in `double` under derived static bounds and fall back to the unchanged double-double code; every output bit-identical (117-ctest corpus 503 of 503 records, 2,394-case probe, 30 million adversarial inputs per site with no wrong decision, a filters-off identity case in `plate::adaptive_geometry`); `algorithmVersion` stays `adaptive-hmm-0.1.1`. Preparation 6.3, 3.7, 2.9 times the plain-`double` build before and 1.75, 1.92, 1.30 after; automatic runs 1.45 and 2.07 before, 1.05 and 1.17 after; `e16_defaults` 1.08 then 1.01. Native gate 249 of 249, wincross PASSED. |
+| W1 | Web freeze · Notice and guard ([F] ruling 45) | [O] | NOT STARTED | — |
+| W2 | Web freeze · The two trees stop reading each other ([F] ruling 45) | [O] | NOT STARTED | — |
 
 1D.6's run-through is the owner's and the named tester's. An agent fixes the guide from the tester's report, and no agent marks the run-through done.
 
@@ -1088,3 +1091,69 @@ The merge commit of 1C.6 (`1bf225e`) resolves three conflicts and joins 1C.6 wit
 - `gates.sh native`: `100% tests passed, 0 tests failed out of 266` (log `native-ctest-20261124-121215.log`).
 - `wincross.sh`: `wincross compile check PASSED`.
 - The web gate was not run again: 1D.2 changes nothing under `src/`, `validation/`, `scripts/` or the package files, and none of the native files that web tests read (the list is in ruling 43; `git diff --stat` over those paths is empty for this merge).
+
+### Web freeze: what couples `src/` and `native/` (inventory, 2026-11-24)
+
+Read on the integration tip `1c6f11a` by two Opus agents that changed no file and ran no test; the
+ctest names come from the CMake files and not from a run. It is the basis of steps W1 and W2 ([F]
+ruling 45).
+
+**Native tests that read files under `src/`.** Four, each through a CMake `ENVIRONMENT` path:
+
+| ctest | File | What it compares | In W2 |
+| --- | --- | --- | --- |
+| `app::plate_material` | `src/domain/plate/plateMaterials.parity.json` | the compiled presets against the manifest, field for field | reads a native-owned copy |
+| `plate::contact_materials` | `src/engine/plate/contactMaterials.parity.json` | the compiled table against the manifest, with provenance and slab pins | reads a native-owned copy |
+| `cryostudio::slice_streamlines_parity` | `src/ui/platelab/sliceStreamlines.parity.json` | slice and streamline numbers against web output, by exact equality | reads a native-owned copy |
+| `cryostudio::bath_string_parity` | `src/ui/platelab/bathStringParity.json` | 171 UI strings present in nine native sources | deleted |
+
+Each of the four forces an edit under `src/` when native changes the mirrored data, because a web
+test compares the same file with the web's own table.
+
+**Native tests that read `validation/`.** About thirty read cases, web expected files, designs or
+meshes, and they stay: a frozen golden is a stable reference. `cryostudio::cycle_demo1` and
+`cryostudio::workshop_route_cycle` also compare a native compile with a web-authored case spec
+(`--check-spec`, `--check-route-spec`), which `CLAUDE.md` already retires as policy. They are left
+in place: they read `validation/` and fail only if a case input is edited.
+
+**Web tests that read native files.**
+
+| Web test | What it reads | In W2 |
+| --- | --- | --- |
+| three cases in `src/ui/platelab/platePanelModel.test.ts` | `native/apps/cryostudio/ui/platelab/controls_panel.cpp` and `plate_panel_model.cpp` | native halves deleted |
+| one case in `src/engine/coupled/pool.test.ts` | `native/libs/coupled/src/coupled.cpp` | deleted |
+| `src/engine/plate/transient/version.test.ts` | `validation/golden/expected/native-transient/*.json` | deleted |
+| `src/store/nativeWorkshopFixture.test.ts` | `validation/designs/native-workshop-edited.design.json` | stays: a static design that no native gate rewrites |
+
+`checkLicenses.test.ts` and `thirdPartyNotices.test.ts` write a synthetic manifest in a temporary
+folder and read no real native file. E17 ruling 43 listed more native files than these; ruling 45
+corrects the list.
+
+**The license check.** `scripts/check-licenses.mjs` is the only check of the real
+`native/third_party/MANIFEST.json`. It runs in the dispatch-only CI job and not in `gates:web`, so
+no local gate runs it today. The freeze does not change that. It needs a native home before `src/`
+or the node tooling is ever removed.
+
+**The native gate needs nothing from node, npm or vite.** No CMake file looks for them. ctest does
+need the repository around `native/`: `validation/`, the four `src/` files above, and the repo
+root for `cryostudio::help_docs`.
+
+**What the web does with native-written content** (the basis of W1's guard), each confirmed in the
+web store code:
+
+- Dropped by a web save: a capillary tube's `lengthHX`; `plate.channels.fluid`, after which the
+  plate is solved as water; `plate.geometry` and `plate.generator`, after which the plate is solved
+  on the session's mesh.
+- Kept by a save and not solved: `plate.sourceBodies`, `plate.interfaces`, `plate.loop`,
+  `plate.transient`, and `powerProfile` on a load source.
+- Not visible in the file: since E18 2D the two engines use different single-phase heat transfer
+  and pressure drop models, so one design gives two answers. No guard can see that; the banner has
+  to say it.
+- The web has no single list of the keys it knows. Its parser and sanitizers are spread over
+  `src/store/designFile.ts` and the slices, which is why W1 finds dropped content by comparing a
+  loaded file with its own serialization.
+- The 48 goldens run the engine directly through `caseRunner`, so a guard in the store and the UI
+  leaves every expected file byte-identical.
+
+Not examined: the version constants `cycle-2.2.0` (native) and `cycle-2.2.1` (web) differ, and
+what follows from that was not looked at.
