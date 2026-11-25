@@ -14,6 +14,7 @@
 // ============================================================================================
 #pragma once
 
+#include <optional>
 #include <string>
 
 namespace cryostudio {
@@ -23,5 +24,13 @@ namespace cryostudio {
 /// "cannot create temporary file: No such file or directory"); never throws.
 bool writeExportFileAtomic(const std::string& utf8Path, const std::string& bytes,
                            std::string& error);
+
+/// A path argument of the command line in the encoding writeExportFileAtomic reads (UTF-8).
+/// On Windows parseWindowsCommandLine gives the arguments in the ANSI code page: the bytes are
+/// decoded with MultiByteToWideChar(CP_ACP) and encoded with WideCharToMultiByte(CP_UTF8), both
+/// strict; nullopt when either step fails. (std::filesystem::path(narrow) is not used: with
+/// mingw libstdc++ it decodes in the C locale, byte by byte, not in the ANSI code page.)
+/// On POSIX the arguments are bytes already and `arg` is returned unchanged.
+std::optional<std::string> nativeArgToUtf8(const std::string& arg);
 
 }  // namespace cryostudio

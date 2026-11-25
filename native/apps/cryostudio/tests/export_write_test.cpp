@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <system_error>
@@ -148,6 +149,24 @@ int main() {
             "size limit: the earlier bytes are kept, no cut-off file under the final name");
       check(onlyEntry(dir, "temperature_field.vtk"), "size limit: no temporary file is left");
     }
+  }
+#endif
+
+  // nativeArgToUtf8: on POSIX a path argument is bytes already and comes back unchanged
+  // (non-UTF-8 bytes included); on Windows it is MultiByteToWideChar(CP_ACP) then UTF-8.
+#ifndef _WIN32
+  {
+    const std::string ascii = "out/dir";
+    const std::string utf8Name = "/tmp/\xE7\x94\xA8\xE6\x88\xB7/out";
+    const std::string rawBytes = "/tmp/\xD3\xC3\xBB\xA7/\x80";
+    check(cryostudio::nativeArgToUtf8(ascii) == std::optional<std::string>(ascii),
+          "native arg: ASCII is unchanged");
+    check(cryostudio::nativeArgToUtf8(utf8Name) == std::optional<std::string>(utf8Name),
+          "native arg: UTF-8 bytes are unchanged");
+    check(cryostudio::nativeArgToUtf8(rawBytes) == std::optional<std::string>(rawBytes),
+          "native arg: other bytes are unchanged on POSIX");
+    check(cryostudio::nativeArgToUtf8("") == std::optional<std::string>(""),
+          "native arg: empty stays empty");
   }
 #endif
 
