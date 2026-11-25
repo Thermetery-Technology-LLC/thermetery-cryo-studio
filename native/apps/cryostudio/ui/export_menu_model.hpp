@@ -98,7 +98,7 @@ ExportStamp exportStampFor(const cryo::app::AppState& app, ExportMenuItem item,
                            const std::optional<std::string>& inputHash,
                            const std::string& exportedUtc);
 
-// ---- the PNG items (E17 1C.6, spec 1C "Image export", draft export-formats "Images: PNG") ----
+// ---- the PNG items (E17 1C.6, spec 1C "Image export", docs/export-formats.md "Images: PNG") ----
 
 /// What the shell knows about the window that AppState does not. Plain values, gathered each
 /// frame the submenu is open.

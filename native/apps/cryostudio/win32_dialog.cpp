@@ -285,7 +285,8 @@ bool openExternal(const std::string& target) {
 namespace cryostudio {
 namespace {
 
-std::optional<std::string> runZenity(const std::vector<std::string>& args) {
+// Runs zenity; its stdout (trailing newlines kept) when it exits 0, nullopt otherwise.
+std::optional<std::string> runZenityRaw(const std::vector<std::string>& args) {
   int fds[2];
   if (pipe(fds) != 0) return std::nullopt;
   const pid_t pid = fork();
@@ -314,6 +315,13 @@ std::optional<std::string> runZenity(const std::vector<std::string>& args) {
   int status = 0;
   waitpid(pid, &status, 0);
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return std::nullopt;  // cancel / no zenity
+  return out;
+}
+
+std::optional<std::string> runZenity(const std::vector<std::string>& args) {
+  std::optional<std::string> raw = runZenityRaw(args);
+  if (!raw.has_value()) return std::nullopt;
+  std::string out = std::move(*raw);
   while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
   if (out.empty()) return std::nullopt;
   return out;
@@ -343,13 +351,52 @@ std::optional<std::string> openFileDialog(void*, const std::vector<FileFilter>& 
   return runZenity(args);
 }
 
-std::optional<std::string> saveFileDialog(void*, const std::string& defaultName,
-                                           const std::vector<FileFilter>& filters,
-                                           const std::string& /*defaultExt*/) {
-  std::vector<std::string> args = {"zenity", "--file-selection", "--save", "--title=Save"};
+std::vector<std::string> zenitySaveArgs(const std::string& defaultName,
+                                        const std::vector<FileFilter>& filters) {
+  std::vector<std::string> args = {"zenity", "--file-selection", "--save", "--confirm-overwrite",
+                                   "--title=Save"};
   if (!defaultName.empty()) args.push_back("--filename=" + defaultName);
   appendFilters(args, filters);
-  return runZenity(args);
+  return args;
+}
+
+std::string withDefaultExtension(const std::string& path, const std::string& defaultExt) {
+  std::string ext = defaultExt;
+  if (!ext.empty() && ext.front() == '.') ext.erase(0, 1);
+  if (ext.empty()) return path;
+  const std::size_t slash = path.find_last_of('/');
+  const std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+  if (name.empty()) return path;  // a directory: nothing to name
+  const std::size_t dot = name.find_last_of('.');
+  if (dot != std::string::npos && dot > 0) return path;  // it has an extension
+  return path + "." + ext;
+}
+
+std::optional<std::string> saveFileDialog(void*, const std::string& defaultName,
+                                           const std::vector<FileFilter>& filters,
+                                           const std::string& defaultExt) {
+  std::optional<std::string> path = runZenity(zenitySaveArgs(defaultName, filters));
+  if (!path.has_value()) return std::nullopt;
+  std::string finalPath = withDefaultExtension(*path, defaultExt);
+  struct stat st {};
+  const bool finalExists = ::stat(finalPath.c_str(), &st) == 0;
+  if (needsReplaceConfirm(*path, finalPath, finalExists)) {
+    // zenity --question exits 0 on Yes and 1 on No or when closed; it prints nothing.
+    if (!runZenityRaw(zenityReplaceArgs(finalPath)).has_value()) return std::nullopt;
+  }
+  return finalPath;
+}
+
+bool needsReplaceConfirm(const std::string& returned, const std::string& finalPath,
+                         bool finalExists) {
+  return finalExists && returned != finalPath;
+}
+
+std::vector<std::string> zenityReplaceArgs(const std::string& path) {
+  const std::size_t slash = path.find_last_of('/');
+  const std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+  return {"zenity", "--question", "--no-markup", "--title=Save",
+          "--text=" + name + " already exists. Replace it?"};
 }
 
 std::optional<std::string> openDesignDialog(void* owner) {

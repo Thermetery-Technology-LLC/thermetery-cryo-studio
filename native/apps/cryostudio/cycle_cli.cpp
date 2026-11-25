@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -23,6 +24,7 @@
 #include "cryo/app/app_state.hpp"
 #include "export_stamp.hpp"
 #include "export_tables.hpp"
+#include "export_write.hpp"
 #include "headless_app_source.hpp"
 #include "json_adapters.hpp"
 #include "solver_thread.hpp"
@@ -63,15 +65,20 @@ std::string utcNowText() {
 /// Writes `content` unchanged to <dir>/<tableId>.csv (binary: the builders emit LF and the BOM).
 bool writeExportFile(const std::string& dir, const char* tableId, const std::string& content) {
   const std::string path = dir + '/' + tableId + ".csv";
-  std::ofstream output(path, std::ios::binary);
-  if (!output) {
-    std::fprintf(stderr, "run-cycle: cannot open export file '%s'\n", path.c_str());
+  // E17 1C.7: a temporary file and a rename, so a failed write keeps the earlier file.
+  // The arguments are in the ANSI code page on Windows (parseWindowsCommandLine) and
+  // writeExportFileAtomic reads UTF-8: nativeArgToUtf8 decodes with MultiByteToWideChar(CP_ACP)
+  // and encodes UTF-8 there, and keeps the bytes on POSIX. `path` stays as given in the messages.
+  std::string error;
+  const std::optional<std::string> utf8Path = cryostudio::nativeArgToUtf8(path);
+  if (!utf8Path) {
+    std::fprintf(stderr, "run-cycle: export write failed for '%s': %s\n", path.c_str(),
+                 "the path is not valid in the ANSI code page");
     return false;
   }
-  output << content;
-  output.flush();
-  if (!output) {
-    std::fprintf(stderr, "run-cycle: export write failed for '%s'\n", path.c_str());
+  if (!cryostudio::writeExportFileAtomic(*utf8Path, content, error)) {
+    std::fprintf(stderr, "run-cycle: export write failed for '%s': %s\n", path.c_str(),
+                 error.c_str());
     return false;
   }
   std::printf("run-cycle: wrote %s\n", path.c_str());

@@ -72,6 +72,16 @@ for a result whose inputs changed. The files come from the same builders and wri
 `--export-dir`, so a file exported from the menu equals the one the command line writes for the
 same result, apart from `exported_utc`.
 
+The byte contract of every export file is [`docs/export-formats.md`](../../../docs/export-formats.md).
+A text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return (a label, an id, a
+warning text) is written with a leading single quote, so a spreadsheet shows it as text and never
+runs it as a formula; numbers keep their minus sign. Every export, from the menu or
+`--export-dir`, is written to a temporary file beside the target and renamed over it, so a failed
+write keeps the earlier file and leaves no cut-off one. The export of a transient march the user
+cancelled adds the stamp line `# cancelled: true; partial; reached_t_s=<t>; requested_duration_s=<d>`.
+On Linux the save dialog (zenity) asks before it replaces a file and adds the default extension
+to a name typed without one.
+
 The last two items, *Window image (PNG)* and *Plate viewport image (PNG)*, save what the screen
 shows as an 8-bit RGB PNG: the window below the main menu bar, or the Plate Lab viewport (field,
 legend and controls). After the click the menu closes for one frame, then the next frame is copied
@@ -309,9 +319,8 @@ Solve-for runs, a From-cycle flooded pool (coupled with the cycle), loops of pla
 runs cannot be swept. Plate sweeps accept `--plate-use-sample`, `--import-stl` (with
 `--accept-legacy-bindings`), `--plate-backend` and `--cpu-threads`, as `--run-plate` does.
 
-The CSV follows the export format, whose only text so far is
-[the draft `docs/specs/drafts/docs/export-formats.md`](../../../docs/specs/drafts/docs/export-formats.md)
-(the final `docs/export-formats.md` does not exist yet): UTF-8 with a
+The CSV follows the export format,
+[`docs/export-formats.md`](../../../docs/export-formats.md): UTF-8 with a
 byte-order mark, comma-separated, the `# key: value` stamp block (`table: run_records`;
 `engine_version`, `input_hash` and `inputs_current` read `per-row`; `mesh: unavailable`), then
 one row per point: `id`, `kind`, `label`, `created_utc`, `status` (empty headless), the row's own

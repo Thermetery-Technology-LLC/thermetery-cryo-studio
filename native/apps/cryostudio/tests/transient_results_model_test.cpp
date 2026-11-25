@@ -354,6 +354,41 @@ int main() {
           "csv: empty axis emits the stamp and header only");
   }
 
+  // ---- E17 1C.7 (X3): a cancelled march says so in its stamp; a finished one is unchanged ----
+  {
+    const std::vector<double> t = {0.0, 100.0, 200.0};
+    const std::vector<double> tmax = {300.0, 310.0, 320.0};
+    const std::vector<TransientCsvColumn> cols = {{"T_max_C", tmax}};
+    const cryo::app::CsvStampLines base = {{"format", "cryostudio-export-1"},
+                                           {"table", "transient_march"},
+                                           {"exported_utc", "2026-01-01T00:00:00Z"}};
+    const std::string head = std::string("\xEF\xBB\xBF") + "# format: cryostudio-export-1\n" +
+                             "# table: transient_march\n# exported_utc: 2026-01-01T00:00:00Z\n";
+    const std::string body = "t_s,T_max_C\n0,300\n100,310\n200,320\n";
+
+    cryo::app::CsvStampLines finished = base;
+    appendTransientCancelledStamp(finished, false, 200.0, 600.0);
+    check(finished == base, "cancelled stamp: a finished march adds no line");
+    check(transientMarchCsv(t, cols, finished) == head + body,
+          "cancelled stamp: a finished march's file is byte-identical to the plain stamp");
+
+    cryo::app::CsvStampLines cancelled = base;
+    appendTransientCancelledStamp(cancelled, true, 200.0, 600.0);
+    check(cancelled.size() == base.size() + 1, "cancelled stamp: one line added");
+    check(transientMarchCsv(t, cols, cancelled) ==
+              head +
+                  "# cancelled: true; partial; reached_t_s=200; requested_duration_s=600\n" +
+                  body,
+          "cancelled stamp: the line follows the stamp block, with the time reached and the "
+          "duration asked for, and the rows are unchanged");
+
+    cryo::app::CsvStampLines fractional = base;
+    appendTransientCancelledStamp(fractional, true, 0.1, std::numeric_limits<double>::quiet_NaN());
+    check(fractional.back().second ==
+              "true; partial; reached_t_s=0.10000000000000001; requested_duration_s=",
+          "cancelled stamp: values are %.17g and a non-finite one is empty");
+  }
+
   // ---- E17 1C.2 test 6: transientCsvColumns converts to degrees C ---------------------------
   {
     const double nan = std::numeric_limits<double>::quiet_NaN();

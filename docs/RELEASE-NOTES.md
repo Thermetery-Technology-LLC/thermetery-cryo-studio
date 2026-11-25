@@ -9,6 +9,20 @@ copy has a single place to read from.
 
 ## Unreleased
 
+- **Export corrections (E17 1C.7, native app only; no number in any export changes).** A text
+  cell in an exported CSV that starts with `=`, `+`, `-`, `@`, a tab or a carriage return, such
+  as a heat-source label, a body id, a warning text or a run label, is now written with a leading
+  single quote, so Excel and other spreadsheets show it as text and never run it as a formula.
+  Numbers are unchanged: a negative value keeps its minus sign and gets no quote. The export of a
+  transient march you cancelled now says so in a stamp line,
+  `# cancelled: true; partial; reached_t_s=<t>; requested_duration_s=<d>`, so the file is not
+  taken for a complete march; every other export is byte-identical to before. Every export file
+  (CSV, VTK and PNG, from File > Export, the sweep window or `--export-dir`) is written to a
+  temporary file and renamed into place, so a write that fails (disk full, a dropped share)
+  keeps the earlier file and leaves no cut-off one. On Linux the save dialog asks before it
+  replaces a file and adds the extension to a name typed without one. The format contract of
+  every export file is committed as `docs/export-formats.md`.
+
 - **Click-to-place coolant ports in Plate Lab, typed port fields, and a port check before you run
   (E18 2B.2 to 2B.5, native app only; no number changes and no engine version moves beyond the
   three of the port-frame entry further down).** With channels on in the Refrigerant channels

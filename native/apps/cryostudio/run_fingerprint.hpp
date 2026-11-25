@@ -14,7 +14,7 @@
 //  - engineUpdated() is the "stale: engine updated" check over 1C's knownEngineVersions(); the
 //    stamp is 1C's engineStamp(result), which names 2D's ;channels= member.
 //  - There is no loop or loop-station hash: those exports keep the revision rule
-//    (docs/specs/drafts/docs/export-formats.md, "inputs_current").
+//    (docs/export-formats.md, "inputs_current").
 // ============================================================================================
 #pragma once
 

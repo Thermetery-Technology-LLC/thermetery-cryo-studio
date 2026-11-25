@@ -142,4 +142,14 @@ std::string transientMarchCsv(const std::vector<double>& timeS,
                               const std::vector<TransientCsvColumn>& columns,
                               const cryo::app::CsvStampLines& stampLines);
 
+/// E17 1C.7 (review finding X3): the stamp of a march the user cancelled. When `cancelled` is
+/// true, appends one line after the stamp block's last line,
+///   # cancelled: true; partial; reached_t_s=<v>; requested_duration_s=<v>
+/// with both values in %.17g (csvNumber; a non-finite value is empty), so a reader sees that the
+/// rows end where the march stopped, not where it was asked to end. When `cancelled` is false
+/// `lines` is not touched, so every other export stays byte-identical (ruling 20: an additive
+/// stamp line).
+void appendTransientCancelledStamp(cryo::app::CsvStampLines& lines, bool cancelled,
+                                   double reachedS, double requestedDurationS);
+
 }  // namespace cryostudio::ui

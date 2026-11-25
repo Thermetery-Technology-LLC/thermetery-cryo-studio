@@ -3,7 +3,7 @@
 // ExportStamp in, the file's bytes out. No clock, no environment, no file I/O, no locale call;
 // the same result, stamp.inputHash and build give the same bytes. Legacy binary VTK (version
 // 3.0): STRUCTURED_POINTS for a uniform result, an UNSTRUCTURED_GRID of VTK_VOXEL cells for an
-// adaptive one. docs/specs/drafts/docs/export-formats.md, "Temperature field: legacy VTK,
+// adaptive one. docs/export-formats.md, "Temperature field: legacy VTK,
 // binary", is the byte contract.
 //
 // Units ([F] ruling 2, D-E17-6): coordinates are METRES, as the result stores them (no

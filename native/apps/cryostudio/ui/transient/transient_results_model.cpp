@@ -282,6 +282,14 @@ std::string transientMarchCsv(const std::vector<double>& timeS,
   return out;
 }
 
+void appendTransientCancelledStamp(ca::CsvStampLines& lines, bool cancelled, double reachedS,
+                                   double requestedDurationS) {
+  if (!cancelled) return;
+  lines.emplace_back("cancelled", "true; partial; reached_t_s=" + ca::csvNumber(reachedS) +
+                                      "; requested_duration_s=" +
+                                      ca::csvNumber(requestedDurationS));
+}
+
 // [QW-4] — see the header contract.
 std::string previousMarchLine(const TransientResultsSummary& s) {
   std::string line = "peak " + ca::fmtT(s.peakTjK) + " @ " + ca::fmtTimeToDry(s.peakTimeS);

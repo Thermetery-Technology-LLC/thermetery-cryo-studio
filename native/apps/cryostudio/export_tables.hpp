@@ -4,7 +4,7 @@
 // no environment, no file I/O; the same inputs give the same bytes. Every builder writes through
 // cryo/app/csv_format.hpp (the only CSV writer) and starts the file with the BOM (bom = true),
 // '# format: cryostudio-export-1' and the stamp block from stampLines(stamp, <its own table id>),
-// so the table line cannot disagree with the file. docs/specs/drafts/docs/export-formats.md is
+// so the table line cannot disagree with the file. docs/export-formats.md is
 // the byte contract (headers, row order, units).
 //
 // The caller fills the stamp (engine_version, input_hash, inputs_current, mesh, station,
