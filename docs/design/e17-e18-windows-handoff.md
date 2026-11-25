@@ -23,7 +23,7 @@ Ids: S for the start (section 1), B for the steps to build (2), P for the first 
 Meanwhile on the Linux machine:
 - Step 1D.9 is merged at `dd733ee5`, PR #167 (E17 rulings 52, 53 (a), 55 and 56). The Waterblock and the parallel cold plate are Uniform templates at 0.25 mm and 0.5 mm. The Waterblock template sets its Solid cell cap to 1,200,000, Plate Lab's fixed caution about voxels under 0.5 mm is gone, and every template creation now sets its own voxel size and cell caps. None of it has been seen in a window (M14).
 - Step 1A.7 (E17 rulings 53 (b) and 54) is merged at `f8b3adf9`, PR #166: window startup decodes `--open` and `--plate-demo` once, and three more path flags are fixed. It answers H3 for characters inside the code page. Its Windows code has not run (H3).
-- After them comes the 404a measurement with a changed request budget. It changes none of the engine's defaults, and the records name no files for it (E17 ruling 52, O51).
+- The 404a measurement is done (E17 ruling 57): a larger request budget alone does not clear the template's warning. Nothing was merged and no step is open; the owner chooses what happens to the template (O51).
 
 ## 1. Start here: the branch, the build, and the rules for work on the Windows machine
 
@@ -175,7 +175,7 @@ What 1A.4 should know of it: under the native creation policy a template creatio
 
 Step 1A.7 is merged (`f8b3adf9`, PR #166, E17 ruling 54). It changed `window_staging.cpp` and `.hpp`, `plate_import.cpp`, `plate_e2e_cli.cpp`, `cycle_cli.cpp`, `CMakeLists.txt` and `tests/window_staging_test.cpp`, all under `native/apps/cryostudio/`, and none of `window_app.cpp`, `app_state.cpp` and `app_state.hpp`. Those files are free again. A command-line design path now reaches `openWindowDesign` through `openStartupDesign` (`window_staging.hpp`); if 1A.4's startup scan opens a file named on the command line, it uses that function.
 
-The Linux session has no step open on these files. Next it runs the 404a measurement with a changed request budget, on a scratch branch that is not merged and changes none of the engine's defaults (E17 ruling 52). Compare your files with the open pull requests before you start all the same (B5).
+The Linux session has no step open on these files. The 404a measurement ran on a scratch branch that is not merged (E17 ruling 57); no step follows from it until the owner chooses (O51). Compare your files with the open pull requests before you start all the same (B5).
 
 The kickoff's rule, under "Landing order and shared files" in `docs/PLAN-E17-kickoff.md`: "Two changes to `window_app.cpp`, `native/libs/app/src/app_state.cpp` or `native/libs/app/include/cryo/app/app_state.hpp` never run side by side; they run one after the other. Before a step starts, its agent compares the step's files with the open pull requests." The E18 kickoff words it "a second change to any of them starts only after the first has merged". 1A.4 edits `window_app.cpp` (the kickoff's reading of spec 1A), and 1D.9 edits `app_state.cpp` and `app_state.hpp`.
 - 1D.9 has merged, so on the strict reading too 1A.4 may change the three files now.
@@ -809,7 +809,7 @@ How an answer is recorded, following E17 rulings 48 and 52:
 | O10 | Web golden re-mint on win32/node24 (both owner lists): it closes once the owner confirms default (3) in O14; that confirmation is the only act left (S22). | E17 ruling 45 (f) |
 | O11 | The issue forms no longer ask which app (built in 1D.1b). | E17 ruling 48 |
 | O12 | No template may have defaults whose first run ends with a resolution warning. The four bath templates meet this (1D.8). | E17 rulings 48, 51 |
-| O13 | The Waterblock and `cold-plate-parallel` become Uniform templates at 0.25 mm and 0.5 mm, with the measured accuracy and "no Resolution check" in each notice (step 1D.9, merged as PR #167; E17 ruling 56). `thermetery-2hp-404a-14900k` stays listed with its warning as a stated exception until the request budget is reworked. 1D.9 also rewrites the guide's "budget exhausted" sentence, so that item is closed (E17 ruling 56). | E17 ruling 52, E18 ruling 50 |
+| O13 | The Waterblock and `cold-plate-parallel` become Uniform templates at 0.25 mm and 0.5 mm, with the measured accuracy and "no Resolution check" in each notice (step 1D.9, merged as PR #167; E17 ruling 56). `thermetery-2hp-404a-14900k` stays listed with its warning as a stated exception; a measurement has since shown that a larger request budget alone does not clear it (E17 ruling 57, O51). 1D.9 also rewrites the guide's "budget exhausted" sentence, so that item is closed (E17 ruling 56). | E17 ruling 52, E18 ruling 50 |
 
 ### 6.3 Provisional rulings awaiting confirmation
 
@@ -871,7 +871,7 @@ Under E17 ruling 8 and E18 ruling 9, [F] answers such a question provisionally a
 
 - O49. 2D-B: turn, header, contraction and expansion losses, early in phase 3, with the bend-K source (D-E18-5).
 - O50. E18-FU1: the bath seal is tested in world coordinates in `simulate_prep.hpp`. 2B.6 merged docs only, so a separate fix is what remains (inference). The 2B.5 note belongs with it: the Waterblock's flush-bottom ports under an IHS slab read `CHANNEL_PORT_LEAK`. Record: E18 ruling 13.
-- O51. After 1D.9, per E17 rulings 51 and 52: first the 404a measurement with a changed request budget (next on Linux, engine defaults unchanged), then a step that [F] defines; a Resolution check for Uniform runs; marking below the target as the default for every Adaptive run.
+- O51. **A choice on the 404a template (E17 ruling 57).** The measurement is done. As created the template stops on the request budget one level above its floor (about 20 s). With the budget raised it reaches the floor (about 62 s) and still does not meet the check: the source peak moves 0.207 K at the last level, against a target of 0.2 K. The owner's options: leave it as the stated exception; make it a Uniform template at 0.25 mm with a solid-cell cap of about 2,000,000, like the Waterblock (19 to 28 s, no Resolution check; [F] recommends this for the tester release); or give it a floor of 0.0625 mm and 6 passes and raise the engine's three request limits, for a first run that meets the check in about 206 s and 1 GB. Separately, the measurement found an engine defect (requests that refine nothing count against the budget; the budget exit comes before the floor check) that can be fixed as its own step. Still open from rulings 51 and 52: a Resolution check for Uniform runs; marking below the target as the default for every Adaptive run.
 
 ### 6.7 Windows results that need the owner's decision
 

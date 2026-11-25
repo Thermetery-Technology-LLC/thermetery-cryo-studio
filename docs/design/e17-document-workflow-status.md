@@ -1970,3 +1970,31 @@ Not verified: nobody saw the Plate Lab window on this machine, so the tooltip an
 Under other load on the machine the two template runs took 4.4 s and 3.7 s. [F] applied the three notes of the last review in `13515d52` and re-ran `app::app_state`, `cryostudio::plate_panel_model`, `cryostudio::help_docs` and `cryostudio::e16_defaults`: `100% tests passed, 0 tests failed out of 4`.
 
 Not verified: the Plate Lab window; anything on Windows; the GPU engine at these sizes.
+
+### The 404a request budget, measured (2026-11-25, Linux aarch64; nothing merged)
+
+Ruling 57 has the reading. Template `thermetery-2hp-404a-14900k`, CPU engine, scratch branch `scratch/404a-budget` (two commits on the integration tip `ec473d3b`, not pushed; with none of its switches set its output equals the base tree). One agent measured, a second re-ran seven cases and they agree; the three rows marked [F] were run by [F], once each. Times are upper bounds: the machine's load average was 9 to 27.
+
+| Configuration | Ends | Finest level built | Cells | Requests | Time | Memory | Plate peak | Source mean | Source peak |
+|---|---|---|---|---|---|---|---|---|---|
+| As created (Adaptive, floor 0.25 mm, 4 passes, budget 8,192) | `E16_RESOURCE_LIMIT` | 0.5 mm | 36,262 | 10,196 wanted | 20 s | 270 MB | 268.390 K | 262.200 K | 268.953 K |
+| The three limits raised (4, 16 and 64 times: identical) | `E16_RESOLUTION_UNMET` | 0.25 mm | 73,950 | 13,904 | 61 to 67 s | 556 MB | 268.4645 K | 262.0706 K | 268.7460 K |
+| Compact request list at 8,192 | `E16_RESOLUTION_UNMET`, same mesh and values as the row above | 0.25 mm | 73,950 | 6,579 at the largest | 65 s | 550 MB | 268.4645 K | 262.0706 K | 268.7460 K |
+| Bath recipe (marking 0.5, floor 0.125 mm, 5 passes), budget 8,192 | `E16_RESOURCE_LIMIT` | 1 mm | 14,912 | 8,246 wanted | 5.5 s | not recorded | not recorded | not recorded | not recorded |
+| Bath recipe, limits raised 64 times | `E16_RESOLUTION_UNMET` | 0.125 mm | 217,996 | not recorded | 371 s | 1.6 GB | not recorded | not recorded | not recorded |
+| Marking 0.5, floor 0.0625 mm, 6 passes, limits raised 64 times | TargetMet | 0.0625 mm | 287,548 | 47,644 | 575 to 586 s | 2.2 GB | 268.347 K | 261.992 K | 268.629 K |
+| [F] Default marking, floor 0.0625 mm, 6 passes, limits raised 64 times | TargetMet | 0.0625 mm | 121,802 | 18,166 | 206 s | 987 MB | 268.3845 K | 262.0289 K | 268.6661 K |
+| [F] Default marking, floor 0.0625 mm, 6 passes, compact list at 8,192 | `E16_RESOURCE_LIMIT` (compact list 10,225) | 0.25 mm | 73,950 | 13,912 | 61 s | 551 MB | 268.4645 K | 262.0706 K | 268.7460 K |
+| [F] Default marking, floor 0.0625 mm, 6 passes, budget 8,192, no compact list | `E16_RESOURCE_LIMIT` | 0.5 mm | 36,262 | 10,196 wanted | 19 s | 270 MB | 268.390 K | 262.200 K | 268.953 K |
+| Uniform 1 mm | no check | | | | | | 268.0345 K | 262.312 K | 269.161 K |
+| Uniform 0.5 mm | no check | | | | | | 268.1777 K | 262.046 K | 268.741 K |
+| Uniform 0.25 mm (solid cap raised to 2,000,000; 1,484,800 solid voxels) | no check | | | | 19 to 28 s | 283 to 289 MB | 268.3328 K | 261.964 K | 268.614 K |
+| Uniform 0.125 mm (caps raised to 13 and 20 million; run once) | no check | | | | 216 s | 2.1 GB | 268.4288 K | 261.940 K | 268.570 K |
+
+For the Uniform rows the plate peak is the hottest cell centre and the source values are the value at the heated face, the cell value plus `q h / (2 k)` with `q` 878 kW/m² and `k` 390 W/(m K), computed in the probe by the engine's own formula for a source trace. The duty is 253.000 W in every row. Extrapolated from the four Uniform sizes, the hottest point tends to about 268.54 K and the source mean to about 261.93 K; these are estimates.
+
+Per level of the run in the first [F] row (plate peak, source mean, source peak): 2 mm 266.6375, 262.5884, 268.8900 K; 1 mm 268.4736, 262.6245, 269.5999 K; 0.5 mm 268.3900, 262.2001, 268.9531 K; 0.25 mm 268.4645, 262.0706, 268.7460 K; 0.125 mm 268.4055, 262.0382, 268.6871 K; 0.0625 mm 268.3845, 262.0289, 268.6661 K. The step of the source peak at the last three levels is 0.207, 0.059 and 0.021 K.
+
+Where the requests are at the level that runs out (8,192 of them): 62% on the long edges of the five enclosed bores, 19% on the perimeter of the die, the rest on bore faces, the die face, the bulk and the base; 66 at the boiling wall. The share figures come from the measuring agent's classifier and were reproduced by the checking agent, who did not audit its 4 mm proximity figure.
+
+Not verified: anything on Windows or on the GPU engine; the compact list on any other template or on imported geometry.

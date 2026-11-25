@@ -33,9 +33,10 @@ copy has a single place to read from.
   temperature (302.39 K) and the duty (200 W) are unchanged. A design saved earlier keeps its own
   discretization, Adaptive included. One template remains an exception to the rule that a template's
   first run ends without a resolution warning: the 2hp single-stage 404A + 14900K die template stays
-  in the list with its warning until the refinement request budget is reworked. Its first run does
-  not meet the Resolution check, because refinement stops on the request budget, so its temperatures
-  are indicative. The Waterblock template also sets **Solid cell cap** to 1,200,000, twice the
+  in the list with its warning. Its first run does not meet the Resolution check: refinement stops
+  on the request budget one level above the minimum cell, so its temperatures are indicative. A
+  measurement on 2026-11-25 showed that a larger budget alone does not clear the warning; what to
+  do with this template is an open decision. The Waterblock template also sets **Solid cell cap** to 1,200,000, twice the
   default of 600,000, which is a latency guard and not a correctness limit: at 0.25 mm the
   Waterblock has 542,720 solid voxels, so with the default cap its grid line warned that it might
   exceed the cap, and a block with about 10% more solid voxels was refused. Its first run is
