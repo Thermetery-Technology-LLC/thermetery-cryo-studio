@@ -10,7 +10,7 @@ copy has a single place to read from.
 ## Unreleased
 
 - **Autosave hardening (E17 1A.8, native app only).** If an undo takes a design back to its saved
-  state, its autosave is deleted at the next autosave check, within a minute, so a crash after that
+  state, its autosave is deleted at the next autosave check (usually within a minute), so a crash after that
   no longer offers the undone edits. The next edit is autosaved again. On Windows, the Save As
   dialog of a recovered design now shows the original file name correctly when it has non-ASCII
   characters; before, those characters were garbled. Two instances started at the same moment on
