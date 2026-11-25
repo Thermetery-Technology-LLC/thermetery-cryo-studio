@@ -398,13 +398,12 @@ if(CRYO_BUILD_TESTS)
       ENVIRONMENT "${_plate_test_env}")
   endif()
 
-  # E5β contact-materials data-parity gate: the NATIVE half verifies contact_materials.cpp
-  # field-for-field (ids/names/k/provenance + defaultIhs + the t/k·1e3 slab unit contract)
-  # against the SHARED manifest src/engine/plate/contactMaterials.parity.json — the same file
-  # the web contactMaterials.test.ts deep-equals — so a one-sided table edit cannot ship green
-  # (the bathStringParity dynamic-manifest pattern applied to DATA). The manifest path arrives
-  # via CRYO_CONTACT_MANIFEST (the env convention; reaches src/ exactly like the bath string
-  # gate's ${CMAKE_SOURCE_DIR}/../src path). COOLPROP-FREE, always registered.
+  # E5β contact-materials data gate: verifies contact_materials.cpp field-for-field
+  # (ids/names/k/provenance + defaultIhs + the t/k·1e3 slab unit contract) against the
+  # native-owned manifest native/tests/fixtures/contactMaterials.json, so a table edit cannot
+  # ship without its provenance record. E17 W2 copied the manifest from the frozen web file on
+  # 2026-11-24; the web keeps its own copy and nothing here reads src/. The manifest path
+  # arrives via CRYO_CONTACT_MANIFEST (the env convention). COOLPROP-FREE, always registered.
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/contact_materials_test.cpp")
     add_executable(plate_contact_materials_test tests/contact_materials_test.cpp)
     target_link_libraries(plate_contact_materials_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
@@ -416,7 +415,7 @@ if(CRYO_BUILD_TESTS)
     add_test(NAME "plate::contact_materials" COMMAND plate_contact_materials_test)
     set_tests_properties("plate::contact_materials" PROPERTIES
       LABELS "cpu;plate"
-      ENVIRONMENT "${_plate_test_env};CRYO_CONTACT_MANIFEST=${CMAKE_SOURCE_DIR}/../src/engine/plate/contactMaterials.parity.json")
+      ENVIRONMENT "${_plate_test_env};CRYO_CONTACT_MANIFEST=${CRYO_NATIVE_FIXTURES_DIR}/contactMaterials.json")
   endif()
 
   # Determinism grep-guard: no time()/rand()/std::random/std::chrono in plate solver sources.

@@ -1,12 +1,13 @@
 // ============================================================================================
-// contact_materials_test.cpp — E5β contact-materials data-parity gate, NATIVE half (D-E5-3).
+// contact_materials_test.cpp — E5β contact-materials data gate (D-E5-3).
 //
-// Reads the SHARED manifest (src/engine/plate/contactMaterials.parity.json — the same file the
-// web contactMaterials.test.ts deep-equals) and compares the compiled contact_materials.cpp
-// table field-for-field: ids, names, k values (EXACT double equality — both sides' literals
-// parse from the same decimal text) and the full provenance identity. A one-sided edit to any
-// entry fails this gate until the manifest AND the web twin move together (the bathStringParity
-// dynamic-manifest pattern applied to data — the demos-payload defect-class guard).
+// Reads the native-owned manifest native/tests/fixtures/contactMaterials.json and compares the
+// compiled contact_materials.cpp table field-for-field: ids, names, k values (EXACT double
+// equality — the JSON and the C++ literals parse from the same decimal text) and the full
+// provenance identity. An edit to any entry fails this gate until the manifest moves with it
+// (the demos-payload defect-class guard). E17 W2 (2026-11-24, web freeze) copied the manifest
+// from the frozen web file src/engine/plate/contactMaterials.parity.json, which this test no
+// longer reads; the web keeps its copy.
 //
 // Also pins the D-E5-3 provenance discipline (no blank fields, valid confidence tier) and the
 // analytic-slab unit contract: a 3 mm copper slab @ k=390 contributes exactly 3/390·1e3

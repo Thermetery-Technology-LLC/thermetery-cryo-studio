@@ -11,9 +11,9 @@
 // cross-module contract is added).
 //
 // GATE: plate::contact_materials compares this compiled table field-for-field against the
-// SHARED manifest src/engine/plate/contactMaterials.parity.json (the same file the web
-// contactMaterials.test.ts deep-equals), so a one-sided edit cannot ship green — the
-// bathStringParity dynamic-manifest pattern applied to DATA.
+// native-owned manifest native/tests/fixtures/contactMaterials.json (copied from the frozen web
+// file on 2026-11-24 and no longer shared with it), so an edit to the table without the manifest
+// cannot ship green. A deliberate table change re-baselines that file.
 //
 // UNITS: thickness in mm, k in W/(m·K); a slab contributes R″ = t/k·1e3 K·mm²/W
 // (3 mm copper @ 390 ⇒ 7.69…). Same arithmetic expressions as the web source (FP parity):
