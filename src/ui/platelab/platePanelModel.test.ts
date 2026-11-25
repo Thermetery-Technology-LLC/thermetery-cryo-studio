@@ -600,7 +600,7 @@ describe('E12beta jet footprint policy', () => {
 });
 
 describe('voxel-size panel policy', () => {
-  it('leaves voxel resolution unbounded in both panels and delegates safety to engine cell caps', () => {
+  it('leaves voxel resolution unbounded and delegates safety to engine cell caps', () => {
     const web = readFileSync(
       path.join(REPO_ROOT, 'src/ui/platelab/ControlsPanel.tsx'),
       'utf8',
@@ -611,17 +611,6 @@ describe('voxel-size panel policy', () => {
     expect(webField).not.toMatch(/\bmax=/);
     expect(webField).toContain('step="any"');
     expect(web).toContain('Voxel size must be greater than 0 mm.');
-
-    const native = readFileSync(
-      path.join(REPO_ROOT, 'native/apps/cryostudio/ui/platelab/controls_panel.cpp'),
-      'utf8',
-    );
-    const nativeField = native.match(
-      /plateNumberField\(ui, "Voxel size", voxelMm,[\s\S]*?"mm"\)/,
-    )?.[0];
-    expect(nativeField).toBeDefined();
-    expect(nativeField).toMatch(/std::nullopt,\s*std::nullopt/);
-    expect(native).toContain('Voxel size must be greater than 0 mm.');
   });
 });
 
@@ -702,10 +691,11 @@ describe('E12gamma from-cycle drive gate', () => {
   });
 
   // Neither product renders a panel in tests (no React renderer here, no ImGui harness natively),
-  // so a pure-policy pin alone cannot say the PANELS use it — a hardcoded `disabled={false}` or a
-  // Selectable that forgot the flag would pass everything above. The case below reads the panel
-  // sources and pins the wiring. (E17 W2 deleted the cross-engine copy-parity case that followed
-  // it: the native strings are pinned by the native cryostudio::plate_panel_model test.)
+  // so a pure-policy pin alone cannot say the PANEL uses it — a hardcoded `disabled={false}` would
+  // pass everything above. The case below reads the web panel source and pins the wiring. (E17 W2
+  // deleted the cross-engine copy-parity case that followed it and moved the native half of this
+  // case to cryostudio::controls_panel_wiring; the native strings are pinned by
+  // cryostudio::plate_panel_model.)
   //
   // E12γ review, lens 4 finding 2 / lens 3 finding F1: two of the original needles here were
   // VACUOUS — `ImGuiHoveredFlags_AllowWhenDisabled` (2 occurrences at the pre-arc base b89c7b5,
@@ -714,7 +704,7 @@ describe('E12gamma from-cycle drive gate', () => {
   // feature existed, so the exact defects this pin names — a tooltip that never fires on a
   // disabled item, a gate reading a proxy for the pool source — were unpinned. Every needle below
   // is now a VERBATIM BLOCK anchored to an E12γ site, and every one of them is absent at b89c7b5.
-  it('BOTH panels drive the option from the policy, not from a hardcoded flag', () => {
+  it('the panel drives the option from the policy, not from a hardcoded flag', () => {
     // Whitespace-insensitive containment: these sources check out CRLF under core.autocrlf and wrap the expressions across lines.
     const norm = (text: string): string => text.replace(/[ \t\r\n]+/g, ' ');
     const web = norm(
@@ -758,45 +748,6 @@ describe('E12gamma from-cycle drive gate', () => {
       norm(`{plate.jet.drive === 'fromCycle' || !jetFromCycleAvail.enabled ? (
                   <p className="hint">{jetFromCycleAvail.tooltip}</p>
                 ) : null}`),
-    );
-
-    const native = norm(
-      readFileSync(
-        path.join(REPO_ROOT, 'native/apps/cryostudio/ui/platelab/controls_panel.cpp'),
-        'utf8',
-      ),
-    );
-    // The native gate reads the SAME two conjuncts — asserted as the whole three-declaration
-    // block, so a proxy substituted for either one fails here (the bare `plate.channels.source ==
-    // …::FromCycle` substring alone did NOT, it is also the level-from-charge read at line 571).
-    expect(native).toContain(
-      norm(`const bool poolFromCycleSource =
-            plate.channels.source == cryo::app::ChannelsSource::FromCycle;
-        const bool poolSpecResolved = st.effectiveFloodedSpec().has_value();
-        const cryostudio::ui::JetFromCycleAvailability fromCycleAvail =
-            cryostudio::ui::jetFromCycleAvailability(poolFromCycleSource, poolSpecResolved);`),
-    );
-    // The ImGui entry is disabled by that same `enabled`…
-    expect(native).toContain(
-      norm(`fromCycleAvail.enabled ? ImGuiSelectableFlags_None
-                                                       : ImGuiSelectableFlags_Disabled)`),
-    );
-    // …and the tooltip is attached to THAT item with the AllowWhenDisabled flag — asserted as the
-    // hover-plus-SetTooltip pair, so rewriting it to the plain IsItemHovered() idiom (which never
-    // fires on a disabled item) fails here. The bare flag substring did not: it is also the
-    // hover idiom at lines 324 and 1034, both older than this feature.
-    expect(native).toContain(
-      norm(`if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("%s", fromCycleAvail.tooltip.c_str());`),
-    );
-    // …and the native panel draws the same in-panel hint on the same condition as the web.
-    expect(native).toContain(
-      norm('if (byCycle || !fromCycleAvail.enabled) hintText(fromCycleAvail.tooltip.c_str());'),
-    );
-    // …and hands the advisory the residual conjunct's stand-in, as the web does.
-    expect(native).toContain(
-      norm(`if (auto note = cryostudio::ui::jetFromCycleDriveNote(jet.drive, poolFromCycleSource,
-                                                             poolSpecResolved, st.cycleStale))`),
     );
   });
 });
