@@ -8083,3 +8083,13 @@ the plain move, and that an undo of the add or remove does not bring the earlier
 2A.7 status row says the same after its saved-while-hidden clause. No code, test or contract header
 changed in this round, so the gates of the previous entry (native 273/273 and wincross on
 `73e5f06`) still prove the code; they were run again on this commit's tree, below.
+
+**Gates, on `709d8c1`.**
+```
+/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane6 native
+native build OK
+100% tests passed, 0 tests failed out of 273
+native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-165011.log)
+/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane6
+wincross compile check PASSED
+```
