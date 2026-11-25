@@ -37,8 +37,8 @@ Amendment, 2026-11-24 (E17 1D.8, [F] ruling 51): the adaptive policy has one opt
 refinement when its activity indicator exceeds the temperature tolerance, as before. When present
 the marking threshold is `f_{mark}\,T_{tol}` and the levels are still assessed against `T_{tol}`.
 The key is read when present and written only when present, so a policy without it keeps its
-bytes, its canonical input and its run fingerprint; a value outside (0, 1], or one that is not a
-number, refuses the document like any other invalid policy member. Native's patcher owns it
+bytes, its canonical input and its run fingerprint; a value outside `(0,\,1]`, or one that is not
+a number, refuses the document like any other invalid policy member. Native's patcher owns it
 beside the five required members, after `temperatureTolerance`. The bath templates `ln2-pot`,
 `dry-ice-pot`, `novec-immersion` and `water-vacuum-bath` author it as 0.5:
 

@@ -141,8 +141,9 @@ unchanged.
 The adaptive policy has an optional `markingFraction`, above 0 and at most 1, absent meaning 1. A
 box is marked for refinement when its activity indicator exceeds `f_{mark}\,T_{tol}`, where
 `f_{mark}` is the marking fraction; the levels are still assessed against `T_{tol}`. With the key
-absent, marking uses the tolerance as before, and a run's levels, fields and fingerprints are
-unchanged. Marking at the target let refinement stall once the indicator fell under it, so that
+absent, marking uses the tolerance as before and the fingerprint is unchanged; the levels and
+field are those of the tree before unless the tie band above now meets the target at an earlier
+level, which stops the march there. Marking at the target let refinement stall once the indicator fell under it, so that
 a small last step showed the stall and not convergence; marking at half of it removes that on the
 four bath templates, which author 0.5 with a 0.125 mm minimum cell and 5 passes. It is a fraction
 and not a second tolerance in kelvin so that it stays below the target when the tolerance is

@@ -54,7 +54,8 @@ int failures = 0;
 
 // E17 1D.8: the run fingerprint of fixtureRequest() with a default Adaptive policy and no
 // markingFraction. The canonical input writes the five policy members it wrote before the key
-// existed, so this is the value the tree before 1D.8 computes for the same request.
+// existed, so this is, by construction, the value the tree before 1D.8 computes for the same
+// request (not confirmed by a run of the old build).
 constexpr const char* kAdaptiveWithoutMarkingFractionFp = "fnv1a64:6aae7a7978028508";
 
 void check(bool condition, const char* message) {

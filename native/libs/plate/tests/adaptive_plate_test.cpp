@@ -118,7 +118,7 @@ void retainedPhysicalTargets() {
     }
   }
   size_t checked=0;
-  for(size_t c=0;c<before.size();++c)if(activity[c]>policy.temperatureTolerance) {
+  for(size_t c=0;c<before.size();++c)if(activity[c]>policy.markingFraction.value_or(1.0)*policy.temperatureTolerance) {
     double width=0;for(size_t d=0;d<3;++d)width=std::max(width,before[c].max[d]-before[c].min[d]);
     const double target=std::max(policy.minCellSize,width*.5);if(!(target<width))continue;
     ++checked;

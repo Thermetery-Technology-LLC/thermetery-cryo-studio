@@ -20,7 +20,9 @@ copy has a single place to read from.
   no longer calls a reversal between levels an oscillation when one of its steps is under 1% of
   the tolerance. Plate Lab's Adaptive controls have a new field, **Marking fraction**, after
   Temperature tolerance: cells are marked for refinement above this fraction of the tolerance; it
-  shows 1 for an existing design, which saves and runs exactly as before. The Waterblock, the
+  shows 1 for an existing design, which saves exactly as before and marks cells exactly as
+  before; the new 1% tie band can still change such a design's Resolution verdict (an existing
+  dry-ice pot or Novec design can now meet the check). The Waterblock, the
   R404A pool, the cold plates and every other template are unchanged, and the Waterblock still
   ends with its Resolution warning. A run recorded with the earlier version string
   `adaptive-hmm-0.1.1` reads "stale: engine updated" in the run history.
