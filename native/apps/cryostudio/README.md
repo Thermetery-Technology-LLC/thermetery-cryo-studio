@@ -136,6 +136,98 @@ Window-side worker transitions are isolated in `window_async_controller`, startu
 `window_staging`, and component enter/exit policy in `window_view_transition`. The native
 `ui/view_registry` owns stable view keys, labels, and dock titles.
 
+## Editing and undo
+
+Cryo Studio keeps one undo history for the whole design. It is not one history per view: a step
+made in Builder can be undone from Workshop, and the reverse. The history covers what the design
+file holds:
+
+- **Builder**: moving, adding and deleting parts, wiring and deleting wires, every Inspector edit
+  of a part, and the ambient conditions.
+- **Workshop**: a part move, inserting, moving and deleting a tube waypoint (tube route), deleting
+  a tube, and changing a tube's gauge.
+- **Plate Lab**: every change to the authored plate (geometry, sources, materials, ports, coolant,
+  loop settings), and the Apply buttons that write the plate's result into the cycle loop.
+
+One gesture is one step. A drag is one step however many frames it lasts, and so is an Apply that
+writes several fields. The step's name is that of the first edit made in it.
+
+### Undo, redo and the Edit menu
+
+| Action | Shortcut |
+| --- | --- |
+| Undo | `Ctrl+Z` |
+| Redo | `Ctrl+Y` or `Ctrl+Shift+Z` |
+
+The shortcuts work in every view. **Edit** sits between **File** and **Simulate** and shows the
+step each item would act on: **Undo Delete condenser**, **Redo Move compressor**. With nothing to
+act on the item reads plain **Undo** or **Redo** and is disabled. The names come from the edit:
+`Move <part>`, `Delete <part>`, `Add <part>`, `Edit <part>` (an Inspector edit), `Delete wire`,
+`Connect <part> to <part>`, `Edit ambient`, `Insert waypoint`, `Move tube route`,
+`Delete waypoint`, `Delete tube`, `Change tube gauge`, `Place inlet`, `Place outlet`,
+`Edit inlet port`, `Edit outlet port`, `New cold plate`, `Edit cold plate`, `Detach cold plate`,
+`Regenerate cold plate`, `Edit pump`, `Edit loop lines`, `Edit chiller`, `Apply plate to loop`,
+`Apply plate loop to loop` and `Apply secondary loop to evaporator`, with the part name in
+lower case ("condenser", "cold plate"). A Plate Lab change that has no name of its own is called
+`Plate edit`.
+
+The shortcuts are ignored while a text field has focus (the field keeps its own text undo),
+while an item is being dragged or the left mouse button is down, and while a file action (Open,
+New, a save prompt) is waiting. The menu items are disabled during that last case too.
+
+Undo never switches view. When the step was made in another view, a notice appears in the top
+bar for 4 seconds: `Undid Delete condenser in Builder` (or `Redid ...`; the view name is the
+tab's label). Undoing in the same view shows no notice, and the notice goes when you open another
+design.
+
+An undo restores the design to exactly what it was, including the parts of the design file the
+app does not model: delete a part, save, undo and save again, and the second file is the first
+file byte for byte. If you undo back to the state of your last save, the design reads as
+unmodified again; if you redo, it reads modified. Saving does not clear the history. Builder keeps
+its pan and zoom through a restore, and a Workshop restore resets the gesture in progress.
+
+Tubes: an undo or redo puts back the tube routes the step held, waypoints included. It does not
+re-route tubes. After a restore each tube's line matches its stored route. A tube that routes
+itself automatically and that a Builder edit left out of date stays so until Workshop is next
+opened, and then its per-frame sync re-routes it, as it did before there was undo.
+
+### Results after an undo
+
+Results are never brought back by undo. If the undo changes anything the solvers use (parts,
+wires, ambient or the plate), the cycle result is marked stale, any plate result is dropped when
+the plate changed, and a solve that started before the undo is discarded when it finishes. An
+undo that changes only layout (positions, tube routes, tube lines) leaves the results fresh and
+lets a running solve publish.
+
+### Limits
+
+The history keeps the last **64 steps**. It also drops the oldest steps when the geometry they
+hold passes **128 MiB** (imported CAD shared between steps counts once), or when the other
+saved state they hold passes **16 MiB** (an estimate taken when each step is recorded). At
+least one step is always kept. Making a new edit after an undo discards the redo steps.
+
+### What is not undoable
+
+- Solver results, run state and the run history file (`<design>.cryoruns`). They are derived from
+  the design, not part of it.
+- The view: selection, pan and zoom, camera, the open tab, panel sizes and window layout.
+- Unfinished drafts in a field, and the Plate Lab transient run state, which reset when an undo
+  changes the plate.
+- Execution settings that the design file does not store, such as the CPU solver thread count.
+- Saving, exporting and opening files. A save is not a step, and an export changes nothing in the
+  design.
+- Anything done from the headless command line: the history records only in the window.
+
+### Opening or creating a design clears the history
+
+Open, Open Recent, New and Load Demo each replace the design, and each starts an empty history,
+so undo cannot reach across them. The history is not saved in the design file, and opening a file
+starts with nothing to undo. (Recover does not replace the design yet in this build.)
+
+Manual check, not yet run: spec 1B's acceptance test 11 (the manual undo walk-through) is a
+script for the owner on a built `cryostudio.exe`. Nothing in this section claims that it was
+seen.
+
 ## Run — scripting and verification
 
 Most command modes exit without opening a window. `--frames` is the exception: it opens the real

@@ -1659,3 +1659,65 @@ Windows machine runs the tolerance gate on them.
 owner's wording. The CI workflow is untouched. The license check of the native third-party
 manifest runs through a node script that only the dispatch-only CI job calls, and it needs a
 native home before anything is deleted.
+
+## Amendment 2026-11-24 — E17 1B: one undo history for the whole design
+
+E17, milestone β, spec 1B ([1B-undo-and-redo-in-every-view.md](specs/1B-undo-and-redo-in-every-view.md)),
+steps 1B.1 to 1B.5 built and 1B.6 (this amendment). Decisions cited: D-E17-3 (a notice when undo
+acts in another view, a depth of 64 steps) and, from [PLAN-E17-kickoff.md](PLAN-E17-kickoff.md),
+[F] rulings 32, 35, 37 and 38. The evidence is in
+[e17-document-workflow-status.md](design/e17-document-workflow-status.md). The web app gets no undo
+(it was frozen the same day, ruling 45), so the silent replacement onto an occupied port (HVJ-04)
+is fixed in the native app only.
+
+**One history.** The native app has a single `DocumentHistory` for the design. A snapshot holds
+five slices: graph, ambient, Workshop (part transforms and tube routes), plate, and a companion
+that keeps the backing design document's nodes, edges and workshop subtrees, copied only when the
+document changed. Builder, Inspector, Workshop and Plate Lab edits therefore share one linear
+order, because the domains write each other. The plate's earlier history is now a wrapper over it.
+
+**The `markUserEdit` rule.** A user mutator calls `markUserEdit(label)` inside a document
+transaction; the first label and the current view win, and outside a transaction it does nothing,
+so headless runs record nothing. A commit pushes a step when a mark is set and a slice changed by
+value, or when the authored plate changed. Every other change, including `setEdgeLine`, route
+sync, writeback ticks and solver completions, is a derived write: it is absorbed into the
+present state and never adds a step. `setGraph` and a document replace do not mark. The rule is
+written into the "Document state" block of `CLAUDE.md` and `AGENTS.md`.
+
+**Settle on restore (ruling 35).** Spec 1B had a restore run the Workshop settle with route
+regeneration, and that made its own acceptance test 1 unsatisfiable: deleting a part that closes
+a loop changes the deck heights of the auto-routed tubes left, and the redo then re-routed them
+and no longer serialized to the saved bytes. The ruling: a restore reproduces the routes its step
+holds. `RouteSyncArgs` gained `regenerateAutoRoutes` (default true) and the restore's settle
+passes false, so it only derives each routed edge's line from the restored route and the
+current port poses. Ruling 37 accepted it with a test that fails when the flag is forced true.
+
+**Restore order and staleness (ruling 38).** Plate first, then graph, ambient, Workshop and
+document slices, then the settle, then staleness once. The graph slice is written back after any
+plate restore, so the restored graph is the step's whatever the Plate Lab load mirror derived.
+That mirror (`mirrorPlateTotalToLinkedColdPlate`) is a derived writer and no longer marks
+(ruling 32 had found it labelling a load edit "Edit cold plate"). Results are never revived: a
+change of the physics key (graph without positions, plus ambient) or of the plate marks the cycle
+result stale and advances both input revisions, and a layout-only restore bumps nothing.
+
+**Save point.** The history never feeds the dirty state and never calls `markDocumentSaved`.
+`documentDirty()` (1A's comparison of serialized bytes) is the only dirty signal, so undo to the
+saved state reads clean because the restore reproduces the saved bytes. Saving keeps the history.
+Open, Open Recent, New and Load Demo replace the document and clear it.
+
+**Bounds.** 64 steps (D-E17-3), 128 MiB of distinct geometry as the plate history had, and 16 MiB
+for the other slices from byte estimates fixed at capture; the oldest steps go first and one
+step is always kept.
+
+**Shell.** One document transaction per frame, committed at the end of it; a marked commit flushes
+Workshop writes first. Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z and a labelled Edit menu work in every
+view. Undo never switches view: a step made in another view shows a 4 s notice, and the notice is
+cleared when a later restore acts in the current view (ruling 38).
+
+**What the rulings changed in the spec.** Ruling 32 split `RestoreReport` and
+`editHistoryStats()` into the public header and accepted two interim behaviours for 1B.1 to 1B.4.
+Ruling 35 changed the settle as above. Ruling 38 fixed the restore order and the one staleness
+decision, and recorded that a restore whose settle rewrites a line back to its earlier value
+could advance the revisions with equal physics keys (no test reaches it). Not verified by any
+run: the manual undo walk-through (spec test 11), and any use of the Edit menu, the shortcuts or
+the notice in a window.
