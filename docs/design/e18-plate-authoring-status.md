@@ -61,7 +61,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2A.4 | δ · Native UI | [O] | MERGED (PR #136) | 2026-11-24 (Linux, `f1f7afe`): "New cold plate" (Parallel or Serpentine); the "Cold plate parameters" card from the pure `coldPlateCardPresentation` (ten mm fields and the count, limits from the generator's constants, readouts with the pitch hidden for one channel, the generator's own error under its field with the refused draft kept, the two-cell hint, D-E18-5's serpentine notice, read-only with the reason for an unreadable block); `detachColdPlateGenerator` and `regenerateColdPlate` (one marked undo step each); `generatorActive` passed at `controls_panel.cpp` and `makePlateViewportGeometry`; ruling 35's items: the sample-sentinel design has the sample as its plate in `loadDesign` and `stageSamplePlate` keeps its block on all three staging paths, the void invariant is derived from the current state (`coldPlateGeneratorStatus`) and Run refuses a failing generated plate, the header comment corrected. Test 7 (`cryostudio::plate_panel_model`) passes; Detach, Regenerate and the invariant in `app::cold_plate_state`; the sentinel case in `app::geometry_document` and a save after `--plate-demo` staging in `cryostudio::window_staging`; negative controls fail them; native battery 260/260; wincross PASSED. Review round 1 (E18 ruling 39, `b7968b4`): the integration branch merged (`43fea08`; `beginRunPlate` builds from `plateRunInputs()` and refuses before the claim); `coldPlateEditOutcome` skips an unchanged card edit (no empty undo step, result kept); the sentinel notice and the read-only reason say what is true; the `channelsAuthorable` comment corrected; the sweep refuses a generated plate that fails the void invariant with Run's text (`cryostudio::sweep_runner`); native battery 263/263; wincross PASSED. Test 10 (manual) not run here. E18-F1 row added. See the evidence log. |
 | 2A.5 | δ · Web preservation | [O] | ON HOLD (E17 [F] ruling 31) | — |
 | 2A.6 | δ · End-to-end gate and docs | [O] | MERGED (PR #146) | 2026-11-24 (Linux aarch64, `babbeb6` code, `90bf4a5` docs): test 8 built: the serpentine fixture `validation/designs/plate-generated-serpentine.design.json` (what New cold plate > Serpentine writes, geometry removed), `plate_e2e_generator.cmake` and `cryostudio::plate_e2e_generator_mesh` (cpu;app;plate) and `cryostudio::plate_e2e_generator` (app;plate;coolprop) pass; SHA-256 pins of the saved design and the dump in `native/tests/fixtures/plate-generated-serpentine.sha256`, a per-environment pin (a Windows mismatch is an owner decision, never a re-mint); negative controls (changed cover, tampered pins, a writer that drops the block, a 90 mm plate) fail them; CAD note, PLAN-v2 amendment and kickoff owner items written; guide labels listed for 1D.3 (ruling 42); test 10 (manual) written, not run; native battery 268/268; wincross PASSED; web gate PASSED (135 files, 2070 tests, 48 goldens match). See the evidence log. |
-| 2A.7 | δ · Generator and datum corrections ([F] ruling 44) | [O] | IN REVIEW | 2026-11-24 (Linux; first build `d4beb5c`, review fixes `e96d6c2`, `1c01bae`, `2ef6ea5`, records `8ed4c82`): apply and Regenerate share `generatorCarryFootprint` (mesh-measured) and `generatedPlateName` (a sample-named design reopens on its generated plate); the window's transient Run refuses through `transientSubmitInput` with the steady Run's text; `loadDesign` and `lowerDesign` derive a generated plate's ports when the plate is the one its block builds, with a notice only when the file states a port that differs (a file with no ports is derived silently; unedited save byte-identical, 2A.6 pins unchanged); `carryPlateItemsWithDatum` is the one datum carry (ports, bath seal, loads on every face, IHS block, analytic bodies, jet target; `carryPortsWithDatum` and `carrySideLoadsWithDatum` removed) and computes each coordinate from an anchored base (`AppState::plateDatumCarry`, session state), so a hide and a show return every coordinate not edited in between to its exact bits in either order, through other hides and shows, after an undo and after a redo, and the plate fingerprint before the hide equals the one after the show; an edited coordinate keeps its world position; a design saved while hidden and reopened has no memo, so a show anchors at the opened (authored) values; a pick on a lower face whose air escapes sideways sizes the box over the channel under it (+z, -z, +x and -x tested), and a pick in a walled recess with a cavity under it is refused (`RecessOverCavity`); `channelPortLayers` is the one layer rule of `simulatePlate` and `checkPorts`. Every new check fails on the tree before its change; native 273/273, wincross passed on `8ed4c82`; E18-F1 rows for `app_state.hpp` and `plate_geometry.hpp`, Reviewed cells for the [F] session; web gate for the [F] session. |
+| 2A.7 | δ · Generator and datum corrections ([F] ruling 44) | [O] | IN REVIEW | 2026-11-24 (Linux; first build `d4beb5c`, review fixes `e96d6c2`, `1c01bae`, `2ef6ea5`, records `8ed4c82`; second review fixes `73e5f06`): apply and Regenerate share `generatorCarryFootprint` (mesh-measured) and `generatedPlateName` (a sample-named design reopens on its generated plate); the window's transient Run refuses through `transientSubmitInput` with the steady Run's text; `loadDesign` and `lowerDesign` derive a generated plate's ports when the plate is the one its block builds, with a notice only when the file states a port that differs (a file with no ports is derived silently; unedited save byte-identical, 2A.6 pins unchanged); `carryPlateItemsWithDatum` is the one datum carry (ports, bath seal, loads on every face, IHS block, analytic bodies, jet target; `carryPortsWithDatum` and `carrySideLoadsWithDatum` removed) and computes each coordinate from a list of anchors (`AppState::plateDatumCarry`, session state; rule A2' of [F] amendment 2), so a coordinate that holds, at the current datum, a value the memo has seen there returns to its exact bits: a hide and a show in either order, through other hides and shows, and across an undo or a redo of a hide, a show or an edit (hide, show, undo, show; hide, edit, show, undo, undo, show; hide, show, undo, redo), and the plate fingerprint before the hide equals the one after the show, also after an undo of the show; an edited coordinate keeps its world position; a design saved while hidden and reopened has no memo, so a show anchors at the opened (authored) values; a pick on a lower face whose air escapes sideways sizes the box over the channel under it (+z, -z, +x and -x tested), and a pick in a walled recess with a cavity under it is refused (`RecessOverCavity`); `channelPortLayers` is the one layer rule of `simulatePlate` and `checkPorts`. Every new check fails on the tree before its change ((5d) passes at `d8d81c7`; it needs only A of `1c01bae`, since a plain carry does not reverse its show); native 273/273 and wincross passed on `73e5f06`; E18-F1 rows for `app_state.hpp` and `plate_geometry.hpp`, Reviewed cells for the [F] session; web gate for the [F] session. |
 | 2E.1 | ε · RunRecord module | [O] | MERGED (PR #116) | 2026-11-24 (Linux, `740249f`, review round 1 fixes `da496b9`): `run_record.{hpp,cpp}` in libs/app, clock-free: extractors, same-kind deltas, status, `run_records` CSV through `csv_format` with per-row stamp lines in screen and SI units, `.cryoruns` sidecar with merge by id, 500-record cap that keeps the baseline, 64 MiB read cap, read-only newer and unreadable files never overwritten. Tests 1 and 2 pass in `app::run_record` (caps at, one under and one over); eight negative controls fail it, three more after review round 1 (cycle warnings no longer doubled, unique `Tj:` keys, newer files read record by record); native battery 256/256 on `da496b9`; wincross PASSED. See the evidence log. |
 | 2E.2 | ε · Fingerprints | [O] | MERGED (PR #131) | 2026-11-24 (Linux, code `4c148fc`): const `AppState::plateRunInputs()` and `cycleRunInputs()` (new `PlateRunInputs`), with `beginRunPlate` and `beginRunCycle` built from them; `run_fingerprint` (current plate and cycle hashes over 1C's `submissionFingerprint`, a revision-pair cache, `engineUpdated`, `currentRunStatus`); `fingerprintInputsCurrent` in export_stamp; the sweep snapshot reads `plateRunInputs()` and its coolant-rule copy is gone. Test 3 passes in `app::app_state`, test 4 in the new `cryostudio::run_fingerprint` (89 checks; the three fixtures' current hashes equal the ledger's), the inputs_current cases in `cryostudio::export_stamp`; `cryostudio::sweep_runner` passes unedited; three negative controls fail the three tests. Native battery 261/261 on `4c148fc`; wincross PASSED. E18-F1 row added. The window export handlers (1C.5) do not exist yet, so nothing in the app calls the new rule. Review round 1 (`886d4cc`): test 3 compares every nested run-input member; the ok-only caller of `fingerprintInputsCurrent` is stated; battery 261/261 and wincross PASSED on `886d4cc`. See the evidence log. |
 | 2E.2b | ε · Exports read the fingerprint rule ([F] ruling 38) | [O] | MERGED (PR #133) | 2026-11-24 (Linux, code `376204f`): `exportStampFor` stamps cycle and plain plate exports by `fingerprintInputsCurrent` against `currentCycleFingerprint` / `currentPlateFingerprint` (undo back to the run's inputs reads true again; no ledger entry reads false); loop station keeps `plateLoopResultCurrent()`; E17 ruling 39 loop tooltip; `cryostudio::export_tables` pins it; native gate 263/263, wincross PASSED. |
@@ -7991,3 +7991,76 @@ wincross compile check PASSED
 Not verified: the window (a hide and show in the Geometry card, an undo of it from the menu, the
 recess refusal on a click, the Cold plate card notice); anything on Windows; the web gate; the
 reviewers' own probe binaries (not rebuilt; the new tests reproduce their cases).
+
+### 2A.7 second review fixes — 2026-11-24
+
+The second review, of `d8d81c7`, found rule A2 not exact after an undo of a show; the [F]
+amendment 2 at the end of the task file replaced A2 with A2' and is what was built. B, C1 and C2
+are unchanged. Commit `73e5f06` (code and tests), then this entry and the records (docs only).
+Linux aarch64, GCC 13.3, preset `dev-linux-gcc`.
+
+**Correction to the entry above.** It said that an undo leaves the memo so that the next carry
+anchors again and that "the value depends on the current datum only". Both were false after an
+undo of a show: the restored hidden values were anchored again at the shown datum's end and came
+back by plain arithmetic.
+
+**A2', a list of anchors.** `PlateDatumCarryMemo` now holds, per carried coordinate (matched by
+position), a list of anchors `{axis, base, anchor}`; there is no end datum and no `last`. An anchor
+gives, at a datum `d`, `base` when `d` equals `anchor` bit for bit, else `base - (d - anchor)`. A
+carry from `before` to `after` empties the memo when the number of carried coordinates changed,
+then for each coordinate uses the newest anchor on its axis that gives its current value at
+`before` bit for bit, or appends `{axis, current value, before on that axis}`; the new value is
+what that anchor gives at `after`. A coordinate thus returns to its earlier bits whenever it holds,
+at the current datum, a value the memo has seen there: a datum that returns, an undo, a redo, a
+cancelled edit, the same number typed again. The lists are not capped: an anchor is added only by
+a carry that finds no match (a coordinate that took, between two carries, a value no anchor
+gives), so a list grows by at most one per such edit, 24 bytes each, and every clearing site
+empties it. Still not covered, as the comment in `loadmap.cpp` says: a design saved while hidden
+and opened again (by design, A4), and an item removed and another added between two carries with
+the count unchanged (matched by position; the world position is kept either way). The comments in
+`loadmap.cpp` and `loadmap.hpp` (the carry and its trigger-table row), `app_state.hpp` and the
+release note now say this; the E18-F1 row for `app_state.hpp` carries the final declarations,
+Reviewed cell empty.
+
+**The reviewer's probe, before and after.** Hide the fitting, show it, undo the show, show it
+again, on the reviewer's rig (40 x 20 x 10 mm plate, fitting at x -15 to -1 mm): at `d8d81c7` the
+top load's x came back as 0.0069999999999999993 for 0.007 and 0.0014999999999999996 for 0.0015,
+and the plate fingerprint differed from the one before the hide; at `73e5f06` it comes back as
+0.007 and 0.0015 bit for bit and the fingerprint equals the one before the hide.
+
+Tests, bit comparisons, in `datumCarryIsExact` (`app::app_state`) through the real undo path
+(`beginPlateEdit`, the change, `commitPlateEdit`, `undoPlateEdit`, `redoPlateEdit`), with every
+carried item kind: (5b) hide, show, undo the show, show, at x = 0.007 and 0.0015, and its
+fingerprint half in `cryostudio::run_fingerprint` (the fingerprint after the second show equals
+the one before the hide); (5c) hide, edit the top load's x, show, undo, undo, show; (5d) hide,
+show, undo, redo, then a further hide and show; and a check that hides and shows of values already
+seen add no anchor while an edit followed by a carry adds exactly one. Run on the `d8d81c7` carry
+with the new tests: (5b) and (5c) fail (five checks in `app::app_state`, two in
+`cryostudio::run_fingerprint`); (5d) passes there, since a redo restores values the memo wrote, and
+fails only on the plain carry of `6c0d11e` (reasoned, not run: its show does not reverse its
+hide). A6 (6) in `run_fingerprint_test.cpp` now carries the same items as case (1): the bottom
+load, the +x side load and the jet target are added. The blind-recess test in
+`plate_geometry_test.cpp` no longer prints (its `<cstdio>` include, added for that line, is gone);
+the failure message still carries the warning codes.
+
+**Files changed in this round.** `libs/app/include/cryo/app/app_state.hpp`,
+`libs/app/include/cryo/app/loadmap.hpp`, `libs/app/src/loadmap.cpp`, the tests
+`app_state_test.cpp`, `plate_geometry_test.cpp` and `apps/cryostudio/tests/run_fingerprint_test.cpp`,
+`docs/PLAN-E18-kickoff.md` (the 2A.7 `app_state.hpp` row of E18-F1) and `docs/RELEASE-NOTES.md`. No
+engine version, golden or pin moved. Files web-side code names: `app_state.hpp` and
+`app_state_test.cpp` appear in comments in `src/store/` and in strings of
+`scripts/export-web-core.mjs`; no web test reads their contents. The web gate was not run here.
+
+**Gates, on `73e5f06`.**
+```
+/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane6 native
+native build OK
+100% tests passed, 0 tests failed out of 273
+native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-164444.log)
+/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane6
+wincross compile check PASSED
+```
+
+Not verified: the window (a hide, a show and their undo from the Geometry card and the menu);
+anything on Windows; the web gate; the reviewer's own probe binary (not rebuilt; the new tests
+reproduce its sequence).

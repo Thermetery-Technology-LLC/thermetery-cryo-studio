@@ -23,7 +23,10 @@ copy has a single place to read from.
   show (or a show followed by a hide) returns every placed value you did not edit in between to
   exactly what it was, to the last digit, so the run history still reads the earlier run as
   current and a save writes the same bytes; a value you edited while the component was hidden
-  keeps its new position in the world. This changes what
+  keeps its new position in the world. The same holds through Undo and Redo: a placed value that
+  is back, with the component hidden or shown as it was, at a value it held there before (an undo
+  of a show or of an edit, a redo) comes back to exactly its earlier digits on the next hide or
+  show. This changes what
   D-E14-7 kept for x and y on a hide; [F] ruling 44 records why and puts it to the owner. On a
   generated cold plate: the inlet and outlet are always the bands its parameters derive. A design
   file that states other ports opens on the derived ones, in the app and in `--run-plate` alike,
