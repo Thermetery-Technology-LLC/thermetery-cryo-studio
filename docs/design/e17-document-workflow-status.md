@@ -1652,7 +1652,7 @@ Not verified: the option was emulated and not built; the Waterblock and `cold-pl
 
 ### 1C.8 — Headless export paths are decoded once (2026-11-24, branch `agent/e17/1c.8-cli-export-paths`, IN REVIEW)
 
-Built in worktree `/home/jiachengliu/cryo-wt/lane2`, preset `dev-linux-gcc`, from `agent/e17-e18-integration`. Code commit `e21a5f59`; the commit after it changes only docs.
+Built in worktree `/home/jiachengliu/cryo-wt/lane2`, preset `dev-linux-gcc`, from `agent/e17-e18-integration`. Code commit `e21a5f59`; review fixes (message text, line wraps) in `a0440d90`, after which native 275/275 and wincross were run again; the commits after it change only docs.
 
 - Added `cryostudio::exportDirectoryExists(const std::string& arg)` to `export_write.hpp/.cpp`: `nativeArgToUtf8`, then `std::filesystem::is_directory` on a path built from a `std::u8string` (as `writeProjectFileAtomic` does); false when the conversion returns nothing. `checkExportDir` (plate_e2e_cli.cpp) and the top of `runCycleCommand` (cycle_cli.cpp) call it and keep their "is not an existing directory" messages, naming the argument as given.
 - `writeCsvFile` (sweep_cli.cpp) converts its path with `nativeArgToUtf8` and writes through `writeExportFileAtomic` (no `std::ofstream`). Bytes and the success path are unchanged. Failure message: `sweep: export write failed for '<path>': <step>` (the step text is new; only a failed `nativeArgToUtf8` conversion prints `sweep: cannot open --dump-sweep-csv '<path>'`; a destination that cannot be created now prints the write-failed message). On Linux the sweep CSV is now created with mode 0600, as every export file is (docs/export-formats.md).
