@@ -9,6 +9,26 @@ copy has a single place to read from.
 
 ## Unreleased
 
+- **The Waterblock and the parallel cold plate are Uniform templates (E17 1D.9, native app
+  only).** A new design from the Waterblock template is now created with Uniform/manual at a
+  voxel size of 0.25 mm, and a new parallel cold plate (**New cold plate**, then **Parallel**)
+  with Uniform/manual at 0.5 mm, as the serpentine plate already was. Neither carries an Adaptive
+  policy. The first run takes 2 to 3 s here, against about 30 s (Waterblock) and 110 s (parallel
+  plate) before, and ends with no resolution warning. It ends without one only because a Uniform
+  run has no Resolution check, and the template's notice under **Discretization** says so. The
+  notice also gives the measured accuracy of the peak: the Waterblock's is about 0.2 K below a run
+  at 0.125 mm and the parallel plate's about 0.15 K below a run at 0.25 mm, and neither finer run
+  is the exact answer either. Adaptive did not reach its 0.2 K target on these plates within the
+  default budgets; you can still choose it in Plate Lab, where it starts from the default Adaptive
+  policy (minimum cell 0.25 mm). What you see change on the Waterblock: the plate peak reads
+  364.75 K instead of 364.12 K, and the results have no **Resolution check** row; the mixed exit
+  temperature (302.39 K) and the duty (200 W) are unchanged. A design saved earlier keeps its own
+  discretization, Adaptive included. One template remains an exception to the rule that a
+  template's first run ends without a resolution warning: the 2hp single-stage 404A + 14900K die
+  template stays in the list with its warning until the refinement request budget is reworked.
+  Its first run does not meet the Resolution check, because refinement stops on the request
+  budget, so its temperatures are indicative.
+
 - **The four bath templates meet the Resolution check on their first run (E17 1D.8, native app
   only; the Adaptive algorithm version moves to `adaptive-hmm-0.1.2`).** A new design from the
   LN2 pot, dry-ice pot, Novec immersion or water vacuum bath template now ends its first run with

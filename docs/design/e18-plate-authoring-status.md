@@ -3497,6 +3497,18 @@ Left to 2A.4: the button, the card, Detach and Regenerate (with `detachColdPlate
   qualify a multi-pass channel, so the solve is coarser and slower than a parallel-bore plate's. Its
   pressure drop leaves out the turn losses and is a lower bound." (D-E18-5). A capability issue
   still wins over both, as before.
+
+  Amendment, 2026-11-24 (E17 step 1D.9, E17 ruling 52 and E18 ruling 50; appended, the bullet
+  above records what 2A.3 built). `cold-plate-parallel` no longer takes the Adaptive branch: it is
+  created Uniform at 0.5 mm with no adaptive policy, like the serpentine pattern, and with its own
+  notice, which states that its peak was measured about 0.15 K below a run at 0.25 mm, that a
+  Uniform run has no Resolution check, and that Adaptive did not reach its 0.2 K target on this
+  plate within the default budgets. Measured with the built code: Uniform 0.5 mm gives a plate
+  peak of 343.9321 K in 2.4 s with 312,320 solid voxels; Uniform 0.25 mm gives 344.0754 K; the
+  former Adaptive default (minimum cell 0.5 mm) gives 343.1833 K in 109 s and ends on the request
+  budget (`E16_RESOURCE_LIMIT`). Spec 2A test 1 is unchanged: the generated parallel plate still
+  prepares under Adaptive (`plate::cold_plate_generator`), and the user can still choose Adaptive
+  in Plate Lab.
 - `AppState::applyColdPlateGenerator(spec)` returns `std::optional<ColdPlateSpecError>`. An
   invalid spec returns its named error before anything is marked or changed. Otherwise it marks
   "Edit cold plate", records the old footprint (the old block's `lengthX`, `widthY`; the mesh bbox
