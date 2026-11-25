@@ -25,7 +25,7 @@
 #include "secondary_loop_json.hpp"  // E15/M1: plate.loop.{lines, pump, sink} parse / write
 
 #include "cryo/app/compile.hpp"     // compileGraph (beginRunCycle)
-#include "cryo/app/loadmap.hpp"     // totalPlatePower, carrySideLoadsWithDatum
+#include "cryo/app/loadmap.hpp"     // totalPlatePower, carryPlateItemsWithDatum
 #include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed/labelComponents (F10 load guard)
 #include "cryo/plate/design_lower.hpp"    // kSampleMeshName (the E12β pool presets' sentinel mesh)
 #include "cryo/plate/adaptive_plate.hpp"
@@ -1929,6 +1929,7 @@ void AppState::loadPlateDesignPreset(const std::string& id,PlateCreationPolicy c
 // v5SchemaRoundTrips stays green.
 void AppState::setPlateMesh(std::shared_ptr<const TriangleMesh> mesh,
                             std::optional<std::string> name) {
+  plateDatumCarry = PlateDatumCarryMemo{};  // E18 2A.7: the plate is replaced as a whole
   plate.mesh = mesh;
   plate.meshName = name;
   plate.meshTriangles = mesh ? static_cast<int>(mesh->positions.size() / 9) : 0;
@@ -1987,6 +1988,7 @@ static void separateSourceComponents(PlateLabState& plate) {
 void AppState::importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const std::string& name) {
   std::string meshError;
   if (mesh && !validProjectMesh(*mesh, meshError)) throw std::invalid_argument(meshError);
+  plateDatumCarry = PlateDatumCarryMemo{};  // E18 2A.7: a new import replaces the plate
   const bool hadGeometry = plate.rawImport != nullptr;
   const bool legacyNamed = !hadGeometry && plate.expectedMeshName == std::optional(name);
   const auto previous = hadGeometry ? cryo::plate::splitComponents(*plate.rawImport) : std::vector<TriangleMesh>{};
@@ -4121,6 +4123,7 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
 // resetForDocumentReplace (E17 1A.1): the reset lines of loadDesign's tail, factored out so
 // newDesign runs the same ones. Resets only; the callers adopt the new document first.
 void AppState::resetForDocumentReplace() {
+  plateDatumCarry = PlateDatumCarryMemo{};  // E18 2A.7: a design opened or a new design
   cycleResult.reset();
   cycleStale = false;
   compileErrors.clear();

@@ -4,8 +4,10 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <set>
@@ -868,39 +870,18 @@ std::optional<std::array<double, 3>> assemblyMin(const AppState& st) {
   return lowest;
 }
 
-/// The z of assemblyMin: the assembly floor.
-std::optional<double> assemblyFloorZ(const AppState& st) {
-  const std::optional<std::array<double, 3>> lowest = assemblyMin(st);
-  return lowest.has_value() ? std::optional<double>((*lowest)[2]) : std::nullopt;
-}
-
-/// Move one plate-local port by -shift, so plate minimum + port is unchanged when the minimum
-/// moves by +shift. A box moves its min and max, a sphere its centre; nothing else changes.
-void shiftPort(std::optional<cryo::PortRegion>& port, const std::array<double, 3>& shift) {
-  if (!port.has_value()) return;
-  std::visit(
-      [&shift](auto& region) {
-        using Region = std::decay_t<decltype(region)>;
-        for (std::size_t a = 0; a < 3; ++a) {
-          if (shift[a] == 0.0) continue;
-          if constexpr (std::is_same_v<Region, cryo::PortBox>) {
-            region.min[a] -= shift[a];
-            region.max[a] -= shift[a];
-          } else {
-            region.center[a] -= shift[a];
-          }
-        }
-      },
-      *port);
-}
-
-/// E18 2A.7: the change of the plate's bbox minimum that `nextBodies` / `nextHidden` make, the
-/// one shift every datum carry applies. The datum falls back to the assembly minimum while no
-/// plate geometry remains (an empty plate has no bbox), so a round trip through an empty plate
-/// carries every item back. nullopt without a live import, or when the minimum does not move.
-std::optional<std::array<double, 3>> datumShift(const AppState& st,
-                                                const std::vector<cryo::SourceBodySpec>& nextBodies,
-                                                const std::vector<int>& nextHidden) {
+/// E18 2A.7 ([F] amendment C2): the plate datum before and after a change of tags or hidden list,
+/// the one place a datum carry reads them. The datum is the plate's bbox minimum, and the assembly
+/// minimum while no plate geometry remains (an empty plate has no bbox), so a round trip through
+/// an empty plate carries every item back. nullopt without a live import, or when the minimum
+/// does not move.
+struct DatumChange {
+  std::array<double, 3> before;
+  std::array<double, 3> after;
+};
+std::optional<DatumChange> datumChange(const AppState& st,
+                                       const std::vector<cryo::SourceBodySpec>& nextBodies,
+                                       const std::vector<int>& nextHidden) {
   const std::optional<std::array<double, 3>> assembly = assemblyMin(st);
   const std::optional<std::array<double, 3>> beforePlate =
       plateBoundsMin(st, st.plate.sourceBodies, st.plate.meshImport.hiddenBodies);
@@ -908,15 +889,76 @@ std::optional<std::array<double, 3>> datumShift(const AppState& st,
   const std::optional<std::array<double, 3>> before = beforePlate.has_value() ? beforePlate : assembly;
   const std::optional<std::array<double, 3>> after = afterPlate.has_value() ? afterPlate : assembly;
   if (!before.has_value() || !after.has_value() || *after == *before) return std::nullopt;
-  return std::array<double, 3>{(*after)[0] - (*before)[0], (*after)[1] - (*before)[1],
-                               (*after)[2] - (*before)[2]};
+  return DatumChange{*before, *after};
 }
 
-/// Move one plate-local footprint min corner by -shift on its two world axes (a zero shift
-/// leaves the coordinate untouched, so an axis that did not move keeps its bits).
-void shiftFootprint(double& x, double& y, double sx, double sy) {
-  if (sx != 0.0) x -= sx;
-  if (sy != 0.0) y -= sy;
+bool sameBits(double a, double b) {
+  return std::bit_cast<std::uint64_t>(a) == std::bit_cast<std::uint64_t>(b);
+}
+
+/// One coordinate a datum carry moves, and its world axis (0 x, 1 y, 2 z).
+struct CarriedCoordinate {
+  double* value;
+  int axis;
+};
+
+void collectPort(std::vector<CarriedCoordinate>& out, std::optional<cryo::PortRegion>& port) {
+  if (!port.has_value()) return;
+  std::visit(
+      [&out](auto& region) {
+        using Region = std::decay_t<decltype(region)>;
+        for (int a = 0; a < 3; ++a) {
+          if constexpr (std::is_same_v<Region, cryo::PortBox>) {
+            out.push_back({&region.min[static_cast<std::size_t>(a)], a});
+            out.push_back({&region.max[static_cast<std::size_t>(a)], a});
+          } else {
+            out.push_back({&region.center[static_cast<std::size_t>(a)], a});
+          }
+        }
+      },
+      *port);
+}
+
+/// Every coordinate of every plate-local item, in one fixed order: inlet, outlet, bath seal (a
+/// box's min and max, a sphere's centre, on all three axes), each load's footprint corner on the
+/// face's two in-plane world axes, the IHS block, each analytic source body and the jet target
+/// (x and y; they hang from the plate's bottom plane, so z is the plate's own). A component body
+/// is placed by its mesh and is not listed.
+std::vector<CarriedCoordinate> carriedCoordinates(AppState& st) {
+  std::vector<CarriedCoordinate> out;
+  collectPort(out, st.plate.channels.inlet);
+  collectPort(out, st.plate.channels.outlet);
+  collectPort(out, st.plate.channels.bathSeal);  // the bath seal is a plate-local region too
+  for (cryo::HeatSourceRect& r : st.plate.load.sources) {
+    // (x, w) and (y, d) are the face's in-plane axes in ascending world order (D-E14-7): a top or
+    // bottom face takes (x, y), a +/-x face (y, z) and a +/-y face (x, z).
+    const cryo::LoadFaceDir face = r.face.value_or(cryo::LoadFaceDir::NegZ);
+    if (face == cryo::LoadFaceDir::NegX || face == cryo::LoadFaceDir::PosX) {
+      out.push_back({&r.x, 1});
+      out.push_back({&r.y, 2});
+    } else if (face == cryo::LoadFaceDir::NegY || face == cryo::LoadFaceDir::PosY) {
+      out.push_back({&r.x, 0});
+      out.push_back({&r.y, 2});
+    } else {
+      out.push_back({&r.x, 0});
+      out.push_back({&r.y, 1});
+    }
+  }
+  if (st.plate.ihsBlock.has_value()) {
+    out.push_back({&st.plate.ihsBlock->x, 0});
+    out.push_back({&st.plate.ihsBlock->y, 1});
+  }
+  for (cryo::SourceBodySpec& body : st.plate.sourceBodies) {
+    if (body.component.has_value()) continue;
+    out.push_back({&body.x, 0});
+    out.push_back({&body.y, 1});
+  }
+  // The jet-impingement target is a plate-local footprint on the plate too (E12, D-E12-1).
+  if (st.plate.jet.has_value()) {
+    out.push_back({&st.plate.jet->target.x, 0});
+    out.push_back({&st.plate.jet->target.y, 1});
+  }
+  return out;
 }
 
 }  // namespace
@@ -925,95 +967,73 @@ void carryPlateItemsWithDatum(AppState& st, const std::vector<cryo::SourceBodySp
                               const std::vector<int>& nextHidden) {
   // E18 2A.7 (frame-and-ports F1-2B-01, [F] ruling 44): every plate-local item is measured from
   // the plate's bbox minimum, so when a tag, a release or a hide moves that minimum, every item is
-  // shifted by the same change and keeps its world position: no item moves relative to the plate
+  // carried by the same change and keeps its world position: no item moves relative to the plate
   // or to another item. Before 2A.7 only the ports (all three axes) and the side-face loads (z)
   // followed, and a hide beside the plate moved the dies on it (D-E14-7 left x and y alone, for a
   // reason that covers tagging and not hiding). An item that lies off the new plate after the
-  // shift (a load on the component just hidden) keeps its world position too: nothing is
+  // carry (a load on the component just hidden) keeps its world position too: nothing is
   // clamped, moved onto the plate or deleted, the solve treats it as any load off the plate
   // (LOAD_OUTSIDE_PLATE, SOURCE_BODY_OUTSIDE_PLATE), and showing the component carries it back.
   // A generated plate is skipped (its ports are derived from its parameters, and it has no live
   // import to shift anyway).
+  //
+  // The anchored base ([F] amendment A). A plain carry x' = fl(x - s) is not undone by
+  // fl(x' + s), so a hide and a show would change last digits, and with them the run
+  // fingerprint and the saved bytes. Each coordinate is therefore computed from an anchored base
+  // held in st.plateDatumCarry (session state: never saved, exported or fingerprinted), not from
+  // its current value. A memo entry is valid when the memo has one entry per coordinate carried
+  // now, the memo's end datum equals `before` bit for bit on all three axes, and the coordinate
+  // still holds, bit for bit, the value the last carry wrote (and lies on the same world axis).
+  // An entry that is not valid is anchored again: base = the current value, anchor = `before` on
+  // its axis. The new value is exactly `base` when `after` equals `anchor` on that axis, else
+  // base - (after - anchor). What follows:
+  //   * The first carry of a coordinate gives x - (after - before), the value a plain carry gives.
+  //   * A datum that returns to an earlier value returns every coordinate not edited in between
+  //     to its earlier bits, in either order (hide then show, show then hide) and through any
+  //     number of other hides and shows in between: the value depends on the current datum only,
+  //     not on the path.
+  //   * An edited coordinate no longer equals `last`, so it is anchored again at its edited
+  //     value and keeps its world position from there; the other coordinates keep their anchors.
+  //   * Adding or removing an item changes the number of coordinates and anchors every one again.
+  //   * An undo restores the plate's values but not the memo (the memo is not in the history), so
+  //     the memo's end datum or its `last` values no longer match and the next carry anchors
+  //     again: the state after the undo is the one before the hide, and a later hide and show is
+  //     exact from there. A redo restores the values the memo wrote, so a show after it is exact.
+  //   * The memo is cleared where the plate is replaced as a whole (setPlateMesh, importPlateMesh,
+  //     a design opened or a new design). A design saved while a component is hidden has no memo
+  //     when it is opened again, so a show anchors at the opened values: by design, since the
+  //     file's values are the authored ones.
   if (st.plate.generator.has_value()) return;
-  const std::optional<std::array<double, 3>> shift = datumShift(st, nextBodies, nextHidden);
-  if (!shift.has_value()) return;
-  const double sx = (*shift)[0];
-  const double sy = (*shift)[1];
-  const double sz = (*shift)[2];
-  shiftPort(st.plate.channels.inlet, *shift);
-  shiftPort(st.plate.channels.outlet, *shift);
-  shiftPort(st.plate.channels.bathSeal, *shift);  // the bath seal is a plate-local region too
-  for (cryo::HeatSourceRect& r : st.plate.load.sources) {
-    // (x, w) and (y, d) are the face's in-plane axes in ascending world order (D-E14-7): a top or
-    // bottom face takes (x, y), a +/-x face (y, z) and a +/-y face (x, z).
-    const cryo::LoadFaceDir face = r.face.value_or(cryo::LoadFaceDir::NegZ);
-    if (face == cryo::LoadFaceDir::NegX || face == cryo::LoadFaceDir::PosX)
-      shiftFootprint(r.x, r.y, sy, sz);
-    else if (face == cryo::LoadFaceDir::NegY || face == cryo::LoadFaceDir::PosY)
-      shiftFootprint(r.x, r.y, sx, sz);
-    else
-      shiftFootprint(r.x, r.y, sx, sy);
+  const std::optional<DatumChange> change = datumChange(st, nextBodies, nextHidden);
+  if (!change.has_value()) return;
+  const std::array<double, 3>& before = change->before;
+  const std::array<double, 3>& after = change->after;
+  const std::vector<CarriedCoordinate> coordinates = carriedCoordinates(st);
+  PlateDatumCarryMemo& memo = st.plateDatumCarry;
+  const bool memoValid = !memo.entries.empty() && memo.entries.size() == coordinates.size() &&
+                         sameBits(memo.endDatum[0], before[0]) &&
+                         sameBits(memo.endDatum[1], before[1]) &&
+                         sameBits(memo.endDatum[2], before[2]);
+  std::vector<PlateDatumCarryEntry> entries(coordinates.size());
+  for (std::size_t i = 0; i < coordinates.size(); ++i) {
+    const CarriedCoordinate& c = coordinates[i];
+    const std::size_t axis = static_cast<std::size_t>(c.axis);
+    PlateDatumCarryEntry entry;
+    if (memoValid && memo.entries[i].axis == c.axis && sameBits(memo.entries[i].last, *c.value)) {
+      entry = memo.entries[i];
+    } else {
+      entry.axis = c.axis;
+      entry.base = *c.value;
+      entry.anchor = before[axis];
+    }
+    const double next =
+        sameBits(after[axis], entry.anchor) ? entry.base : entry.base - (after[axis] - entry.anchor);
+    *c.value = next;
+    entry.last = next;
+    entries[i] = entry;
   }
-  // The IHS slab and analytic source bodies hang from the plate's bottom plane, so z needs no
-  // carry; their footprints are plate-local in x and y. A component body is placed by its mesh.
-  if (st.plate.ihsBlock.has_value()) shiftFootprint(st.plate.ihsBlock->x, st.plate.ihsBlock->y, sx, sy);
-  for (cryo::SourceBodySpec& body : st.plate.sourceBodies) {
-    if (body.component.has_value()) continue;
-    shiftFootprint(body.x, body.y, sx, sy);
-  }
-  // The jet-impingement target is a plate-local footprint on the plate too (E12, D-E12-1).
-  if (st.plate.jet.has_value())
-    shiftFootprint(st.plate.jet->target.x, st.plate.jet->target.y, sx, sy);
-}
-
-void carrySideLoadsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& nextBodies,
-                             const std::vector<int>& nextHidden) {
-  // D-E14-7 / D-E14-13: tagging, releasing or hiding a component that reaches below the plate
-  // moves the plate's bottom bbox plane, which is the side-face z datum. Carry every side-face
-  // rect with it so each load keeps its world position. ±z rects take z from the column walk,
-  // and x/y never move: a component outside the plate's XY lattice is refused by the engine
-  // (SOURCE_BODY_COMPONENT_OUTSIDE_GRID) rather than solved. While no plate geometry remains
-  // (everything hidden or tagged) the datum is the assembly floor on that side, measured on the
-  // same array, so a hide/show round trip through an empty plate leaves every load where it was.
-  const std::optional<double> floorZ = assemblyFloorZ(st);
-  const std::optional<double> beforePlate =
-      plateBottomZ(st, st.plate.sourceBodies, st.plate.meshImport.hiddenBodies);
-  const std::optional<double> afterPlate = plateBottomZ(st, nextBodies, nextHidden);
-  const std::optional<double> before = beforePlate.has_value() ? beforePlate : floorZ;
-  const std::optional<double> after = afterPlate.has_value() ? afterPlate : floorZ;
-  if (!before.has_value() || !after.has_value() || *after == *before) return;
-  const double dz = *after - *before;
-  for (cryo::HeatSourceRect& r : st.plate.load.sources) {
-    if (r.face && *r.face != cryo::LoadFaceDir::NegZ && *r.face != cryo::LoadFaceDir::PosZ)
-      r.y -= dz;
-  }
-}
-
-void carryPortsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& nextBodies,
-                         const std::vector<int>& nextHidden) {
-  // E18 2B (carry trigger table, loadmap.hpp): ports are plate-local, relative to the plate's bbox
-  // minimum, and resolveChannelPorts adds that minimum back in the solve. Tagging, releasing or
-  // hiding a component can move the minimum on any axis (a die hanging below, a bracket beside),
-  // so each port is shifted by the change and keeps its world position. The datum falls back to
-  // the assembly minimum while no plate geometry remains, as carrySideLoadsWithDatum's does, so a
-  // round trip through an empty plate leaves the ports where they were.
-  // E18 2A (the generator guard): a generated plate's ports are derived from its parameters, so
-  // no carry moves them while the block is set.
-  if (st.plate.generator.has_value()) return;
-  PlateChannelsUI& ch = st.plate.channels;
-  if (!ch.inlet.has_value() && !ch.outlet.has_value()) return;
-  const std::optional<std::array<double, 3>> assembly = assemblyMin(st);
-  const std::optional<std::array<double, 3>> beforePlate =
-      plateBoundsMin(st, st.plate.sourceBodies, st.plate.meshImport.hiddenBodies);
-  const std::optional<std::array<double, 3>> afterPlate =
-      plateBoundsMin(st, nextBodies, nextHidden);
-  const std::optional<std::array<double, 3>> before = beforePlate.has_value() ? beforePlate : assembly;
-  const std::optional<std::array<double, 3>> after = afterPlate.has_value() ? afterPlate : assembly;
-  if (!before.has_value() || !after.has_value() || *after == *before) return;
-  const std::array<double, 3> shift{(*after)[0] - (*before)[0], (*after)[1] - (*before)[1],
-                                    (*after)[2] - (*before)[2]};
-  shiftPort(ch.inlet, shift);
-  shiftPort(ch.outlet, shift);
+  memo.entries = std::move(entries);
+  memo.endDatum = after;
 }
 
 FootprintCarryReport carryFootprintByCentre(AppState& st, const std::array<double, 2>& oldSize,

@@ -1,7 +1,7 @@
 // ============================================================================================
 // app::cold_plate_state — E18 / spec 2A acceptance test 4, "Edit keeps loads, ports, mode and
 // undo" (step 2A.3): createColdPlate, applyColdPlateGenerator, carryFootprintByCentre, the
-// generator guard in carryPortsWithDatum, the creation methods, the generalised void invariant
+// generator guard of carryPlateItemsWithDatum, the creation methods, the generalised void invariant
 // and clear-on-replace. Step 2A.4 adds Detach and Regenerate (each one marked undo step), and the
 // void invariant re-derived from the current state so Run agrees with it after undo, redo and a
 // cell-size change (E18 [F] ruling 35).
@@ -318,7 +318,8 @@ void carryByCentre() {
   check(v.redoPlateEdit() && !v.plate.generatorNotice, "notice: redo brings back no stale notice");
 }
 
-// ---- The guard in carryPortsWithDatum (2B's datum-carry case) -------------------------------
+// ---- The generator guard of the datum carry (2B's datum-carry case; E18 2A.7 moved it from
+// carryPortsWithDatum onto carryPlateItemsWithDatum, [F] amendment C2, same assertions) -------
 void datumCarryGuard() {
   auto build = [](AppState& s) {
     SourceBodySpec die;
@@ -344,9 +345,9 @@ void datumCarryGuard() {
     const auto outlet = s.plate.channels.outlet;
     tagged = s.plate.sourceBodies;
     tagged[0].component = 1;  // the die tagged: the plate minimum moves in y and z
-    carryPortsWithDatum(s, tagged, s.plate.meshImport.hiddenBodies);
+    carryPlateItemsWithDatum(s, tagged, s.plate.meshImport.hiddenBodies);
     check(sameRegion(s.plate.channels.inlet, inlet) && sameRegion(s.plate.channels.outlet, outlet),
-          "guard: with plate.generator set, carryPortsWithDatum leaves both ports unchanged");
+          "guard: with plate.generator set, carryPlateItemsWithDatum leaves both ports unchanged");
   }
   {
     AppState s;
@@ -354,7 +355,7 @@ void datumCarryGuard() {
     check(!s.plate.generator, "guard: the import leaves no generator");
     const auto inlet = s.plate.channels.inlet;
     const auto outlet = s.plate.channels.outlet;
-    carryPortsWithDatum(s, tagged, s.plate.meshImport.hiddenBodies);
+    carryPlateItemsWithDatum(s, tagged, s.plate.meshImport.hiddenBodies);
     check(!sameRegion(s.plate.channels.inlet, inlet) && !sameRegion(s.plate.channels.outlet, outlet),
           "guard: with plate.generator cleared, the same call moves both ports");
   }

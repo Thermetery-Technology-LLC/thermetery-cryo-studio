@@ -23,7 +23,9 @@
 // ============================================================================================
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <exception>
 #include <filesystem>
@@ -5708,7 +5710,8 @@ void centredImportPortsResolve() {
 }
 
 // E18 2B.2 (spec 2B acceptance test 6(b)): ports are plate-local, so when tagging or hiding a
-// component moves the plate's bbox minimum, carryPortsWithDatum shifts them by the same amount and
+// component moves the plate's bbox minimum, carryPlateItemsWithDatum (carryPortsWithDatum before
+// E18 2A.7, [F] amendment C2) shifts them by the same amount and
 // each keeps its world position: port + plate bbox minimum is unchanged.
 std::array<double, 3> portAnchor(const std::optional<PortRegion>& port) {
   if (!port) return {std::nan(""), std::nan(""), std::nan("")};
@@ -5780,10 +5783,20 @@ void portsFollowTheDatum() {
     // Isolate the port: a saved state whose only change is a carried port (the hidden list that
     // would move the datum is passed but never stored) still reads dirty.
     // The ports are put back afterwards, so the walk below starts from the same state.
+    // E18 2A.7: the one carry (carryPlateItemsWithDatum) moves the loads too, so everything but
+    // the channels is put back right after it, and the memo it wrote is restored as well.
     const auto savedChannels = s.plate.channels;
+    const PlateLabState savedPlate = s.plate;
+    const PlateDatumCarryMemo savedMemo = s.plateDatumCarry;
     s.markDocumentSaved();
     const auto inletBefore = portAnchor(s.plate.channels.inlet);
-    carryPortsWithDatum(s, s.plate.sourceBodies, std::vector<int>{2});
+    carryPlateItemsWithDatum(s, s.plate.sourceBodies, std::vector<int>{2});
+    {
+      PlateChannelsUI carried = s.plate.channels;
+      s.plate = savedPlate;
+      s.plate.channels = std::move(carried);
+      s.plateDatumCarry = savedMemo;
+    }
     check(portAnchor(s.plate.channels.inlet) != inletBefore && s.plate.meshImport.hiddenBodies.empty() &&
               s.documentDirty(),
           "ports datum: a carried port alone makes the document dirty");
@@ -5979,6 +5992,235 @@ void datumCarriesEveryPlateItem() {
   check(exact, "hide carry: showing the fitting again returns every item to its first values "
                "exactly");
   check(plateSolveMin(s) == min0, "hide carry: and the datum is the first one");
+}
+
+// E18 2A.7 ([F] amendment A6): the reverse of a datum carry is exact, by the anchored base. A plain
+// carry x' = x - s is not undone by x' + s (on this rig 0.007 came back as 0.0069999999999999993
+// and 0.0015 as 0.0014999999999999996), and one changed last digit changes the run fingerprint and
+// the saved bytes. Every comparison here is of bits.
+std::uint64_t bitsOf(double v) { return std::bit_cast<std::uint64_t>(v); }
+
+void pushPortBits(std::vector<std::uint64_t>& out, const std::optional<PortRegion>& port) {
+  if (!port) return;
+  if (const auto* box = std::get_if<PortBox>(&*port)) {
+    for (std::size_t a = 0; a < 3; ++a) {
+      out.push_back(bitsOf(box->min[a]));
+      out.push_back(bitsOf(box->max[a]));
+    }
+    return;
+  }
+  const PortSphere& sphere = std::get<PortSphere>(*port);
+  for (std::size_t a = 0; a < 3; ++a) out.push_back(bitsOf(sphere.center[a]));
+  out.push_back(bitsOf(sphere.radius));
+}
+
+/// The bits of every coordinate (and size) of every item kind a datum carry moves.
+std::vector<std::uint64_t> carryBits(const PlateLabState& p) {
+  std::vector<std::uint64_t> out;
+  pushPortBits(out, p.channels.inlet);
+  pushPortBits(out, p.channels.outlet);
+  pushPortBits(out, p.channels.bathSeal);
+  for (const HeatSourceRect& r : p.load.sources)
+    for (double v : {r.x, r.y, r.w, r.d}) out.push_back(bitsOf(v));
+  if (p.ihsBlock)
+    for (double v : {p.ihsBlock->x, p.ihsBlock->y, p.ihsBlock->w, p.ihsBlock->d}) out.push_back(bitsOf(v));
+  for (const SourceBodySpec& b : p.sourceBodies)
+    for (double v : {b.x, b.y, b.w, b.d, b.h}) out.push_back(bitsOf(v));
+  if (p.jet)
+    for (double v : {p.jet->target.x, p.jet->target.y, p.jet->target.w, p.jet->target.d})
+      out.push_back(bitsOf(v));
+  return out;
+}
+
+/// The reviewer's rig: a 40 x 20 x 10 mm plate at the origin and a fitting beside it at x -15..-1
+/// mm (y 5..15, z 2..8). With `bracket`, a third component at x 10..30, y -12..-2, z 2..8 mm
+/// beside the plate's -y side, so a hide can move the datum in y as well. Returns the component
+/// indices {fitting, bracket} (bracket -1 without one).
+std::array<int, 2> carryRig(AppState& s, bool bracket) {
+  TriangleMesh mesh = concatTwo(testBox(0, 0, 0, .04, .02, .01), testBox(-.015, .005, .002, -.001, .015, .008));
+  if (bracket) mesh = concatTwo(mesh, testBox(.01, -.012, .002, .03, -.002, .008));
+  s.importPlateMesh(std::make_shared<TriangleMesh>(mesh), "plate-fitting.stl");
+  std::array<int, 2> index{-1, -1};
+  for (std::size_t i = 0; i < s.plate.bodies.size(); ++i) {
+    const auto b = cryo::plate::meshBounds(s.plate.bodies[i]);
+    if (b.min[0] < -0.01) index[0] = static_cast<int>(i);
+    if (b.min[1] < -0.001) index[1] = static_cast<int>(i);
+  }
+  return index;
+}
+
+/// Every carried item kind at plate-local x (and y) = v: both ports (a box and a sphere), the bath
+/// seal, a top, a bottom and two side loads (+y runs along world x, +x along world y), the IHS
+/// block, an analytic body and the jet target. The items are added in the same count every time.
+void placeCarryItems(AppState& s, double v) {
+  const auto rect = [](double x, double y, double w, double d, std::optional<LoadFaceDir> face,
+                       const std::string& label) {
+    HeatSourceRect r{x, y, w, d, 10, label};
+    r.face = face;
+    return r;
+  };
+  s.plate.channels.enabled = true;
+  s.plate.channels.inlet = PortRegion{PortBox{{v, v, 0.003}, {v + 0.003, v + 0.004, 0.007}}};
+  s.plate.channels.outlet = PortRegion{PortSphere{{v, v, 0.005}, 0.0015}};
+  s.plate.channels.bathSeal = PortRegion{PortBox{{v, v, 0.0}, {0.04, 0.018, 0.01}}};
+  s.plate.load.sources = {rect(v, v, 0.010, 0.010, LoadFaceDir::PosZ, "top"),
+                          rect(v, v, 0.005, 0.005, LoadFaceDir::NegZ, "bottom"),
+                          rect(v, 0.002, 0.004, 0.003, LoadFaceDir::PosY, "side +y"),
+                          rect(v, 0.002, 0.004, 0.003, LoadFaceDir::PosX, "side +x")};
+  s.plate.ihsBlock = cryo::IhsBlockSpec{v, v, 0.010, 0.010, 1};
+  SourceBodySpec chip;
+  chip.id = "chip";
+  chip.x = v; chip.y = v; chip.w = 0.006; chip.d = 0.006; chip.h = 0.002; chip.power = 20;
+  s.plate.sourceBodies = {chip};
+  s.plate.jet = PlateJetUI{};
+  s.plate.jet->target = cryo::FloodedJetTarget{v, v, 0.010, 0.010};
+  s.markPlateInputChanged();
+}
+
+void setHidden(AppState& s, std::vector<int> hidden) {
+  MeshImportSettings next = s.plate.meshImport;
+  next.hiddenBodies = std::move(hidden);
+  s.setMeshImport(next);
+}
+
+void datumCarryIsExact() {
+  // (1) Hide then show with off-plate values that plain arithmetic does not return.
+  for (const double v : {0.007, 0.0015}) {
+    const std::string tag = "carry exact (hide, show, x = " + std::to_string(v) + "): ";
+    AppState s;
+    const auto [fitting, unused] = carryRig(s, false);
+    check(fitting >= 0 && s.plate.bodies.size() == 2, tag + "two components imported");
+    if (fitting < 0) return;
+    placeCarryItems(s, v);
+    const std::vector<std::uint64_t> first = carryBits(s.plate);
+    const double shown = plateSolveMin(s)[0];
+    setHidden(s, {fitting});
+    const double hiddenMin = plateSolveMin(s)[0];
+    const double shift = hiddenMin - shown;
+    check(bitsOf((v - shift) + shift) != bitsOf(v),
+          tag + "precondition: plain arithmetic does not return v");
+    check(carryBits(s.plate) != first && bitsOf(s.plate.load.sources[0].x) == bitsOf(v - shift),
+          tag + "the hide carries every item, the first carry as plain arithmetic gives it");
+    setHidden(s, {});
+    check(carryBits(s.plate) == first,
+          tag + "the show returns every coordinate of every item kind to its first bits");
+  }
+  // (2) Show then hide on a design authored with the fitting hidden, with on-plate values. For
+  // x = 0.005, 0.009 and 0.013 mm-scale metres plain arithmetic gives a different last digit:
+  // (x + 0.015f) - 0.015f is 0.005000000000000001, 0.009000000000000001 and 0.012999999999999998.
+  for (const double v : {0.005, 0.009, 0.013}) {
+    const std::string tag = "carry exact (authored hidden, show, hide, x = " + std::to_string(v) + "): ";
+    AppState s;
+    const auto [fitting, unused] = carryRig(s, false);
+    if (fitting < 0) return;
+    setHidden(s, {fitting});
+    placeCarryItems(s, v);  // authored while hidden
+    const std::vector<std::uint64_t> first = carryBits(s.plate);
+    const double hiddenMin = plateSolveMin(s)[0];
+    setHidden(s, {});
+    const double shift = plateSolveMin(s)[0] - hiddenMin;
+    check(bitsOf((v - shift) + shift) != bitsOf(v),
+          tag + "precondition: plain arithmetic does not return v");
+    setHidden(s, {fitting});
+    check(carryBits(s.plate) == first, tag + "the hide returns every coordinate to its first bits");
+    // A4: a design saved while hidden and opened again has no memo; a show anchors at the opened
+    // values, which are the authored ones, so show then hide is exact from the reopened design.
+    AppState reopened;
+    check(reopened.loadDesign(s.serializeDesign()).ok && reopened.plateDatumCarry.entries.empty() &&
+              reopened.plate.meshImport.hiddenBodies == std::vector<int>{fitting} &&
+              carryBits(reopened.plate) == first,
+          tag + "saved hidden and reopened: the authored values, and no memo");
+    setHidden(reopened, {});
+    setHidden(reopened, {fitting});
+    check(carryBits(reopened.plate) == first, tag + "reopened: a show and a hide are exact");
+  }
+  // (3) Hide A, hide B, show A, show B returns the first bits (the datum moves in x, then y).
+  {
+    AppState s;
+    const auto [fitting, bracket] = carryRig(s, true);
+    check(fitting >= 0 && bracket >= 0 && s.plate.bodies.size() == 3, "carry exact (A, B): three components");
+    if (fitting < 0 || bracket < 0) return;
+    placeCarryItems(s, 0.0015);
+    const std::vector<std::uint64_t> first = carryBits(s.plate);
+    const std::array<double, 3> min0 = plateSolveMin(s);
+    setHidden(s, {fitting});
+    setHidden(s, {fitting, bracket});
+    const std::array<double, 3> min2 = plateSolveMin(s);
+    check(min2[0] != min0[0] && min2[1] != min0[1], "carry exact (A, B): both hides move the datum");
+    setHidden(s, {bracket});
+    check(carryBits(s.plate) != first, "carry exact (A, B): with B hidden the items are carried in y");
+    setHidden(s, {});
+    check(carryBits(s.plate) == first, "carry exact (A, B): hide A, hide B, show A, show B returns the first bits");
+  }
+  // (4) Hide, edit one coordinate of one load, show: the edited load keeps its world position and
+  // every other coordinate returns to its first bits.
+  {
+    AppState s;
+    const auto [fitting, unused] = carryRig(s, false);
+    if (fitting < 0) return;
+    placeCarryItems(s, 0.007);
+    const PlateLabState first = s.plate;
+    const double shown = plateSolveMin(s)[0];
+    setHidden(s, {fitting});
+    const double hiddenMin = plateSolveMin(s)[0];
+    const double edited = 0.021;
+    s.plate.load.sources[0].x = edited;  // the panel's edit of the top load's x
+    s.markPlateInputChanged();
+    setHidden(s, {});
+    PlateLabState expected = first;
+    expected.load.sources[0].x = edited - (shown - hiddenMin);
+    check(carryBits(s.plate) == carryBits(expected),
+          "carry exact (edit): the edited x is anchored again at its edited value; every other "
+          "coordinate returns to its first bits");
+    check(std::abs((shown + s.plate.load.sources[0].x) - (hiddenMin + edited)) <= 1e-15,
+          "carry exact (edit): the edited load keeps its world position");
+  }
+  // (5) Undo: the hide is one undo step; undo returns the state before it, and a following hide
+  // and show is still exact (the memo is not in the history, so it anchors again).
+  {
+    AppState s;
+    const auto [fitting, unused] = carryRig(s, false);
+    if (fitting < 0) return;
+    placeCarryItems(s, 0.007);
+    const std::vector<std::uint64_t> first = carryBits(s.plate);
+    const std::array<double, 3> min0 = plateSolveMin(s);
+    s.beginPlateEdit();
+    setHidden(s, {fitting});
+    check(s.commitPlateEdit(), "carry exact (undo): the hide is one undo step");
+    check(carryBits(s.plate) != first, "carry exact (undo): the hide carried the items");
+    check(s.undoPlateEdit() && s.plate.meshImport.hiddenBodies.empty() && plateSolveMin(s) == min0 &&
+              carryBits(s.plate) == first,
+          "carry exact (undo): undo returns the state before the hide");
+    setHidden(s, {fitting});
+    setHidden(s, {});
+    check(carryBits(s.plate) == first, "carry exact (undo): a hide and a show after the undo are exact");
+    // Redo restores the carried values the memo of that hide wrote; a show from there is exact too.
+    s.beginPlateEdit();
+    setHidden(s, {fitting});
+    check(s.commitPlateEdit() && s.undoPlateEdit() && s.redoPlateEdit() &&
+              s.plate.meshImport.hiddenBodies == std::vector<int>{fitting},
+          "carry exact (undo): undo then redo returns to the hidden state");
+    setHidden(s, {});
+    check(carryBits(s.plate) == first, "carry exact (undo): a show after the redo is exact");
+  }
+  // The memo is cleared where the plate is replaced as a whole.
+  {
+    AppState s;
+    const auto [fitting, unused] = carryRig(s, false);
+    if (fitting < 0) return;
+    placeCarryItems(s, 0.007);
+    setHidden(s, {fitting});
+    check(!s.plateDatumCarry.entries.empty(), "carry memo: a carry fills the memo");
+    s.importPlateMesh(std::make_shared<TriangleMesh>(testBox(0, 0, 0, .04, .02, .01)), "plate.stl");
+    check(s.plateDatumCarry.entries.empty(), "carry memo: a new import clears it");
+    setHidden(s, {});
+    s.plateDatumCarry.entries.push_back({});
+    s.newDesign(PlateCreationPolicy::LegacyUniform);
+    check(s.plateDatumCarry.entries.empty(), "carry memo: a new design clears it");
+    s.plateDatumCarry.entries.push_back({});
+    s.createColdPlate(cryo::plate::ColdPlatePattern::Parallel);
+    check(s.plateDatumCarry.entries.empty(), "carry memo: the generator taking over clears it");
+  }
 }
 
 // E18 2B.2 (spec 2B acceptance test 6(c)): a load-face change rotates the plate, so setMeshImport
@@ -6721,6 +6963,7 @@ void run() {
   centredImportPortsResolve();  // E18 2B.1, spec 2B test 6(a)
   portsFollowTheDatum();        // E18 2B.2, spec 2B test 6(b)
   datumCarriesEveryPlateItem();  // E18 2A.7, F1-2B-01 (ruling 44)
+  datumCarryIsExact();  // E18 2A.7, [F] amendment A6 (1) to (5)
   loadFaceChangeClearsPorts();  // E18 2B.2, spec 2B test 6(c)
   {
     AppState s;s.engineReady({});

@@ -612,6 +612,28 @@ struct NativePlateCreationMethod {
 // general engine capability; UI consumes this decision rather than duplicating its constants.
 NativePlateCreationMethod nativePlateTemplateCreationMethod(const PlateSimInput&,const std::string& presetId);
 
+/// E18 2A.7 ([F] amendment A): one coordinate the datum carry moves, anchored. `axis` is the
+/// coordinate's world axis (0 x, 1 y, 2 z), `base` the coordinate's value when it was anchored,
+/// `anchor` the plate datum (bbox minimum) on that axis at that time, and `last` the value the
+/// last carry wrote.
+struct PlateDatumCarryEntry {
+  int axis{0};
+  double base{0.0};
+  double anchor{0.0};
+  double last{0.0};
+};
+/// E18 2A.7 ([F] amendment A): the session memo of carryPlateItemsWithDatum (loadmap.hpp), which
+/// makes a hide followed by a show (or a show followed by a hide) return every coordinate not
+/// edited in between to its exact bits. One entry per carried coordinate, in the carry's order,
+/// and `endDatum`, the datum the last carry ended at (meaningful only while `entries` is not
+/// empty). Session state only: never saved, exported, snapshotted for undo, or part of any
+/// fingerprint or document key. Cleared where the plate is replaced as a whole (setPlateMesh,
+/// importPlateMesh, a document replace).
+struct PlateDatumCarryMemo {
+  std::vector<PlateDatumCarryEntry> entries;
+  std::array<double, 3> endDatum{};
+};
+
 
 class AppState {
  public:
@@ -704,6 +726,12 @@ class AppState {
   /// Monotonic ownership version for every input captured by beginRunPlate().
   uint64_t plateInputRevision{0};
   PlateBackendJobModel plateBackendJob;
+  /// E18 2A.7 ([F] amendment A): the anchored bases of the datum carry (PlateDatumCarryMemo).
+  /// Written only by carryPlateItemsWithDatum; cleared by setPlateMesh, importPlateMesh and
+  /// resetForDocumentReplace. Not in the undo history: an undo restores the plate's values and
+  /// leaves this memo as it was, so its end datum or its `last` values no longer match and the
+  /// next carry anchors again.
+  PlateDatumCarryMemo plateDatumCarry;
   bool plateResultCurrent() const;
   bool plateLoopResultCurrent() const;
   /// Native panels edit typed plate fields directly; call once for each committed input edit.
@@ -747,9 +775,9 @@ class AppState {
   /// E18 / spec 2A (step 2A.4): "Regenerate", offered when the plate differs from its parameters
   /// (an embedded mesh that loadDesign kept, or the procedural sample a design names). A user
   /// mutator (marks through markUserEdit). Rebuilds the plate from the readable block exactly as
-  /// applyColdPlateGenerator does, except that the footprint change is measured from the
-  /// replaced mesh's bounding box, so loads keep their offset from the centre of the plate they
-  /// were placed on (carryFootprintByCentre, D-E18-1). Returns the validation error, and changes
+  /// applyColdPlateGenerator does; both measure the footprint change from the mesh in place
+  /// (E18 2A.7), so loads keep their offset from the centre of the plate they were placed on
+  /// (carryFootprintByCentre, D-E18-1). Returns the validation error, and changes
   /// nothing, when the parameters cannot be generated; does nothing and returns nullopt when no
   /// readable block is set.
   std::optional<cryo::plate::ColdPlateSpecError> regenerateColdPlate();
@@ -853,8 +881,10 @@ class AppState {
   /// Web setMeshImport: sanitizeMeshImport field rules on the merged patch, then re-derive
   /// from rawImport when present (the re-derivation also resets result — the merged solve
   /// mesh changed); without rawImport stores the settings only (they apply at the next
-  /// import) and leaves the current mesh untouched. A changed hidden list also carries the
-  /// side-face loads with the plate's bottom bbox plane (carrySideLoadsWithDatum, D-E14-7).
+  /// import) and leaves the current mesh untouched. A changed hidden list also carries every
+  /// plate-local item (ports, bath seal, loads, IHS block, analytic bodies, jet target) with the
+  /// plate's bbox minimum, so each keeps its world position (carryPlateItemsWithDatum, D-E14-7,
+  /// E18 2A.7).
   void setMeshImport(const MeshImportSettings& next);
   /// Refresh the plate-only mesh/datum after component tagging (or a tag-driven hide/show): a
   /// re-derive from rawImport with the current meshImport. Keeps imported component indices

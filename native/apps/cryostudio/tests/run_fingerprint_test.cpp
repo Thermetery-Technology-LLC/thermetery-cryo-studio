@@ -542,7 +542,60 @@ void oneAmbientAttach() {
 
 }  // namespace
 
+// E18 2A.7 ([F] amendment A6 (6)): a hide and a show of a component beside the plate leave the
+// plate fingerprint the run history compares exactly as it was. Every plate-local item is carried
+// by the change of the plate's bbox minimum, and each coordinate is computed from an anchored base,
+// so the show returns every coordinate to its first bits (a plain fl(fl(x - s) + s) would not:
+// 0.007 comes back as 0.0069999999999999993 on this rig, and the fingerprint would change).
+void hideShowKeepsThePlateFingerprint() {
+  for (const double v : {0.007, 0.0015}) {
+    const std::string tag = "hide/show fingerprint (x = " + std::to_string(v) + "): ";
+    AppState app;
+    // The reviewer's rig: a 40 x 20 x 10 mm plate and a fitting beside it at x -15..-1 mm.
+    cryo::TriangleMesh mesh = cryo::plate::makeBoxMesh({0, 0, 0}, {.04, .02, .01});
+    const cryo::TriangleMesh fittingBox = cryo::plate::makeBoxMesh({-.015, .005, .002}, {-.001, .015, .008});
+    mesh.positions.insert(mesh.positions.end(), fittingBox.positions.begin(), fittingBox.positions.end());
+    app.importPlateMesh(std::make_shared<const cryo::TriangleMesh>(mesh), "plate-fitting.stl");
+    int fitting = -1;
+    for (std::size_t i = 0; i < app.plate.bodies.size(); ++i)
+      if (app.plate.bodies[i].positions[0] < -0.01f) fitting = static_cast<int>(i);
+    check(app.plate.bodies.size() == 2 && fitting >= 0, tag + "two components, the fitting found");
+    if (fitting < 0) return;
+    // Every carried item kind, off the plate at x = v once the fitting is hidden.
+    auto& ch = app.plate.channels;
+    ch.enabled = true;
+    ch.source = cryo::app::ChannelsSource::Manual;
+    ch.inlet = cryo::PortRegion{cryo::PortBox{{v, v, 0.003}, {v + 0.003, v + 0.004, 0.007}}};
+    ch.outlet = cryo::PortRegion{cryo::PortSphere{{v, v, 0.005}, 0.0015}};
+    ch.bathSeal = cryo::PortRegion{cryo::PortBox{{v, v, 0.0}, {0.04, 0.018, 0.01}}};
+    cryo::HeatSourceRect top{v, v, 0.010, 0.010, 10, std::string("top")};
+    top.face = cryo::LoadFaceDir::PosZ;
+    cryo::HeatSourceRect side{v, 0.002, 0.004, 0.003, 10, std::string("side +y")};
+    side.face = cryo::LoadFaceDir::PosY;
+    app.plate.load.sources = {top, side};
+    app.plate.ihsBlock = cryo::IhsBlockSpec{v, v, 0.010, 0.010, 1};
+    cryo::SourceBodySpec chip;
+    chip.id = "chip";
+    chip.x = v; chip.y = v; chip.w = 0.006; chip.d = 0.006; chip.h = 0.002; chip.power = 20;
+    app.plate.sourceBodies = {chip};
+    app.markPlateInputChanged();
+    const std::optional<std::string> before = cryostudio::currentPlateFingerprint(app);
+    check(before.has_value(), tag + "the plate has a fingerprint");
+    cryo::app::MeshImportSettings next = app.plate.meshImport;
+    next.hiddenBodies = {fitting};
+    app.setMeshImport(next);
+    const std::optional<std::string> hidden = cryostudio::currentPlateFingerprint(app);
+    check(hidden.has_value() && hidden != before, tag + "the hide changes the plate (the fitting is gone)");
+    next.hiddenBodies.clear();
+    app.setMeshImport(next);
+    const std::optional<std::string> after = cryostudio::currentPlateFingerprint(app);
+    check(after.has_value() && after == before,
+          tag + "after the show the fingerprint equals the one before the hide");
+  }
+}
+
 int main() {
+  hideShowKeepsThePlateFingerprint();  // E18 2A.7, [F] amendment A6 (6)
   pinnedFingerprintsWithoutSolveFor();
   solveForEntersThePlateHash();
   cancelPlateEditRefreshesTheCache();
