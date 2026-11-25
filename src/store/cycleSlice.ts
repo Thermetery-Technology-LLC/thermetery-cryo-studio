@@ -10,6 +10,20 @@ import {
   setEngineAvailability,
   startEngineJob,
 } from './engineCoordinator';
+import { selectCycleRunFreezeBlock } from './freezeGuardSelectors';
+
+function refusedCycleResult(reason: string): SystemResult {
+  return {
+    ok: false,
+    loops: [],
+    netCapacity: 0,
+    systemCOP: 0,
+    iterations: 0,
+    residual: 0,
+    warnings: [],
+    error: reason,
+  };
+}
 
 export function createCycleSlice(set: AppStoreSet, get: AppStoreGet): CycleSlice {
   return {
@@ -46,6 +60,14 @@ export function createCycleSlice(set: AppStoreSet, get: AppStoreGet): CycleSlice
         cycleInputRevision: state.cycleInputRevision + 1,
       })),
     runCycle: async (options) => {
+      // E17 W1: a loaded design whose graph side carries content the web drops would be solved as
+      // a different system than the file describes (a cap tube's lengthHX). The store refuses on
+      // its own, so a caller that bypasses the Run button is refused too.
+      const freezeBlock = selectCycleRunFreezeBlock(get().freezeGuard);
+      if (freezeBlock !== null) {
+        set({ cycleResult: refusedCycleResult(freezeBlock), cycleStale: false });
+        return;
+      }
       const { nodes, edges, ambient, cycleInputRevision } = get();
       const { spec, errors } = compileGraph(nodes, edges);
       set({ compileErrors: errors });

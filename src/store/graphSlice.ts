@@ -11,6 +11,7 @@ import {
   updateGraphNodeData,
   type NodeIdAllocator,
 } from './graphActions';
+import { clearFreezeSide } from './freezeGuardSelectors';
 
 export function createGraphSlice(
   set: AppStoreSet,
@@ -72,12 +73,22 @@ export function createGraphSlice(
     },
     clearGraph: () => {
       const state = get();
-      set({ ...clearGraphState(), ...invalidateInputs(state) });
+      set({
+        ...clearGraphState(),
+        ...invalidateInputs(state),
+        // E17 W1: the graph is replaced wholesale, as by setGraph.
+        freezeGuard: clearFreezeSide(state.freezeGuard, 'graph'),
+      });
     },
     setGraph: (nodes, edges) => {
       const state = get();
       nodeIds.observe(nodes);
-      set({ ...replaceGraphState(nodes, edges), ...invalidateInputs(state) });
+      set({
+        ...replaceGraphState(nodes, edges),
+        ...invalidateInputs(state),
+        // E17 W1: a demo replaces the graph, so the loaded file's graph-side lists no longer apply.
+        freezeGuard: clearFreezeSide(state.freezeGuard, 'graph'),
+      });
     },
   };
 }

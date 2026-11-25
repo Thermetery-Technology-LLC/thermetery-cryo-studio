@@ -11,6 +11,10 @@ import {
   type PlateJetDrive,
   type PlateJetUI,
 } from '../../store/plateInput';
+import {
+  selectPlateIgnoredNote,
+  selectPlateRunFreezeBlock,
+} from '../../store/freezeGuardSelectors';
 import { FLOODED_JET_COUNT_MAX } from '../../engine/types';
 import { fmt, fmtT, fromBar, fromC, fromCm3, fromMm, toBar, toC, toCm3, toGs, toMm } from '../units';
 import { plateMaterialKind, type PlateMaterialKind } from '../../domain/plate/materialPresets';
@@ -119,7 +123,16 @@ export default function ControlsPanel() {
   const activeSolidCap = plate.maxSolidCells ?? MAX_SOLID_CELLS;
 
   const faceLoadBlock = selectFaceLoadBlock(plate.load);
-  const canRun = plate.mesh !== null && workerStatus === 'ready' && !plate.running && !faceLoadBlock;
+  // E17 W1: the freeze guard's plate refusal, after the face-load refusal (runPlate's order), and
+  // the one line naming loaded content this app keeps but does not use.
+  const freezeBlock = useAppStore((s) => selectPlateRunFreezeBlock(s.freezeGuard));
+  const ignoredNote = useAppStore((s) => selectPlateIgnoredNote(s.freezeGuard));
+  const canRun =
+    plate.mesh !== null &&
+    workerStatus === 'ready' &&
+    !plate.running &&
+    !faceLoadBlock &&
+    !freezeBlock;
   const progressPct = plate.progress?.pct ?? null;
   const solveForLabels = solveForSourceLabels(plate.load);
   // E4/P3 M2: a commanded compressor charge (fromCycle source, solved cycle) drives the
@@ -850,12 +863,14 @@ export default function ControlsPanel() {
       </div>
 
       {faceLoadBlock ? <p className="warn-text" role="alert">{faceLoadBlock}</p> : null}
+      {freezeBlock ? <p className="warn-text" role="alert">{freezeBlock}</p> : null}
+      {ignoredNote ? <p className="hint">{ignoredNote}</p> : null}
       <button
         type="button"
         className="run-btn"
         disabled={!canRun}
         onClick={() => void runPlate()}
-        title={faceLoadBlock ?? (plate.mesh ? undefined : 'Load a mesh first')}
+        title={faceLoadBlock ?? freezeBlock ?? (plate.mesh ? undefined : 'Load a mesh first')}
       >
         {plate.running ? 'Solving…' : 'Run plate sim'}
       </button>

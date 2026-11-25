@@ -1,5 +1,6 @@
 /**
  * App chrome: brand, view tabs, Run, Save/Load design, demo loader.
+ * E17 W1: the freeze notice beside the brand, and the Save/Run refusals of the freeze guard.
  */
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -8,7 +9,12 @@ import {
   useAppStore,
 } from '../../store/appStore';
 import { demos } from '../../store/demos';
+import {
+  selectCycleRunFreezeBlock,
+  selectSaveFreezeBlock,
+} from '../../store/freezeGuardSelectors';
 import { APP_VIEW_REGISTRY } from './viewRegistry';
+import { WEB_FREEZE_NOTICE } from './webFreezeNotice';
 import './layout.css';
 
 function SnowflakeIcon() {
@@ -51,6 +57,8 @@ export default function TopBar() {
   const runCycle = useAppStore((s) => s.runCycle);
   const cycleRunning = useAppStore(selectCycleRunning);
   const workerStatus = useAppStore(selectWorkerStatus);
+  const saveBlock = useAppStore((s) => selectSaveFreezeBlock(s.freezeGuard));
+  const runBlock = useAppStore((s) => selectCycleRunFreezeBlock(s.freezeGuard));
 
   const fileRef = useRef<HTMLInputElement>(null);
   const demoWrapRef = useRef<HTMLDivElement>(null);
@@ -84,7 +92,14 @@ export default function TopBar() {
   }, [loadError]);
 
   const handleSave = () => {
-    saveDesignFile(useAppStore.getState().serializeDesign());
+    // The store refuses a save the guard blocks (it throws the reason); the button is disabled then.
+    let json: string;
+    try {
+      json = useAppStore.getState().serializeDesign();
+    } catch {
+      return;
+    }
+    saveDesignFile(json);
   };
 
   const handleFileChosen = async (file: File | null) => {
@@ -112,9 +127,10 @@ export default function TopBar() {
     setDemosOpen(false);
   };
 
-  const runDisabled = workerStatus !== 'ready' || cycleRunning;
+  const runDisabled = workerStatus !== 'ready' || cycleRunning || runBlock !== null;
 
   return (
+    <>
     <header className="topbar">
       <div className="brand">
         <SnowflakeIcon />
@@ -122,6 +138,9 @@ export default function TopBar() {
           <span className="brand-cryo">Cryo</span>Studio
         </span>
         <span className="brand-tag">design it cold, before you braze it</span>
+        <span className="freeze-notice" role="note" title={WEB_FREEZE_NOTICE.title}>
+          {WEB_FREEZE_NOTICE.line}
+        </span>
       </div>
 
       <nav className="tabs" aria-label="Views">
@@ -176,7 +195,13 @@ export default function TopBar() {
           )}
         </div>
 
-        <button type="button" className="btn" onClick={handleSave} title="Download the current design as a .cryostudio.json file">
+        <button
+          type="button"
+          className="btn"
+          onClick={handleSave}
+          disabled={saveBlock !== null}
+          title={saveBlock ?? 'Download the current design as a .cryostudio.json file'}
+        >
           Save
         </button>
         <button
@@ -204,9 +229,10 @@ export default function TopBar() {
           disabled={runDisabled}
           onClick={() => void runCycle()}
           title={
-            workerStatus !== 'ready'
+            runBlock ??
+            (workerStatus !== 'ready'
               ? 'Engine is not ready'
-              : 'Compile the graph and solve the cycle'
+              : 'Compile the graph and solve the cycle')
           }
         >
           {cycleRunning ? <span className="spinner" aria-hidden="true" /> : <span aria-hidden="true">▶</span>}
@@ -214,5 +240,12 @@ export default function TopBar() {
         </button>
       </div>
     </header>
+    {saveBlock !== null || runBlock !== null ? (
+      <div className="freeze-refusals">
+        {saveBlock !== null ? <p className="freeze-refusal" role="alert">{saveBlock}</p> : null}
+        {runBlock !== null ? <p className="freeze-refusal" role="alert">{runBlock}</p> : null}
+      </div>
+    ) : null}
+    </>
   );
 }

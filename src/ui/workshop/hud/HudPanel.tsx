@@ -14,6 +14,7 @@ import {
   selectWorkerStatus,
   useAppStore,
 } from '../../../store/appStore';
+import { selectCycleRunFreezeBlock } from '../../../store/freezeGuardSelectors';
 import { useUiPrefs } from '../../../store/uiPrefsStore';
 import type { RouteWriteback } from '../tubes/writeback';
 import PhHud from './PhHud';
@@ -29,8 +30,10 @@ function RunButton({ writeback }: RunButtonProps) {
   const runCycle = useAppStore((s) => s.runCycle);
   const cycleRunning = useAppStore(selectCycleRunning);
   const workerStatus = useAppStore(selectWorkerStatus);
-  // Mirrors TopBar.tsx's runDisabled exactly: not ready or already solving.
-  const runDisabled = workerStatus !== 'ready' || cycleRunning;
+  // E17 W1: the freeze guard's cycle refusal (selectCycleRunFreezeBlock), as in TopBar.
+  const runBlock = useAppStore((s) => selectCycleRunFreezeBlock(s.freezeGuard));
+  // Mirrors TopBar.tsx's runDisabled exactly: not ready, already solving, or refused.
+  const runDisabled = workerStatus !== 'ready' || cycleRunning || runBlock !== null;
 
   const onRun = (): void => {
     // Push any pending debounced route writes into the graph first so the
@@ -48,7 +51,10 @@ function RunButton({ writeback }: RunButtonProps) {
       className="btn btn-primary btn-run ws-hud-run"
       disabled={runDisabled}
       onClick={onRun}
-      title={workerStatus !== 'ready' ? 'Engine is not ready' : 'Compile the graph and solve the cycle'}
+      title={
+        runBlock ??
+        (workerStatus !== 'ready' ? 'Engine is not ready' : 'Compile the graph and solve the cycle')
+      }
     >
       {cycleRunning ? <span className="spinner" aria-hidden="true" /> : <span aria-hidden="true">▶</span>}
       {cycleRunning ? 'Solving' : 'Run'}
