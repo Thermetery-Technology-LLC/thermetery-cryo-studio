@@ -910,6 +910,19 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::help_docs" COMMAND cryostudio_help_docs_test "${CMAKE_SOURCE_DIR}/..")
   set_tests_properties("cryostudio::help_docs" PROPERTIES LABELS "cpu;app")
 
+  # Source check of ui/platelab/controls_panel.cpp (argv[1]): the voxel-size field is unbounded and
+  # keeps its error message, and the From-cycle jet-drive entry is wired to the policy. The panel
+  # is an ImGui renderer no headless test can drive; these checks replaced two web-side reads of
+  # the same file on 2026-11-24 (web freeze step W2).
+  add_executable(cryostudio_controls_panel_wiring_test tests/controls_panel_wiring_test.cpp)
+  target_link_libraries(cryostudio_controls_panel_wiring_test PRIVATE cryo_test_support)
+  cryo_target_warnings(cryostudio_controls_panel_wiring_test)
+  cryo_fp_strict(cryostudio_controls_panel_wiring_test)
+  add_test(NAME "cryostudio::controls_panel_wiring"
+           COMMAND cryostudio_controls_panel_wiring_test
+                   "${CMAKE_CURRENT_SOURCE_DIR}/ui/platelab/controls_panel.cpp")
+  set_tests_properties("cryostudio::controls_panel_wiring" PROPERTIES LABELS "cpu;app")
+
   # E18 2E.2 (spec 2E test 4): the current-state fingerprint equals the ledger fingerprint of the
   # beginPlateRun token on three fixtures, moves with the inputs it covers, and agrees with
   # inputs_current after undo and redo; the engine-updated check. The controller (and the sweep
