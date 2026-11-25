@@ -1783,6 +1783,7 @@ Built in worktree `/home/jiachengliu/cryo-wt/lane2`, preset `dev-linux-gcc`, fro
 | `--open` (window) | `stageWindowStartup`, `openStartupDesign` (window_staging.cpp) then `openWindowDesign` (window_startup.cpp) | UTF-8 (`std::u8string` path) | Was a mismatch; fixed, decoded by `nativeArgToUtf8` |
 | `--plate-demo` (window) | `loadDesign` (window_staging.cpp), same path | UTF-8 | Was a mismatch; fixed the same way |
 | `--mesh` (window) | `importStlIntoApp` (plate_import.cpp) | `std::ifstream` narrow; `file_size` and `filename` were `std::filesystem::path(narrow)` | Was a mismatch (size, mesh name); fixed |
+| `--open`, `--mesh` (legacy `--dump-field` / `--dump-3d`) | `inputFromDesign` (legacy_plate_cli.cpp, lines 153 and 198) | `std::ifstream` narrow | Agrees; unchanged |
 | `--import-stl` (window, `--run-plate`, `--sweep`, transient) | `importStlIntoApp` via window_staging.cpp, plate_e2e_cli.cpp, sweep_cli.cpp, transient_cli.cpp | as `--mesh` | Fixed once in `importStlIntoApp` |
 | `--open` (`--run-cycle`, builder layout, `--sweep`) | `loadHeadlessAppSource` (headless_app_source.cpp) | `std::ifstream` narrow | Agrees; unchanged |
 | `--open` (`--run-plate` family, `--plate-use-sample` etc.) | plate_e2e_cli.cpp, the design read | `std::ifstream` narrow | Agrees; unchanged |
