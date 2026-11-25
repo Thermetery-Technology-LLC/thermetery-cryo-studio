@@ -242,6 +242,17 @@ additive-only within an epic. Bench/measured-data comparisons run through
     in neither place is not saved, not compared and not undone. The same change adds a row to the
     mutation-family test in `libs/app/tests/document_revision_test.cpp`, which holds
     `documentDirty()` equal to `serializeDesign() != the bytes at the last save`.
+  - A user edit is marked where it is made. A mutator that carries out a user's edit calls
+    `markUserEdit(label)` inside a document transaction (`beginDocumentEdit` to
+    `commitDocumentEdit`, `cryo/app/app_state.hpp`). The label names the step ("Delete
+    condenser"), the first label of a transaction wins, and outside a transaction the call does
+    nothing, so headless paths record nothing. A commit pushes one undo step when a mark is set
+    and a slice changed by value, or when the authored plate changed; a change with no mark is
+    absorbed into the present state. A new user mutator marks itself, because an unmarked edit
+    merges silently into the next step.
+  - `setGraph` and document replacement (`loadDesign`, `newDesign`) do not mark. `setGraph`
+    replaces the graph in bulk and is not a user edit; a replacement of the document clears the
+    undo history.
   - A writer of derived state never marks a user edit. Something computed from the design, such
     as a solver result, a preview, a cache or a route settle, does not call a user-edit marker
     and does not touch the saved state. If it changes a saved value, the key changes and the
