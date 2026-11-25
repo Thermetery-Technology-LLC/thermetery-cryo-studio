@@ -703,8 +703,9 @@ describe('E12gamma from-cycle drive gate', () => {
 
   // Neither product renders a panel in tests (no React renderer here, no ImGui harness natively),
   // so a pure-policy pin alone cannot say the PANELS use it — a hardcoded `disabled={false}` or a
-  // Selectable that forgot the flag would pass everything above. These two read the panel sources
-  // the way the E7δ bath string-parity gate reads its twins, and pin the wiring and the copy.
+  // Selectable that forgot the flag would pass everything above. The case below reads the panel
+  // sources and pins the wiring. (E17 W2 deleted the cross-engine copy-parity case that followed
+  // it: the native strings are pinned by the native cryostudio::plate_panel_model test.)
   //
   // E12γ review, lens 4 finding 2 / lens 3 finding F1: two of the original needles here were
   // VACUOUS — `ImGuiHoveredFlags_AllowWhenDisabled` (2 occurrences at the pre-arc base b89c7b5,
@@ -714,8 +715,7 @@ describe('E12gamma from-cycle drive gate', () => {
   // disabled item, a gate reading a proxy for the pool source — were unpinned. Every needle below
   // is now a VERBATIM BLOCK anchored to an E12γ site, and every one of them is absent at b89c7b5.
   it('BOTH panels drive the option from the policy, not from a hardcoded flag', () => {
-    // Whitespace-insensitive containment, the same normalization the copy-parity pin below uses:
-    // these sources check out CRLF under core.autocrlf and wrap the expressions across lines.
+    // Whitespace-insensitive containment: these sources check out CRLF under core.autocrlf and wrap the expressions across lines.
     const norm = (text: string): string => text.replace(/[ \t\r\n]+/g, ' ');
     const web = norm(
       readFileSync(path.join(REPO_ROOT, 'src/ui/platelab/ControlsPanel.tsx'), 'utf8'),
@@ -798,47 +798,5 @@ describe('E12gamma from-cycle drive gate', () => {
       norm(`if (auto note = cryostudio::ui::jetFromCycleDriveNote(jet.drive, poolFromCycleSource,
                                                              poolSpecResolved, st.cycleStale))`),
     );
-  });
-
-  // SCOPE OF THIS GATE, recorded so its silence is not read as coverage (E12γ review, lens 4 §5):
-  // it covers the six from-cycle POLICY strings and nothing else. The circulation-ratio COPY is
-  // deliberately product-shaped and sits outside it — the native panel puts "Recirculating flooded
-  // systems pump more liquid past the plate than the cycle evaporates" in the checkbox tooltip and
-  // the floor sentence in the hint, while the web concatenates both into the unchecked hint and
-  // gives the checkbox no tooltip. Content-equivalent, idiomatic to each toolkit, and NOT
-  // byte-parallel; that is a choice, not drift, and this gate is not the thing that would catch it
-  // if it ever became drift.
-  it('the honesty copy is BYTE-IDENTICAL to the native panel model (no one-sided edit)', () => {
-    // Same normalization the bath string-parity gate uses: collapse whitespace runs and remove
-    // adjacent-literal concatenation joins, so a JS `+` split and a C++ juxtaposition split of the
-    // same sentence compare equal.
-    const norm = (text: string): string =>
-      text
-        .replace(/[ \t\r\n]+/g, ' ')
-        .split("' + '")
-        .join('')
-        .split('" "')
-        .join('');
-    const nativeModel = norm(
-      readFileSync(
-        path.join(REPO_ROOT, 'native/apps/cryostudio/ui/platelab/plate_panel_model.cpp'),
-        'utf8',
-      ),
-    );
-    // All SIX honesty strings the two policies can return — three availability tooltips and three
-    // advisories. A one-sided edit to any of them removes the match on the native side.
-    for (const needle of [
-      jetFromCycleAvailability(true, true).tooltip,
-      jetFromCycleAvailability(true, false).tooltip,
-      jetFromCycleAvailability(false, true).tooltip,
-      jetFromCycleDriveNote('fromCycle', false, true, false)!,
-      jetFromCycleDriveNote('fromCycle', true, false, false)!,
-      jetFromCycleDriveNote('fromCycle', true, true, true)!,
-    ]) {
-      expect(
-        nativeModel.includes(needle.replace(/[ \t\r\n]+/g, ' ')),
-        `E12γ from-cycle copy missing from the native panel model (one-sided edit?): ${needle}`,
-      ).toBe(true);
-    }
   });
 });
