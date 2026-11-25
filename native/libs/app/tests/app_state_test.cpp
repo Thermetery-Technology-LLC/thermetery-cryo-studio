@@ -7047,7 +7047,8 @@ void run() {
               s.plate.maxSolidCells==std::optional<int64_t>(1'200'000) && !s.plate.maxTotalCells &&
               s.serializeDesign()==waterblockBytes,
               "one undo of "+what+" restores the Waterblock's voxel size and solid-cell cap");
-        check(s.redoPlateEdit() && !s.plate.maxSolidCells && s.plate.voxelSize!=.00025,
+        check(s.redoPlateEdit() && s.plate.voxelSize==(coldPlate?.0005:AppState{}.plate.voxelSize) &&
+              !s.plate.maxSolidCells && !s.plate.maxTotalCells,
               "redo of "+what+" authors its own discretization again");
       }
       // LegacyUniform mirrors the frozen web store: a preset keeps the state's voxel size and caps.

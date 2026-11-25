@@ -20,8 +20,8 @@ copy has a single place to read from.
   run at 0.125 mm and the parallel plate's about 0.15 K below a run at 0.25 mm, and neither finer
   run is the exact answer either. Adaptive did not reach its 0.2 K target on these plates within the
   default budgets; you can still choose it in Plate Lab, where it starts from the default Adaptive
-  policy (minimum cell 0.25 mm). What you see change on the Waterblock: the plate peak reads 364.75
-  K instead of 364.12 K, and the results have no **Resolution check** row; the mixed exit
+  policy (minimum cell 0.25 mm). What you see change on the Waterblock: the plate peak reads
+  364.75 K instead of 364.12 K, and the results have no **Resolution check** row; the mixed exit
   temperature (302.39 K) and the duty (200 W) are unchanged. A design saved earlier keeps its own
   discretization, Adaptive included. One template remains an exception to the rule that a template's
   first run ends without a resolution warning: the 2hp single-stage 404A + 14900K die template stays
