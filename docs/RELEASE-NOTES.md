@@ -9,6 +9,49 @@ copy has a single place to read from.
 
 ## Unreleased
 
+- **Click-to-place coolant ports in Plate Lab, typed port fields, and a port check before you run
+  (E18 2B.2 to 2B.5, native app only; no number changes and no engine version moves beyond the
+  three of the port-frame entry further down).** With channels on in the Refrigerant channels
+  card, the viewport tools gain **Place inlet** and **Place outlet** beside Select / orbit, Place
+  region and Place load. Click a plate face over a channel and the port box is placed for you:
+  the app looks inward from the click to the cavity under it and sizes the box from the cavity
+  and the footprint (drag to size the footprint). The inlet is drawn as a blue wireframe and the
+  outlet as an orange one. One pick is one Undo step, "Place inlet" or "Place outlet"; picking the
+  box that is already stored changes nothing and adds no step. A pick is refused, with its reason
+  in the line under the tool buttons and nothing drawn, when it lands on a source body ("Ports go
+  on the plate, not on a source body. Pick a plate face."), on the IHS slab, over solid ("No
+  cavity under this point. Pick a face over a channel."), over a cavity that runs through the
+  plate ("The cavity under this point runs through the plate. Pick a closed channel."), on a lid
+  sunk in a recess (the 2A.7 entry below), where geometry cannot be read, or where the new box
+  would overlap the other port ("This outlet would overlap the inlet. Pick a point away from
+  it."), and a drag that leaves its face is cancelled. The **Port regions** block of the
+  Refrigerant channels card now has typed fields for each port, "min x y z mm" and "max x y z mm"
+  in millimetres from the plate's bounding-box minimum (the frame the ports are stored in; a
+  sphere port from an old file shows its centre and radius). One committed field is one Undo step
+  ("Edit inlet port" or "Edit outlet port"); a maximum not above its minimum is refused with a
+  message and nothing is stored. Auto-propose ports and Clear stay. **The ports are checked
+  before the run.** In Uniform/manual mode a status line under the fields reads "1 channel fed",
+  "N channels fed" or "No channel is fed by both port regions.", followed by the engine's own port
+  warnings, and a Critical one such as `CHANNEL_PORT_LEAK` replaces it; it is the check the solve
+  makes, run on the preview of the voxel grid. In Adaptive mode **Prepare / check Adaptive** now
+  also resolves the ports once the channel flow is set, after the geometry prepares: a port that
+  feeds no channel, or a mouth layout Adaptive cannot march, makes the report read "Preparation
+  refused; review diagnostics." with a Critical diagnostic, and the line reads "Prepare / check
+  Adaptive: both ports feed the channels." when they do. Run is never blocked by either check.
+  What happens to ports when the geometry changes: hiding or showing a component, or tagging a
+  source body, keeps both ports where they are in the world (the 2A.7 entry below); changing the
+  load face of an imported plate clears both ports with the notice "The load face changed, so
+  the inlet and outlet ports were cleared; place them again.", and Undo brings them back; a design
+  saved before geometry was embedded opens with its saved ports and side-face loads unchanged and
+  only the migration notice. On a generated cold plate the port tools and fields are disabled
+  with the tooltip "Detach the generator to edit ports", because the ports are the bands its
+  parameters derive. **The frame fix that makes the modelled port the drawn port** (Uniform and
+  `--run-plate` solves read ports from the plate's bounding-box minimum, with the E1, E7-SP and
+  E7-SC engine versions bumped on both engines) is the entry "Coolant ports now land where they are
+  drawn..." below and is not repeated here; the native single-phase version has since moved again
+  to `e7-sp-native-1.1.0` (the single-phase entry above). The web app is frozen and gets none of
+  this.
+
 - **Single-phase channels on the voxel grid: the duct section no longer depends on how deep the
   port boxes reach, a headered manifold gets its legs' duct shape, and the "acceleration" part of
   ΔP is physical (E18 2D.8, native app only; single-phase engine `e7-sp-native-1.1.0`). Numbers
