@@ -1704,14 +1704,13 @@ int main() {
       t->app.createColdPlate(pattern);
       templates.push_back(std::move(t));
     }
-    int uniformTemplates = 0;
-    bool waterblockSeen = false, parallelSeen = false;
+    bool waterblockSeen = false, parallelSeen = false, serpentineSeen = false;
     for (const auto& t : templates) {
       const cryo::app::PlateLabState& plate = t->app.plate;
       if (!plateDiscretizationPresentation(plate.discretization).uniformControls) continue;
-      ++uniformTemplates;
       waterblockSeen = waterblockSeen || t->id == "waterblock";
       parallelSeen = parallelSeen || t->id == "cold-plate-parallel";
+      serpentineSeen = serpentineSeen || t->id == "cold-plate-serpentine";
       const std::optional<double> estimate = estimateGridCells(plate.meshBounds, plate.voxelSize);
       const int64_t totalCap = plate.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS);
       const int64_t solidCap = plate.maxSolidCells.value_or(cryo::plate::MAX_SOLID_CELLS);
@@ -1724,9 +1723,9 @@ int main() {
       check(!note.has_value(), "1D.9: the Uniform template " + t->id +
                                    " as created shows no cap note (" + note.value_or("") + ")");
     }
-    check(waterblockSeen && parallelSeen && uniformTemplates >= 3,
-          "1D.9: the Waterblock, the parallel and the serpentine cold plates are among the Uniform "
-          "templates checked");
+    check(waterblockSeen && parallelSeen && serpentineSeen,
+          "1D.9: the Waterblock, the parallel and the serpentine cold plates are each created "
+          "Uniform, so each was checked for a cap note");
     // The advisor's offer card on the two templates of this step, as created (item C's audit).
     for (const auto& t : templates) {
       if (t->id != "waterblock" && t->id != "cold-plate-parallel") continue;
@@ -1738,6 +1737,97 @@ int main() {
       check(!card.visible, "1D.9: the voxel advisor offers no other size on " + t->id +
                                " as created (" + card.question + ")");
     }
+  }
+
+  // E17 1D.9 (third part; ruling 55): under NativeQualifiedDefaults a template creation authors
+  // the whole discretization of the new plate, so a template as created does not depend on what
+  // was created before it. For every ordered pair (first, second) over all plate design presets
+  // and both cold plate patterns: create first then second on one AppState, and compare with
+  // second created on a fresh AppState. No solve runs.
+  {
+    using cryo::app::AppState;
+    using cryo::app::PlateCreationPolicy;
+    std::vector<std::string> ids;
+    for (const cryo::app::PlateDesignPreset& preset : cryo::app::plateDesignPresets())
+      ids.push_back(preset.id);
+    ids.push_back("cold-plate-parallel");
+    ids.push_back("cold-plate-serpentine");
+    const auto create = [](AppState& app, const std::string& id) {
+      if (id == "cold-plate-parallel")
+        app.createColdPlate(cryo::plate::ColdPlatePattern::Parallel);
+      else if (id == "cold-plate-serpentine")
+        app.createColdPlate(cryo::plate::ColdPlatePattern::Serpentine);
+      else
+        app.loadPlateDesignPreset(id, PlateCreationPolicy::NativeQualifiedDefaults);
+    };
+    // The cap note as the Voxel size block of controls_panel.cpp computes it.
+    const auto capNote = [](const cryo::app::PlateLabState& plate) -> std::optional<std::string> {
+      const std::optional<double> estimate = estimateGridCells(plate.meshBounds, plate.voxelSize);
+      if (!estimate) return std::nullopt;
+      return gridCellCapNote(*estimate, plate.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS),
+                             plate.maxSolidCells.value_or(cryo::plate::MAX_SOLID_CELLS));
+    };
+    int pairs = 0, sectionsEqual = 0;
+    for (const std::string& second : ids) {
+      AppState fresh{PlateCreationPolicy::NativeQualifiedDefaults};
+      create(fresh, second);
+      const nlohmann::json freshPlate = nlohmann::json::parse(fresh.serializeDesign())["plate"];
+      for (const std::string& first : ids) {
+        AppState app{PlateCreationPolicy::NativeQualifiedDefaults};
+        create(app, first);
+        create(app, second);
+        ++pairs;
+        const std::string pair = first + " then " + second;
+        const cryo::app::PlateLabState& a = app.plate;
+        const cryo::app::PlateLabState& b = fresh.plate;
+        check(a.voxelSize == b.voxelSize,
+              "1D.9 ruling 55: " + pair + ": voxelSize " + std::to_string(a.voxelSize) +
+                  " equals a fresh " + std::to_string(b.voxelSize));
+        check(a.maxSolidCells == b.maxSolidCells,
+              "1D.9 ruling 55: " + pair + ": maxSolidCells " +
+                  std::to_string(a.maxSolidCells.value_or(-1)) + " equals a fresh " +
+                  std::to_string(b.maxSolidCells.value_or(-1)));
+        check(a.maxTotalCells == b.maxTotalCells,
+              "1D.9 ruling 55: " + pair + ": maxTotalCells " +
+                  std::to_string(a.maxTotalCells.value_or(-1)) + " equals a fresh " +
+                  std::to_string(b.maxTotalCells.value_or(-1)));
+        const nlohmann::json plateJson = nlohmann::json::parse(app.serializeDesign())["plate"];
+        check(a.discretization.has_value() == b.discretization.has_value() &&
+                  (!a.discretization || a.discretization->mode == b.discretization->mode) &&
+                  plateJson.value("discretization", nlohmann::json()) ==
+                      freshPlate.value("discretization", nlohmann::json()),
+              "1D.9 ruling 55: " + pair + ": the discretization (mode and policy) equals a fresh one");
+        // The notice is the method's reading of the plate's input, and createColdPlate keeps a
+        // non-empty load map (E18 2A.3), which this step does not change: a TEC stage carried from
+        // tec-cold-plate makes the cold plate's notice name that capability issue. So the notice
+        // is compared wherever the load carried over equals a fresh one, and printed otherwise.
+        if (plateJson.value("load", nlohmann::json()) == freshPlate.value("load", nlohmann::json())) {
+          check(a.creationMethodNotice == b.creationMethodNotice,
+                "1D.9 ruling 55: " + pair + ": the creation notice equals a fresh one");
+        } else if (a.creationMethodNotice != b.creationMethodNotice) {
+          std::cout << "1D.9 ruling 55: " << pair << ": the carried load changes the notice to ["
+                    << a.creationMethodNotice.value_or("") << "]\n";
+        }
+        const std::optional<std::string> noteA = capNote(a), noteB = capNote(b);
+        check(noteA == noteB, "1D.9 ruling 55: " + pair + ": the cap note [" + noteA.value_or("") +
+                                  "] equals a fresh one [" + noteB.value_or("") + "]");
+        if (plateJson == freshPlate) {
+          ++sectionsEqual;
+        } else {
+          std::string fields;
+          for (auto it = plateJson.begin(); it != plateJson.end(); ++it)
+            if (!freshPlate.contains(it.key()) || freshPlate[it.key()] != it.value())
+              fields += " " + it.key();
+          for (auto it = freshPlate.begin(); it != freshPlate.end(); ++it)
+            if (!plateJson.contains(it.key())) fields += " " + it.key();
+          std::cout << "1D.9 ruling 55: " << pair << ": plate section differs in:" << fields << "\n";
+        }
+      }
+    }
+    std::cout << "1D.9 ruling 55: " << pairs << " ordered pairs, " << sectionsEqual
+              << " with an identical serialized plate section\n";
+    check(pairs == static_cast<int>(ids.size() * ids.size()),
+          "1D.9 ruling 55: every ordered pair of templates was created");
   }
 
   if (failures != 0) {

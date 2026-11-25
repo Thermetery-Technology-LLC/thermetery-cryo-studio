@@ -1818,6 +1818,10 @@ constexpr double kWaterblockTemplateVoxelSize = 0.25e-3;
 // that it may exceed the cap. The template does not depend on the raised cap: its first run is
 // also accepted at the default (cryostudio::e16_defaults).
 constexpr int64_t kWaterblockTemplateMaxSolidCells = 1'200'000;
+// E17 1D.9 (third part; ruling 55): the voxel size of a fresh state, which every plate design
+// preset other than the Waterblock created Uniform authors. Read from the member initializer so
+// the value is written once.
+const double kFreshPlateVoxelSize = PlateLabState{}.voxelSize;
 
 // loadPlateDesignPreset (plateSlice.ts): seed mesh (via setPlateMesh — clears the stale result +
 // resets import state, one revision bump) then the plate config + channels-UI bath keys. Unknown
@@ -1915,14 +1919,21 @@ void AppState::loadPlateDesignPreset(const std::string& id,PlateCreationPolicy c
   }
 
   if(creationPolicy==PlateCreationPolicy::NativeQualifiedDefaults) {
+    // E17 1D.9 (third part; ruling 55): a template creation authors the whole discretization of
+    // the new plate, so a template as created does not depend on what was created before it: the
+    // voxel size a fresh state has and no cell cap, unless the template authors its own below.
+    // Set before the void-classification guard, which then checks the cavity at the size that will
+    // run. (LegacyUniform keeps the state's voxel size and caps: it mirrors the frozen web store.)
+    plate.voxelSize=kFreshPlateVoxelSize;
+    plate.maxSolidCells.reset();
+    plate.maxTotalCells.reset();
     const auto input=plateInput();
     if(input) {
       const auto method=nativePlateTemplateCreationMethod(*input,id);
       plate.discretization=method.discretization;plate.creationMethodNotice=method.notice;
-      // E17 1D.9 ([F] ruling 52): the Waterblock template runs Uniform at 0.25 mm. Set before the
-      // void-classification guard below, which then checks the cavity at the size that will run.
-      // Its solid-cell cap is authored beside the voxel size (saved present-iff-set, part of the
-      // document key and of the undo snapshot like any user-set cap).
+      // E17 1D.9 ([F] ruling 52): the Waterblock template runs Uniform at 0.25 mm. Its solid-cell
+      // cap is authored beside the voxel size (saved present-iff-set, part of the document key and
+      // of the undo snapshot like any user-set cap).
       if(id=="waterblock" && plate.discretization->mode==DiscretizationMode::Uniform) {
         plate.voxelSize=kWaterblockTemplateVoxelSize;
         plate.maxSolidCells=kWaterblockTemplateMaxSolidCells;
@@ -2265,11 +2276,14 @@ void AppState::createColdPlate(cryo::plate::ColdPlatePattern pattern) {
     plate.creationMethodNotice = "This new template uses Uniform/manual: geometry is unresolved; "
                                  "review its physical assignments.";
   }
-  // Uniform at 0.5 mm (kMinGeneratedWall, the thinnest wall the generator builds), whether the
-  // method chose it (a serpentine, D-E18-5; the parallel plate, E17 1D.9) or a capability issue
-  // forced it.
-  if (plate.discretization->mode == DiscretizationMode::Uniform)
-    plate.voxelSize = cryo::plate::kMinGeneratedWall;
+  // 0.5 mm (kMinGeneratedWall, the thinnest wall the generator builds): both patterns are created
+  // Uniform (a serpentine, D-E18-5; the parallel plate, E17 1D.9), as is a plate a capability
+  // issue forces Uniform. E17 1D.9 (third part; ruling 55): the creation authors the whole
+  // discretization, so the voxel size is set whatever the mode and both cell caps are cleared; the
+  // new plate does not depend on what was open before it.
+  plate.voxelSize = cryo::plate::kMinGeneratedWall;
+  plate.maxSolidCells.reset();
+  plate.maxTotalCells.reset();
   checkGeneratedVoids(*this, spec);
 }
 

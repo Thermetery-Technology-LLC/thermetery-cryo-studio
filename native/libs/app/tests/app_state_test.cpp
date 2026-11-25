@@ -6966,7 +6966,9 @@ void run() {
               (bath?.000125:.00025) &&
             preset.plate.discretization->adaptive->maxRefinementPasses==(bath?5:4) &&
             preset.plate.discretization->adaptive->markingFraction==(bath?std::optional<double>(.5):std::nullopt) &&
-            preset.plate.voxelSize==.003 && !preset.plate.result && !preset.plate.creationMethodNotice,
+            // E17 ruling 55: the creation sets the fresh voxel size, whatever size was retained.
+            preset.plate.voxelSize==AppState{}.plate.voxelSize && !preset.plate.result &&
+            !preset.plate.creationMethodNotice,
             "qualified new preset authors Adaptive without using retained Uniform voxel classification",id);
       nlohmann::json policy={{"minCellSize",bath?.000125:.00025},{"maxCellSize",.004},
           {"maxCells",600000},{"maxRefinementPasses",bath?5:4},{"temperatureTolerance",.2}};
@@ -7024,10 +7026,36 @@ void run() {
       check(reopened.undoPlateEdit() && reopened.plate.maxSolidCells==std::optional<int64_t>(1'200'000) &&
             !reopened.documentDirty() && reopened.serializeDesign()==bytes,
             "undo restores the template's solid-cell cap and reads clean");
-      // Any other preset leaves the caps as the state held them (the template sets only its own).
+      // Any other template authors no cell cap (E17 1D.9, third part: whatever the state held).
       AppState other;other.loadPlateDesignPreset("ln2-pot",PlateCreationPolicy::NativeQualifiedDefaults);
       check(!other.plate.maxSolidCells && !other.plate.maxTotalCells,
             "a non-Waterblock template as created authors no cell cap");
+      // E17 1D.9 (third part; ruling 55): a template creation after the Waterblock is one undo step,
+      // and undoing it restores the Waterblock's voxel size and solid-cell cap.
+      for(const bool coldPlate:{false,true}) {
+        AppState s{PlateCreationPolicy::NativeQualifiedDefaults};
+        s.loadPlateDesignPreset("waterblock",PlateCreationPolicy::NativeQualifiedDefaults);
+        const std::string waterblockBytes=s.serializeDesign();
+        s.beginPlateEdit();
+        if(coldPlate) s.createColdPlate(cryo::plate::ColdPlatePattern::Parallel);
+        else s.loadPlateDesignPreset("tec-cold-plate",PlateCreationPolicy::NativeQualifiedDefaults);
+        const std::string what=coldPlate?"a new parallel cold plate":"the TEC cold plate template";
+        check(s.commitPlateEdit() && s.plate.voxelSize==(coldPlate?.0005:AppState{}.plate.voxelSize) &&
+              !s.plate.maxSolidCells && !s.plate.maxTotalCells,
+              what+" created after the Waterblock authors its own voxel size and no cell cap");
+        check(s.undoPlateEdit() && !s.canUndo() && s.plate.voxelSize==.00025 &&
+              s.plate.maxSolidCells==std::optional<int64_t>(1'200'000) && !s.plate.maxTotalCells &&
+              s.serializeDesign()==waterblockBytes,
+              "one undo of "+what+" restores the Waterblock's voxel size and solid-cell cap");
+        check(s.redoPlateEdit() && !s.plate.maxSolidCells && s.plate.voxelSize!=.00025,
+              "redo of "+what+" authors its own discretization again");
+      }
+      // LegacyUniform mirrors the frozen web store: a preset keeps the state's voxel size and caps.
+      AppState legacy;legacy.plate.voxelSize=.0007;legacy.plate.maxSolidCells=900'000;legacy.plate.maxTotalCells=2'000'000;
+      legacy.loadPlateDesignPreset("ln2-pot",PlateCreationPolicy::LegacyUniform);
+      check(legacy.plate.voxelSize==.0007 && legacy.plate.maxSolidCells==std::optional<int64_t>(900'000) &&
+            legacy.plate.maxTotalCells==std::optional<int64_t>(2'000'000),
+            "a LegacyUniform preset load keeps the state's voxel size and cell caps");
     }
     for(const auto* id:{"tec-cold-plate","thermetery-2hp-404a-14900k-jet","sco2-block"}) {
       AppState preset;preset.loadPlateDesignPreset(id,PlateCreationPolicy::NativeQualifiedDefaults);
