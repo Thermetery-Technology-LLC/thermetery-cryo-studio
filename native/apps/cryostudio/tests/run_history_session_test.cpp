@@ -6,9 +6,9 @@
 // the same with a sidecar that was never adopted and with no path; the beforeDocumentReplace
 // handler during a running sweep and afterDocumentReplaced with no path, both through 1A's
 // DocumentSession; afterDocumentSaved with a new path; and the spec's last action, "run 1A's
-// autosave writer" ("Autosave creates no *.cryoruns file"), added by E17 1A.4, which merged after
-// 2E.3: an autosave of a modified design whose sidecar is adopted, with the history's hooks
-// registered, writes the autosave and creates or changes no sidecar anywhere.
+// autosave writer" ("Autosave creates no *.cryoruns file"), added by E17 1A.4 because 2E.3
+// merged first: an autosave of a modified design whose sidecar is adopted, with the history's
+// hooks registered, writes the autosave and creates or changes no sidecar anywhere.
 // ============================================================================================
 #include <chrono>
 #include <cstdio>
