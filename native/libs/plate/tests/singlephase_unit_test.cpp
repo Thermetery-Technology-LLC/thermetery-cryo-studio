@@ -1292,8 +1292,9 @@ void testInletPortWalls() {
       if (bin >= 2 && bin <= nb - 3) out[Key{ci - (2 + depth), cj, ck, gi.faceSolidCell[q] - c}] = f.h[q];
       if (ci <= 55 && std::abs(gi.faceSolidCell[q] - c) != 1) slices[ci] += f.h[q];
     }
-    // The inlet box holds depth layers of 16 cells: 4 x 4 per layer side walls ... count them.
-    const std::size_t want = static_cast<std::size_t>(16 * depth + 16);  // 16 side faces per layer + the end cap
+    // The inlet box's walls: 16 side faces per layer (four walls of a 4 x 4 bore) plus the 16
+    // faces of the end cap.
+    const std::size_t want = static_cast<std::size_t>(16 * depth + 16);
     ct::check(nPort == want, tag + "the flagged faces are the inlet box's walls", std::to_string(nPort));
     ct::check(bin0, tag + "every inlet-port face lies in bin 0");
     ct::check(devOk, tag + "every inlet-port face has the developed h to 1e-12", num(hDev));

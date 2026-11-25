@@ -7945,7 +7945,7 @@ the depth of the box than the one the rule removes ([F] amendment 2, decision (a
 
 **Still wrong or doubtful.**
 
-1. The residual above: a deeper inlet box still gives a slightly cooler peak, 0.02 to 0.03 K per
+1. The residual above: a deeper inlet box still gives a slightly cooler peak, 0.015 to 0.029 K per
    layer on these cases (0.009 K per inlet layer on the thick-port bores), against 0.12 to 0.49 K
    before.
 2. hMean now moves the other way with the box: on the sample plate it falls 3.5 % from one to five

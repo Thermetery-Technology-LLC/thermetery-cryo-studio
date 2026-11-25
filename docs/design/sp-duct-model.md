@@ -293,7 +293,8 @@ On the single-phase Waterblock golden (`plate-sp-waterblock`: the five-bore samp
 mean h 628.5 to 1982.2 W/m²K, peak temperature 367.20 to 326.42 K, Rjc 0.324 to 0.118 K/W, channel
 pressure drop 29.1 to 64.3 Pa (friction 34.2, ports 30.1, acceleration 0.03 Pa). These are the
 figures of record, with the developed h on the inlet port region's walls (the 2D.8 amendment;
-before it, at the first 2D.8 commits, 2405.7 W/m²K, 324.77 K, 0.108 K/W and 64.3 Pa). At `e7-sp-native-1.0.0` they were 2277.6 W/m²K, 325.16 K, 0.110 K/W and 63.5 Pa
+before it, at the first 2D.8 commits, 2405.7 W/m²K, 324.77 K, 0.108 K/W and 64.3 Pa). At
+`e7-sp-native-1.0.0` they were 2277.6 W/m²K, 325.16 K, 0.110 K/W and 63.5 Pa
 (friction 30.5, ports 29.0, acceleration 3.9 Pa), with `A_c` 20.36 mm² and `\alpha = 0.70` from the
 two-layer inlet box where the bore is 20 mm² and `\alpha = 0.8`. The mixed exit temperature agrees to
 `2 \times 10^{-6}` K, because energy closure does not depend on the closure model.
