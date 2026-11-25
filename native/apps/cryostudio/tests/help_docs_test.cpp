@@ -13,6 +13,7 @@
 // getting-started guide. docs/user must exist; its absence fails test 1.
 // ============================================================================================
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -679,15 +680,43 @@ std::string replaceCode(const std::string& text, const std::string& token) {
   return out;
 }
 
-// The text of every **span**, in order (a span ends at the next ** on its line; an unclosed ** is not a span).
+// True when a line starts a new markdown block (a list item, heading, quote or table row), so a bold
+// mark cannot continue from the line before it.
+bool startsBlock(const std::string& line) {
+  const std::string t = trimmed(line);
+  if (t.empty()) return true;
+  if (t[0] == '#' || t[0] == '>' || t[0] == '|') return true;
+  if ((t[0] == '-' || t[0] == '*' || t[0] == '+') && t.size() > 1 && t[1] == ' ') return true;
+  std::size_t q = 0;
+  while (q < t.size() && std::isdigit(static_cast<unsigned char>(t[q]))) ++q;
+  return q > 0 && q + 1 < t.size() && t[q] == '.' && t[q + 1] == ' ';
+}
+
+// The text of every **span** and __span__, in order. Lines of one paragraph are joined with a space, so a
+// span may wrap onto the next line; a blank line, list item, heading or table row ends the paragraph.
+// A span ends at the next mark of its kind in its paragraph; an unclosed mark is not a span.
 std::vector<std::string> boldSpans(const std::string& markdown) {
-  std::vector<std::string> spans;
+  std::vector<std::string> paragraphs;
+  std::string current;
   for (const std::string& line : splitLines(replaceCode(markdown, "CODE"))) {
-    for (std::size_t i = line.find("**"); i != std::string::npos;) {
-      const std::size_t close = line.find("**", i + 2);
-      if (close == std::string::npos) break;
-      if (close > i + 2) spans.push_back(line.substr(i + 2, close - i - 2));
-      i = line.find("**", close + 2);
+    if (startsBlock(line) && !current.empty()) {
+      paragraphs.push_back(current);
+      current.clear();
+    }
+    if (trimmed(line).empty()) continue;
+    if (!current.empty()) current.push_back(' ');
+    current += trimmed(line);
+  }
+  if (!current.empty()) paragraphs.push_back(current);
+  std::vector<std::string> spans;
+  for (const std::string& paragraph : paragraphs) {
+    for (const char* mark : {"**", "__"}) {
+      for (std::size_t i = paragraph.find(mark); i != std::string::npos;) {
+        const std::size_t close = paragraph.find(mark, i + 2);
+        if (close == std::string::npos) break;
+        if (close > i + 2) spans.push_back(paragraph.substr(i + 2, close - i - 2));
+        i = paragraph.find(mark, close + 2);
+      }
     }
   }
   return spans;
@@ -735,16 +764,34 @@ std::size_t wordCount(const std::string& markdown) {
   return words;
 }
 
-// The relative link targets of a markdown text: each ](target) whose target is not a URL, a mailto: or a
-// bare #anchor, with any #fragment or ?query removed. Code spans are not read.
+// The relative link targets of a markdown text: each ](target) and each "[ref]: target" definition whose
+// target is not a URL, a mailto: or a bare #anchor, with any #fragment or ?query removed. Code is not read.
 std::vector<std::string> relativeLinks(const std::string& markdown) {
-  std::vector<std::string> links;
+  std::vector<std::string> raw;
   const std::string text = replaceCode(markdown, "CODE");
   for (std::size_t i = 0; (i = text.find("](", i)) != std::string::npos;) {
     const std::size_t close = text.find(')', i + 2);
     if (close == std::string::npos) break;
-    std::string target = text.substr(i + 2, close - i - 2);
+    raw.push_back(text.substr(i + 2, close - i - 2));
     i = close + 1;
+  }
+  for (const std::string& line : splitLines(text)) {  // reference definitions: up to 3 spaces, [label]:, target
+    std::size_t p = 0;
+    while (p < line.size() && p < 4 && line[p] == ' ') ++p;
+    if (p > 3 || p >= line.size() || line[p] != '[') continue;
+    const std::size_t end = line.find("]:", p + 1);
+    if (end == std::string::npos || end == p + 1 || line.find(']', p + 1) != end) continue;
+    std::string rest = trimmed(line.substr(end + 2));
+    if (!rest.empty() && rest[0] == '<') {
+      const std::size_t gt = rest.find('>');
+      rest = rest.substr(1, gt == std::string::npos ? std::string::npos : gt - 1);
+    } else {
+      rest = rest.substr(0, rest.find_first_of(" \t"));
+    }
+    raw.push_back(rest);
+  }
+  std::vector<std::string> links;
+  for (std::string target : raw) {
     const std::size_t cut = target.find_first_of("#?");
     if (cut != std::string::npos) target.erase(cut);
     if (target.empty() || startsWith(target, "http://") || startsWith(target, "https://") || startsWith(target, "mailto:")) continue;
@@ -801,10 +848,16 @@ void guideToolCases() {
   const std::vector<std::string> spans = boldSpans("Click **Run plate sim** and `**not this**`.\n```\n**nor this**\n```\n**A** and **B C**, **unclosed\n");
   check(spans == std::vector<std::string>({"Run plate sim", "A", "B C"}), "1D test 2 tool: bold spans skip code and unclosed marks",
         std::to_string(spans.size()));
+  const std::vector<std::string> wrapped = boldSpans("Click **Run plate\nsimulation** now, or __Bogus label__.\n- **Item one\n- Item two**\n\n**after** break\n");
+  check(wrapped == std::vector<std::string>({"Run plate simulation", "Bogus label", "after"}),
+        "1D test 2 tool: a bold span wraps onto the next line, __x__ is read, and a list item ends a paragraph", std::to_string(wrapped.size()));
   check(wordCount("# Title two\n\n1. One `a b c` [two words](x.md) **bold**\n- item | — |\n|---|---|\n") == 8, "1D test 3 tool: word count",
         std::to_string(wordCount("# Title two\n\n1. One `a b c` [two words](x.md) **bold**\n- item | — |\n|---|---|\n")));
   const std::vector<std::string> links = relativeLinks("[a](b.md#frag) [c](https://x.y/z) [d](#top) `[e](f.md)` [g](../h.md)");
   check(links == std::vector<std::string>({"b.md", "../h.md"}), "1D test 3 tool: relative links only", std::to_string(links.size()));
+  const std::vector<std::string> refs = relativeLinks("See [x][r] and [y].\n\n[r]: missing-file.md \"Title\"\n   [y]: <other file.md#sec>\n[z]: https://x.y/z\n    [code]: indented.md\n");
+  check(refs == std::vector<std::string>({"missing-file.md", "other file.md"}), "1D test 3 tool: reference-style link definitions are read",
+        std::to_string(refs.size()));
   check(readmeGuidesSection("# T\n## A\nno\n## User guides\nyes\n## B\nno\n") == "yes\n", "1D test 3 tool: README section extraction");
 }
 
@@ -845,7 +898,7 @@ void guideLengthAndLinkCases(const fs::path& repo) {
   for (const fs::path& guide : guideFiles(repo)) {
     for (const std::string& target : relativeLinks(readFile(guide))) {
       std::error_code ec;
-      check(fs::exists((guide.parent_path() / utf8Path(target)).lexically_normal(), ec),
+      check(fs::is_regular_file((guide.parent_path() / utf8Path(target)).lexically_normal(), ec),
             "1D test 3: " + guide.filename().string() + ": the link '" + target + "' resolves to a file", target);
     }
   }
@@ -861,7 +914,7 @@ void guideLengthAndLinkCases(const fs::path& repo) {
   check(links.size() >= 2, "1D test 3: the README's User guides section has relative links", std::to_string(links.size()));
   for (const std::string& target : links) {
     std::error_code ec;
-    check(fs::exists((repo / utf8Path(target)).lexically_normal(), ec), "1D test 3: README.md: the link '" + target + "' resolves to a file", target);
+    check(fs::is_regular_file((repo / utf8Path(target)).lexically_normal(), ec), "1D test 3: README.md: the link '" + target + "' resolves to a file", target);
   }
 }
 
