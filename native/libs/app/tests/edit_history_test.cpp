@@ -13,6 +13,9 @@
 // undo), the plate-first order and the unmarked Plate Lab load mirror.
 // Step 1B.5 (shell integration) adds the demo-replace part of 8 and the ruling-32 property the
 // shell's undo item and restore lambda rely on.
+// Step 1B.7 ([F] ruling 49) adds the plate subtree of the doc companion (U1: a source and a
+// generator block with unknown keys, and a mesh import, each undone across a save) and the
+// failed save that leaves the backing document as it was (K1), with its control case.
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -21,6 +24,7 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <sstream>
 #include <string>
 #include <variant>
@@ -1010,6 +1014,339 @@ void testDocCompanionRules() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Step 1B.7 ([F] ruling 49, U1): the doc companion covers the plate subtree without the value
+// of plate.geometry. Each case: S0, the edit, a save, undo; the save after the undo writes S0
+// byte for byte (unknown keys included), and redo writes the save taken after the edit.
+// ---------------------------------------------------------------------------------------------
+
+// Case 1: a heat source with an unknown key deleted in Plate Lab (applyLoadSources, the store
+// rule every source edit takes), the reviewers' probe 1.
+void testPlateSourceUnknownKeyAcrossSave() {
+  ojson doc = ojson::parse(fixtureText());
+  ojson& sources = doc["plate"]["load"]["sources"];
+  if (!sources.is_array() || sources.empty()) fail("U1 case 1: fixture has a heat source", kFixture);
+  ojson extra = sources[0];
+  extra["label"] = "vrm";
+  extra["x"] = 0.05;
+  extra["vendorTag"] = "keep-me";
+  sources.push_back(extra);
+  sources[0]["vendorTag0"] = "keep-0";
+  AppState s;
+  const auto r = s.loadDesign(doc.dump(2));
+  if (!r.ok) fail("U1 case 1: design loads", r.error);
+  settleWorkshopRoutes(s);
+  const std::string s0 = s.serializeDesign();
+  check(s0.find("keep-me") != std::string::npos, "U1 case 1: S0 carries the source's unknown key");
+
+  s.beginDocumentEdit();
+  std::vector<HeatSourceRect> next = s.plate.load.sources;
+  next.pop_back();
+  applyLoadSources(s, next);
+  check(s.commitDocumentEdit(), "U1 case 1: deleting the source commits a step");
+  const std::string s1 = s.serializeDesign();  // the save between the edit and the undo
+  check(s1.find("keep-me") == std::string::npos, "U1 case 1: the save after the delete drops it");
+
+  s.beginDocumentEdit();  // the shell's next frame
+  const RestoreReport u = s.undoEdit();
+  check(u.plateChanged && s.plate.load.sources.size() == 2, "U1 case 1: undo restores the source");
+  const std::string afterUndo = s.serializeDesign();
+  check(afterUndo == s0, "U1 case 1: the save after the undo equals S0 byte for byte");
+  check(afterUndo.find("keep-me") != std::string::npos && afterUndo.find("keep-0") != std::string::npos,
+        "U1 case 1: ... with both unknown keys");
+  s.redoEdit();
+  check(s.serializeDesign() == s1, "U1 case 1: redo equals the save after the delete");
+  s.undoEdit();
+  check(s.serializeDesign() == s0, "U1 case 1: undo after the redo equals S0 again");
+}
+
+// Case 2: a readable plate.generator block with an unknown key, detached (E18 ruling 35(c) keeps
+// such keys through an edit), the reviewers' probe 4.
+void testGeneratorUnknownKeyAcrossSave() {
+  std::string file;
+  {
+    AppState a;
+    a.newDesign(PlateCreationPolicy::NativeQualifiedDefaults);
+    a.createColdPlate(cryo::plate::ColdPlatePattern::Parallel);
+    ojson d = ojson::parse(a.serializeDesign());
+    if (!d["plate"].contains("generator")) fail("U1 case 2: the new cold plate has a generator block", "");
+    d["plate"]["generator"]["vendorNote"] = "from a later version";
+    file = d.dump(2);
+  }
+  AppState s;
+  const auto r = s.loadDesign(file);
+  if (!r.ok) fail("U1 case 2: design loads", r.error);
+  const std::string s0 = s.serializeDesign();
+  check(s0.find("vendorNote") != std::string::npos, "U1 case 2: S0 keeps the block's unknown key");
+
+  s.beginDocumentEdit();
+  s.detachColdPlateGenerator();
+  check(s.commitDocumentEdit() && s.undoLabel() == "Detach cold plate", "U1 case 2: Detach is a step");
+  const std::string s1 = s.serializeDesign();
+  check(s1.find("\"generator\"") == std::string::npos, "U1 case 2: the save after Detach has no block");
+
+  s.beginDocumentEdit();
+  s.undoEdit();
+  check(s.plate.generator.has_value(), "U1 case 2: undo brings the block back");
+  const std::string afterUndo = s.serializeDesign();
+  check(afterUndo == s0, "U1 case 2: the save after the undo equals S0 byte for byte");
+  check(afterUndo.find("vendorNote") != std::string::npos, "U1 case 2: ... with the unknown key");
+  s.redoEdit();
+  check(s.serializeDesign() == s1, "U1 case 2: redo equals the save after Detach");
+}
+
+TriangleMesh boxMesh(double x1, double y1, double z1) {
+  const std::array<std::array<double, 3>, 8> c{{
+      {0, 0, 0}, {x1, 0, 0}, {x1, y1, 0}, {0, y1, 0},
+      {0, 0, z1}, {x1, 0, z1}, {x1, y1, z1}, {0, y1, z1},
+  }};
+  const int faces[6][4] = {
+      {0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7},
+  };
+  TriangleMesh m;
+  auto push = [&](int i) {
+    for (std::size_t a = 0; a < 3; ++a)
+      m.positions.push_back(static_cast<float>(c[static_cast<std::size_t>(i)][a]));
+  };
+  for (const auto& f : faces) {
+    push(f[0]); push(f[1]); push(f[2]);
+    push(f[0]); push(f[2]); push(f[3]);
+  }
+  return m;
+}
+
+// Case 3: a mesh import undone across a save. After the save the backing document's
+// plate.geometry belongs to the new mesh while the restored model holds the old one: the
+// restore keeps that geometry object in its place and the next save rewrites its owned members
+// (positions, sourceName, ...) from the restored mesh, so S0 comes back, the geometry object's
+// own unknown key and a source's unknown key included.
+void testMeshImportUndoneAcrossSave() {
+  std::string file;
+  {
+    AppState a;
+    a.importPlateMesh(std::make_shared<const TriangleMesh>(boxMesh(0.04, 0.03, 0.01)), "base.stl");
+    ojson d = ojson::parse(a.serializeDesign());
+    if (!d["plate"].contains("geometry") || !d["plate"]["geometry"].is_object())
+      fail("U1 case 3: the design carries plate.geometry", "");
+    d["plate"]["geometry"]["vendorGeom"] = "keep-geometry";
+    d["plate"]["load"]["sources"][0]["vendorTag"] = "keep-source";
+    file = d.dump(2);
+  }
+  AppState s;
+  const auto r = s.loadDesign(file);
+  if (!r.ok) fail("U1 case 3: design loads", r.error);
+  const std::string s0 = s.serializeDesign();
+  check(s0.find("keep-geometry") != std::string::npos && s0.find("keep-source") != std::string::npos,
+        "U1 case 3: S0 keeps both unknown keys");
+  const auto oldMesh = s.plate.rawImport ? s.plate.rawImport : s.plate.mesh;
+
+  s.beginDocumentEdit();
+  s.importPlateMesh(std::make_shared<const TriangleMesh>(boxMesh(0.05, 0.02, 0.012)), "other.stl");
+  check(s.commitDocumentEdit(), "U1 case 3: the import commits a step");
+  const std::string s1 = s.serializeDesign();
+  check(s1 != s0 && s1.find("other.stl") != std::string::npos,
+        "U1 case 3: the save after the import writes the new geometry");
+
+  s.beginDocumentEdit();
+  s.undoEdit();
+  const auto restored = s.plate.rawImport ? s.plate.rawImport : s.plate.mesh;
+  check(restored == oldMesh, "U1 case 3: undo restores the old mesh (shared, not copied)");
+  const std::string afterUndo = s.serializeDesign();
+  check(afterUndo == s0, "U1 case 3: the save after the undo equals S0 byte for byte");
+  s.redoEdit();
+  check(s.serializeDesign() == s1, "U1 case 3: redo equals the save after the import");
+  s.undoEdit();
+  check(s.serializeDesign() == s0, "U1 case 3: undo after the redo equals S0 again");
+
+  // The geometry never enters the companion: one more save of the import state copies the plate
+  // subtree only, so the estimate stays far below the positions' own size.
+  const ojson saved = ojson::parse(s0);
+  const auto slice = captureDocSlice(saved);
+  check(slice->plate.has_value() && (*slice->plate)["geometry"].is_null(),
+        "U1 case 3: the companion's plate holds a null geometry placeholder");
+  check(sameDocSlice(*slice, saved), "U1 case 3: the companion compares equal to its own document");
+}
+
+// The plate part's helpers: geometry compared by position only, the present geometry moved into
+// the placeholder on write-back, a null kept when the document has none, and the byte estimate
+// without the geometry.
+void testDocCompanionPlateRules() {
+  const ojson a = ojson::parse(
+      R"({"nodes":[],"edges":[],"plate":{"hCoolant":1,"geometry":{"positions":[1.0,2.0]},"tail":{"k":1}}})");
+  const auto slice = captureDocSlice(a);
+  check(slice->plate.has_value() && slice->plate->dump() == R"({"hCoolant":1,"geometry":null,"tail":{"k":1}})",
+        "plate: the companion keeps every member in place with a null geometry");
+  const ojson otherGeometry = ojson::parse(
+      R"({"nodes":[],"edges":[],"plate":{"hCoolant":1,"geometry":{"positions":[9.0]},"tail":{"k":1}}})");
+  check(sameDocSlice(*slice, otherGeometry), "plate: a different geometry value compares equal");
+  const ojson moved = ojson::parse(
+      R"({"nodes":[],"edges":[],"plate":{"geometry":{"positions":[1.0,2.0]},"hCoolant":1,"tail":{"k":1}}})");
+  check(!sameDocSlice(*slice, moved), "plate: a geometry at another position differs");
+  const ojson token = ojson::parse(
+      R"({"nodes":[],"edges":[],"plate":{"hCoolant":1.0,"geometry":{"positions":[1.0,2.0]},"tail":{"k":1}}})");
+  check(!sameDocSlice(*slice, token), "plate: the other members compare token for token");
+
+  ojson target = ojson::parse(
+      R"({"nodes":[],"edges":[],"plate":{"hCoolant":7,"geometry":{"positions":[5.0],"x":1}},"z":0})");
+  writeBackDocSlice(*slice, target);
+  check(target.dump() ==
+            R"({"nodes":[],"edges":[],"plate":{"hCoolant":1,"geometry":{"positions":[5.0],"x":1},"tail":{"k":1}},"z":0})",
+        "plate: write-back restores the members and keeps the document's present geometry in place");
+  ojson noGeometry = ojson::parse(R"({"nodes":[],"edges":[],"plate":{"hCoolant":7}})");
+  writeBackDocSlice(*slice, noGeometry);
+  check(noGeometry.dump() == R"({"nodes":[],"edges":[],"plate":{"hCoolant":1,"geometry":null,"tail":{"k":1}}})",
+        "plate: with no geometry in the document the placeholder stays null");
+  const auto none = captureDocSlice(ojson::parse(R"({"nodes":[],"edges":[]})"));
+  ojson erase = ojson::parse(R"({"nodes":[],"edges":[],"plate":{"hCoolant":7}})");
+  writeBackDocSlice(*none, erase);
+  check(!erase.contains("plate"), "plate: an absent plate is erased, as the other subtrees are");
+
+  ojson big = a;
+  big["plate"]["geometry"]["positions"] = ojson::array();
+  for (int i = 0; i < 100000; ++i) big["plate"]["geometry"]["positions"].push_back(0.5 * i);
+  check(captureDocSlice(big)->bytes == slice->bytes,
+        "plate: the byte estimate does not count the geometry (the mesh has its own budget)");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Step 1B.7 ([F] ruling 49, K1): a save whose write fails leaves the backing document as it was.
+// The design has an unknown key inside plate.transient (the reviewers' probe 2); the edit
+// removes the block; the save goes to a path in a directory that does not exist.
+// ---------------------------------------------------------------------------------------------
+std::string transientVendorFile() {
+  AppState t(PlateCreationPolicy::NativeQualifiedDefaults);
+  t.plate.transient = PlateTransientConfig{};
+  t.plate.transient->durationS = 10;
+  t.plate.transient->dtMaxS = 1;
+  ojson d = ojson::parse(t.serializeDesign());
+  ojson& tj = d["plate"]["transient"];
+  ojson tagged = ojson::object();
+  tagged["vendorNote"] = "keep me";
+  for (auto it = tj.begin(); it != tj.end(); ++it) tagged[it.key()] = it.value();
+  tj = tagged;
+  return d.dump(2);
+}
+
+void removeTransient(AppState& s) {
+  s.beginDocumentEdit();
+  s.markUserEdit("Remove transient");
+  s.plate.transient.reset();
+  s.markPlateInputChanged();
+  check(s.commitDocumentEdit(), "K1: removing the transient block is a step");
+}
+
+void testFailedSaveLeavesDocument() {
+  const std::string file = transientVendorFile();
+  const std::filesystem::path missing =
+      std::filesystem::current_path() / "edit_history_no_such_dir_1b7" / "design.json";
+  std::error_code ignored;
+  std::filesystem::remove_all(missing.parent_path(), ignored);
+  std::string opened;
+  {
+    AppState fresh(PlateCreationPolicy::NativeQualifiedDefaults);
+    if (!fresh.loadDesign(file).ok) fail("K1: design loads", "");
+    opened = fresh.serializeDesign();  // an unedited save of the opened file
+    check(opened.find("vendorNote") != std::string::npos, "K1: an unedited save keeps the unknown key");
+  }
+
+  // Failed save, then undo.
+  {
+    AppState s(PlateCreationPolicy::NativeQualifiedDefaults);
+    if (!s.loadDesign(file).ok) fail("K1: design loads", "");
+    removeTransient(s);
+    check(s.documentDirty(), "K1: dirty after the edit");
+    std::string error;
+    check(!saveDesignFileAtomic(s, missing.string(), error) && !error.empty(),
+          "K1: the save into a missing directory fails with an error");
+    check(s.documentDirty(), "K1: documentDirty() is unchanged by the failed save");
+    s.beginDocumentEdit();
+    s.commitDocumentEdit();
+    s.undoEdit();
+    check(!s.documentDirty(), "K1: undo after the failed save reads clean");
+    const std::string next = s.serializeDesign();
+    check(next == opened, "K1: the next save after the undo writes the opened file's bytes");
+    check(next.find("vendorNote") != std::string::npos, "K1: ... with the unknown key");
+  }
+
+  // Control: the same steps with no failed save.
+  {
+    AppState w(PlateCreationPolicy::NativeQualifiedDefaults);
+    if (!w.loadDesign(file).ok) fail("K1: design loads", "");
+    removeTransient(w);
+    w.beginDocumentEdit();
+    w.commitDocumentEdit();
+    w.undoEdit();
+    check(!w.documentDirty() && w.serializeDesign() == opened,
+          "K1 control: with no failed save the undo reads clean and saves the opened bytes");
+  }
+
+  // Failed save, then the block put back by value, not by undo: no history restore is involved,
+  // so only an untouched backing document gives the opened bytes (the unknown key comes back).
+  for (const bool fails : {true, false}) {
+    AppState s(PlateCreationPolicy::NativeQualifiedDefaults);
+    if (!s.loadDesign(file).ok) fail("K1: design loads", "");
+    const std::optional<PlateTransientConfig> block = s.plate.transient;
+    removeTransient(s);
+    if (fails) {
+      std::string error;
+      check(!saveDesignFileAtomic(s, missing.string(), error), "K1 by value: the save fails");
+    }
+    s.beginDocumentEdit();
+    s.markUserEdit("Add transient");
+    s.plate.transient = block;
+    s.markPlateInputChanged();
+    s.commitDocumentEdit();
+    check(!s.documentDirty(), std::string("K1 by value: the block put back reads clean") +
+                                  (fails ? " after a failed save" : ""));
+    check(s.serializeDesign() == opened,
+          std::string("K1 by value: the next save writes the opened bytes") +
+              (fails ? " after a failed save" : ""));
+  }
+
+  // serializeDesignCopy (1A.4's autosave) never patches the backing document; a successful
+  // save through writeDesignWith adopts exactly what serializeDesign would have left.
+  {
+    AppState s(PlateCreationPolicy::NativeQualifiedDefaults);
+    if (!s.loadDesign(file).ok) fail("K1: design loads", "");
+    const std::optional<PlateTransientConfig> block = s.plate.transient;
+    removeTransient(s);
+    const std::string copy = s.serializeDesignCopy();
+    const EditHistoryStats before = s.editHistoryStats();
+    s.beginDocumentEdit();
+    s.plate.transient = block;
+    s.markPlateInputChanged();
+    s.commitDocumentEdit();
+    check(s.serializeDesign() == opened,
+          "K1 copy: serializeDesignCopy left the backing document untouched");
+    check(copy.find("vendorNote") == std::string::npos && copy.find("\"transient\"") == std::string::npos,
+          "K1 copy: its bytes were the edited state's");
+    check(s.editHistoryStats().undoDepth == before.undoDepth + 1, "K1 copy: the history went on as usual");
+
+    AppState a(PlateCreationPolicy::NativeQualifiedDefaults);
+    AppState b(PlateCreationPolicy::NativeQualifiedDefaults);
+    if (!a.loadDesign(file).ok || !b.loadDesign(file).ok) fail("K1: design loads", "");
+    removeTransient(a);
+    removeTransient(b);
+    std::string written;
+    check(a.writeDesignWith([&](const std::string& bytes) { written = bytes; return true; }),
+          "K1 adopt: a successful write returns true");
+    check(written == b.serializeDesign(), "K1 adopt: the bytes are serializeDesign's");
+    a.plate.transient = block;
+    b.plate.transient = block;
+    check(a.serializeDesign() == b.serializeDesign(),
+          "K1 adopt: after a successful write the backing document is serializeDesign's");
+    bool threw = false;
+    try {
+      (void)a.writeDesignWith([](const std::string&) -> bool { throw std::runtime_error("disk"); });
+    } catch (const std::exception&) {
+      threw = true;
+    }
+    check(threw && a.serializeDesignCopy() == b.serializeDesignCopy(),
+          "K1 adopt: a write that throws leaves the backing document as it was");
+  }
+  std::filesystem::remove_all(missing.parent_path(), ignored);
+}
+
+// ---------------------------------------------------------------------------------------------
 // Acceptance test 6: solves after a layout undo and after a physics undo (1B.4).
 // ---------------------------------------------------------------------------------------------
 std::shared_ptr<SystemResult> namedResult(int iterations) {
@@ -1240,6 +1577,11 @@ void run() {
   testSolvesAfterLayoutAndPhysicsUndo();
   testPlateLoadMirrorKeepsPlateLabel();
   testCanUndoOpenTransactionProperty();  // E17 1B.5
+  testPlateSourceUnknownKeyAcrossSave();  // E17 1B.7 (U1, case 1)
+  testGeneratorUnknownKeyAcrossSave();    // E17 1B.7 (U1, case 2)
+  testMeshImportUndoneAcrossSave();       // E17 1B.7 (U1, case 3)
+  testDocCompanionPlateRules();           // E17 1B.7
+  testFailedSaveLeavesDocument();         // E17 1B.7 (K1)
 }
 
 }  // namespace

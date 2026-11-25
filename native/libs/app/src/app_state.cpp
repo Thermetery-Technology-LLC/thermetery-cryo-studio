@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>   // stderr orphan-profile warning (review F-6)
+#include <functional>  // E17 1B.7: writeDesignWith
 #include <limits>
 #include <stdexcept>
 #include <set>
@@ -3669,25 +3670,47 @@ AppState::ApplyResult AppState::applySecondaryLoopToEvaporator() {
 // keys, a workshop subtree whose sanitized reification still equals the state) are
 // byte-preserved; an unedited store reproduces the opened file's save() text byte-for-byte
 // (the round-trip gate).
-std::string AppState::serializeDesign() const {
-  ++docGeneration_;  // E17 1B.2: doc_ is patched below; the history recopies its subtrees lazily
-  graph_io::patchGraph(*doc_, nodes, edges);
-  graph_io::patchAmbient(*doc_, ambient.T, ambient.relHumidity);
+namespace {
+// The body of every serialize: patch `file` (the backing document or a copy of it) toward the
+// state and return its save() text. E17 1B.7 split it out so a serialize can run on a copy.
+std::string patchDesignDocument(const AppState& st, DesignFile& file) {
+  graph_io::patchGraph(file, st.nodes, st.edges);
+  graph_io::patchAmbient(file, st.ambient.T, st.ambient.relHumidity);
 
   // Plate section: patch only this store's owned keys. Unknown plate/load/source fields are
   // preserved for design-file compatibility, while known optional fields retain their canonical
   // erase-on-absence behavior.
-  ojson& doc = doc_->mutableDocument();
+  ojson& doc = file.mutableDocument();
   if (!doc.contains("plate") || !doc["plate"].is_object()) doc["plate"] = ojson::object();
-  patchPlateDocumentSection(doc["plate"], plateSectionToOjson(plate));
+  patchPlateDocumentSection(doc["plate"], plateSectionToOjson(st.plate));
 
   // Workshop section (N8): two-step guard — sanitize-compare first (designs whose workshop
   // state never changed keep their subtree byte-identical, malformed junk included), else
   // compare-then-write the desired {transforms, routes} subtree. See workshop_state.hpp.
-  graph_io::patchWorkshop(*doc_, WorkshopFileSection{workshop.transforms, workshop.routes},
-                          nodes, edges);
+  graph_io::patchWorkshop(file, WorkshopFileSection{st.workshop.transforms, st.workshop.routes},
+                          st.nodes, st.edges);
 
-  return doc_->save();
+  return file.save();
+}
+}  // namespace
+
+std::string AppState::serializeDesign() const {
+  ++docGeneration_;  // E17 1B.2: doc_ is patched below; the history recopies its subtrees lazily
+  return patchDesignDocument(*this, *doc_);
+}
+
+std::string AppState::serializeDesignCopy() const {
+  DesignFile copy = *doc_;  // doc_ and docGeneration_ stay as they are
+  return patchDesignDocument(*this, copy);
+}
+
+bool AppState::writeDesignWith(const std::function<bool(const std::string& bytes)>& write) const {
+  DesignFile copy = *doc_;
+  const std::string bytes = patchDesignDocument(*this, copy);
+  if (!write(bytes)) return false;  // a failed write (or a throw) leaves doc_ as it was
+  *doc_ = std::move(copy);           // adopted: doc_ is now what serializeDesign would have left
+  ++docGeneration_;                  // E17 1B.2's rule: doc_ moved
+  return true;
 }
 
 // advanceNodeCounter (graphActions.ts allocator.observe): regex /-(\d+)$/ on ids;
