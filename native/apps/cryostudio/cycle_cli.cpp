@@ -23,6 +23,7 @@
 #include "cryo/app/app_state.hpp"
 #include "export_stamp.hpp"
 #include "export_tables.hpp"
+#include "export_write.hpp"
 #include "headless_app_source.hpp"
 #include "json_adapters.hpp"
 #include "solver_thread.hpp"
@@ -63,15 +64,11 @@ std::string utcNowText() {
 /// Writes `content` unchanged to <dir>/<tableId>.csv (binary: the builders emit LF and the BOM).
 bool writeExportFile(const std::string& dir, const char* tableId, const std::string& content) {
   const std::string path = dir + '/' + tableId + ".csv";
-  std::ofstream output(path, std::ios::binary);
-  if (!output) {
-    std::fprintf(stderr, "run-cycle: cannot open export file '%s'\n", path.c_str());
-    return false;
-  }
-  output << content;
-  output.flush();
-  if (!output) {
-    std::fprintf(stderr, "run-cycle: export write failed for '%s'\n", path.c_str());
+  // E17 1C.7: a temporary file and a rename, so a failed write keeps the earlier file.
+  std::string error;
+  if (!cryostudio::writeExportFileAtomic(path, content, error)) {
+    std::fprintf(stderr, "run-cycle: export write failed for '%s': %s\n", path.c_str(),
+                 error.c_str());
     return false;
   }
   std::printf("run-cycle: wrote %s\n", path.c_str());

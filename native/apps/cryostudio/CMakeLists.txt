@@ -46,6 +46,7 @@ add_executable(cryostudio
   export_tables.cpp
   export_field_vtk.cpp
   png_write.cpp
+  export_write.cpp   # E17 1C.7: the atomic write of every export file
   submission_fingerprint.cpp
   run_fingerprint.cpp
   run_history_session.cpp
@@ -996,6 +997,32 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_export_field_vtk_test)
   add_test(NAME "cryostudio::export_field_vtk" COMMAND cryostudio_export_field_vtk_test)
   set_tests_properties("cryostudio::export_field_vtk" PROPERTIES LABELS "cpu;app")
+
+  # E17 1C.7 (review finding X2): the atomic export write (export_write.cpp over libs/app's
+  # writeProjectFileAtomic): a missing directory, an overwrite, and two failing overwrites that
+  # must keep the earlier bytes and leave no temporary file.
+  add_executable(cryostudio_export_write_test
+    tests/export_write_test.cpp
+    export_write.cpp)
+  target_include_directories(cryostudio_export_write_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_export_write_test PRIVATE cryo_app)
+  cryo_target_warnings(cryostudio_export_write_test)
+  cryo_fp_strict(cryostudio_export_write_test)
+  add_test(NAME "cryostudio::export_write" COMMAND cryostudio_export_write_test)
+  set_tests_properties("cryostudio::export_write" PROPERTIES LABELS "cpu;app")
+
+  # E17 1C.7 (review note X5): the POSIX save dialog's zenity argv and default-extension rule.
+  add_executable(cryostudio_file_dialog_test
+    tests/file_dialog_test.cpp
+    win32_dialog.cpp)
+  target_include_directories(cryostudio_file_dialog_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  if(WIN32)
+    target_link_libraries(cryostudio_file_dialog_test PRIVATE ole32 uuid shell32)
+  endif()
+  cryo_target_warnings(cryostudio_file_dialog_test)
+  cryo_fp_strict(cryostudio_file_dialog_test)
+  add_test(NAME "cryostudio::file_dialog" COMMAND cryostudio_file_dialog_test)
+  set_tests_properties("cryostudio::file_dialog" PROPERTIES LABELS "cpu;app")
 
   # E17 1C.6 (test 8): the PNG crop and encode on synthetic swapchain buffers, every format
   # cropToRgb reads, decoded by the test's own inflate and pinned by hash. Pure: no window, no

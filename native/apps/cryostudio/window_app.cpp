@@ -23,6 +23,7 @@
 #include "export_field_vtk.hpp"  // E17 1C.5: File > Export > Temperature field (temperatureFieldVtk)
 #include "export_stamp.hpp"  // E17 1C.2: the transient CSV stamp
 #include "export_tables.hpp"  // E17 1C.2: kTableTransientMarch
+#include "export_write.hpp"  // E17 1C.7: every export write is atomic
 #include "document_session.hpp"  // E17 1A.2: deferred document actions, save prompt, lifecycle hooks
 #include "gpu_window.hpp"
 #include "run_history_session.hpp"  // E18 2E.3: run history and its .cryoruns sidecar
@@ -1296,22 +1297,15 @@ std::string utcNowText() {
   return utcText;
 }
 
-/// Writes `bytes` unchanged to `path`, a UTF-8 path from the save dialog. The path is built from
-/// std::u8string so a name outside the ANSI code page opens on Windows (a narrow std::ofstream
-/// path would be read in the ANSI code page); binary mode because the CSV is LF-only and the VTK
-/// payload holds every byte value. `what` prefixes the error ("CSV export", "VTK export").
+/// Writes `bytes` unchanged to `path`, a UTF-8 path from the save dialog, through a temporary
+/// file in the same directory and a rename (E17 1C.7, export_write.hpp): a failed write leaves
+/// the earlier file and no partial or temporary file. Binary, because the CSV is LF-only and the
+/// VTK and PNG payloads hold every byte value. `what` prefixes the error ("CSV export", ...).
 void writeExportBytes(ShellState& st, const std::string& path, const std::string& bytes,
                       const char* what) {
-  std::ofstream out(std::filesystem::path(std::u8string(path.begin(), path.end())),
-                    std::ios::binary);
-  if (!out) {
-    showFileError(st, std::string(what) + ": cannot create " + path);
-    return;
-  }
-  out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-  out.close();
-  if (!out) {
-    showFileError(st, std::string(what) + ": cannot write " + path);
+  std::string error;
+  if (!cryostudio::writeExportFileAtomic(path, bytes, error)) {
+    showFileError(st, std::string(what) + ": cannot write " + path + " (" + error + ")");
     return;
   }
   st.chrome.loadError.clear();
@@ -1439,8 +1433,12 @@ void exportTransientCsv(ShellState& st) {
   }
   exportStamp.inputsCurrent = !stale;
   exportStamp.exportedUtc = utcNowText();
-  const std::string csv = cryostudio::ui::transientMarchCsv(
-      run.timeS, cols, cryostudio::stampLines(exportStamp, cryostudio::kTableTransientMarch));
+  cryo::app::CsvStampLines lines = cryostudio::stampLines(exportStamp,
+                                                          cryostudio::kTableTransientMarch);
+  // E17 1C.7: a cancelled march says so, with the time reached and the duration asked for.
+  cryostudio::ui::appendTransientCancelledStamp(lines, r.cancelled, run.timeS.back(),
+                                                run.submittedConfig.durationS);
+  const std::string csv = cryostudio::ui::transientMarchCsv(run.timeS, cols, lines);
   saveExportFile(st, cryostudio::ui::ExportMenuItem::TransientMarch, csv);
 }
 

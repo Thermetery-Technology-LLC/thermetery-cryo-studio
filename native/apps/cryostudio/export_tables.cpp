@@ -22,14 +22,34 @@ namespace {
 
 namespace ca = cryo::app;
 
-/// One CSV line: every cell is csvField'ed (cells are already formatted text), LF-terminated.
-std::string line(std::initializer_list<std::string> cells) {
+/// One cell of a row (E17 1C.7): text, written through csvField (the RFC 4180 rule and the
+/// leading-formula guard), or a number already formatted by csvNumber or csvInt, written as it
+/// is. A number never holds a comma, a quote, CR or LF, and its leading '-' is a sign, which the
+/// text guard must not touch.
+struct Cell {
+  std::string text;
+  bool number{false};
+  Cell() = default;
+  Cell(std::string s) : text(std::move(s)) {}  // NOLINT: implicit, text cells read naturally
+  Cell(const char* s) : text(s) {}             // NOLINT
+};
+
+Cell numberCell(std::string formatted) {
+  Cell c(std::move(formatted));
+  c.number = true;
+  return c;
+}
+
+Cell intCell(long long v) { return numberCell(ca::csvInt(v)); }
+
+/// One CSV line, LF-terminated.
+std::string line(std::initializer_list<Cell> cells) {
   std::string out;
   bool first = true;
-  for (const std::string& c : cells) {
+  for (const Cell& c : cells) {
     if (!first) out += ',';
     first = false;
-    out += ca::csvField(c);
+    out += c.number ? c.text : ca::csvField(c.text);
   }
   out += '\n';
   return out;
@@ -45,12 +65,12 @@ const std::string kSummaryHeader = "scope,quantity,value,unit,note\n";
 
 /// A long-format row (scope, quantity, value, unit, note). `value` is already formatted.
 void summaryRow(std::string& out, const std::string& scope, const char* quantity,
-                const std::string& value, const char* unit, const std::string& note = {}) {
+                const Cell& value, const char* unit, const std::string& note = {}) {
   out += line({scope, quantity, value, unit, note});
 }
 
-std::string num(double v) { return ca::csvNumber(v); }
-std::string num(const std::optional<double>& v) { return v.has_value() ? ca::csvNumber(*v) : ""; }
+Cell num(double v) { return numberCell(ca::csvNumber(v)); }
+Cell num(const std::optional<double>& v) { return v.has_value() ? num(*v) : Cell(); }
 
 void warningRow(std::string& out, const cryo::SimWarning& w, const std::string& note) {
   out += line({"warning", w.code, cryo::toString(w.severity), "", note});
@@ -67,7 +87,7 @@ std::string cycleStatePointsCsv(const cryo::SystemResult& result, const ExportSt
   for (std::size_t li = 0; li < result.loops.size(); ++li) {
     const cryo::LoopResult& loop = result.loops[li];
     for (const cryo::StatePoint& p : loop.statePoints) {
-      out += line({ca::csvInt(static_cast<long long>(li)), loop.loopId, loop.refrigerant, p.id,
+      out += line({intCell(static_cast<long long>(li)), loop.loopId, loop.refrigerant, p.id,
                    p.label, num(ca::toBar(p.P)), num(ca::toC(p.T)), num(ca::toKJkg(p.h)),
                    num(ca::toKJkg(p.s)), num(p.rho), num(p.quality)});
     }
@@ -84,7 +104,7 @@ std::string cycleSummaryCsv(const cryo::SystemResult& result, const ExportStamp&
   summaryRow(out, "system", "system_COP", num(result.systemCOP), "");
   summaryRow(out, "system", "compressor_power", num(ca::totalCompressorPower(result)), "W");
   if (result.cascadeQ.has_value()) summaryRow(out, "system", "cascade_Q", num(*result.cascadeQ), "W");
-  summaryRow(out, "system", "iterations", ca::csvInt(result.iterations), "");
+  summaryRow(out, "system", "iterations", intCell(result.iterations), "");
   summaryRow(out, "system", "residual", num(result.residual), "");
 
   for (std::size_t li = 0; li < result.loops.size(); ++li) {
@@ -130,7 +150,7 @@ std::string plateSummaryCsv(const cryo::PlateSimResult& result, const ExportStam
   summaryRow(out, "plate", "energy_balance", num(result.energyBalance.relError * 100.0), "%");
   summaryRow(out, "plate", "Q_in", num(result.energyBalance.Qin), "W");
   summaryRow(out, "plate", "Q_out", num(result.energyBalance.Qout), "W");
-  summaryRow(out, "plate", "iterations", ca::csvInt(result.iterations), "");
+  summaryRow(out, "plate", "iterations", intCell(result.iterations), "");
   summaryRow(out, "plate", "residual", num(result.residual), "");
 
   if (result.channels.has_value()) {
@@ -145,7 +165,7 @@ std::string plateSummaryCsv(const cryo::PlateSimResult& result, const ExportStam
     } else {
       summaryRow(out, "channels", "mixed_exit_superheat", num(ch.mixedExitSuperheat), "K");
     }
-    summaryRow(out, "channels", "outer_iterations", ca::csvInt(ch.outerIterations), "");
+    summaryRow(out, "channels", "outer_iterations", intCell(ch.outerIterations), "");
 
     for (const cryo::ChannelResult& c : ch.channels) {
       const std::string scope = "channel" + std::to_string(c.id);
@@ -178,7 +198,7 @@ std::string plateSummaryCsv(const cryo::PlateSimResult& result, const ExportStam
                sf.achievedJunctionTemp.has_value() ? num(ca::toC(*sf.achievedJunctionTemp)) : "",
                "C");
     summaryRow(out, "solve_for", "converged", ca::csvBool(sf.converged), "");
-    summaryRow(out, "solve_for", "solves", ca::csvInt(sf.solves), "");
+    summaryRow(out, "solve_for", "solves", intCell(sf.solves), "");
   }
 
   for (const cryo::SimWarning& w : result.warnings) warningRow(out, w, w.message);
@@ -193,15 +213,16 @@ std::string plateChannelMarchCsv(const cryo::PlateSimResult& result, const Expor
                          "q_wall_W_per_cm2\n");
   if (!result.channels.has_value()) return out;
   // A per-bin vector shorter than s gives an empty field.
-  const auto at = [](const std::vector<double>& v, std::size_t i, double (*convert)(double)) {
-    if (i >= v.size()) return std::string();
-    return ca::csvNumber(convert != nullptr ? convert(v[i]) : v[i]);
+  const auto at = [](const std::vector<double>& v, std::size_t i,
+                     double (*convert)(double)) -> Cell {
+    if (i >= v.size()) return Cell();
+    return num(convert != nullptr ? convert(v[i]) : v[i]);
   };
   for (const cryo::ChannelResult& c : result.channels->channels) {
     // quality only on a channel that is not sensible (the panel's rule, per channel).
     const bool sensible = ui::isSensibleChannel(c, *result.channels);
     for (std::size_t i = 0; i < c.s.size(); ++i) {
-      out += line({ca::csvInt(c.id), ca::csvInt(static_cast<long long>(i)), num(ca::toMm(c.s[i])),
+      out += line({intCell(c.id), intCell(static_cast<long long>(i)), num(ca::toMm(c.s[i])),
                    at(c.Tf, i, ca::toC), at(c.P, i, ca::toBar), sensible ? "" : at(c.x, i, nullptr),
                    at(c.h, i, nullptr),
                    at(c.qpp, i, [](double w) { return w / 1e4; })});
@@ -220,8 +241,8 @@ std::string plateSourcesCsv(const cryo::PlateSimResult& result,
                          "interface_drop_K,landed_area_mm2,flux_W_per_cm2,depth_cells,note\n");
   // One row in the 15-column layout; unnamed columns stay empty.
   struct Cols {
-    std::string key, power, cells, tBase, tJAvg, tJPeak, tMean, tMating, rContact, drop, area,
-        flux, depth, note;
+    Cell key, power, cells, tBase, tJAvg, tJPeak, tMean, tMating, rContact, drop, area, flux,
+        depth, note;
   };
   const auto emit = [&out](const char* kind, const Cols& c) {
     out += line({kind, c.key, c.power, c.cells, c.tBase, c.tJAvg, c.tJPeak, c.tMean, c.tMating,
@@ -240,7 +261,7 @@ std::string plateSourcesCsv(const cryo::PlateSimResult& result,
       const ca::JunctionEstimate& j = junctions[si];
       Cols c;
       c.key = j.label;
-      c.cells = ca::csvInt(j.columns);
+      c.cells = intCell(j.columns);
       c.tJAvg = j.columns > 0 ? num(ca::toC(j.meanT)) : "";
       emit("estimate", c);
     }
@@ -267,7 +288,7 @@ std::string plateSourcesCsv(const cryo::PlateSimResult& result,
       Cols c;
       c.key = b.id;
       c.power = num(b.appliedPower);
-      c.cells = ca::csvInt(b.cellCount);
+      c.cells = intCell(b.cellCount);
       if (b.cellCount == 0) {
         c.note = "not placed";  // no temperatures: the body has no cells to read them from
       } else {
@@ -289,11 +310,11 @@ std::string plateSourcesCsv(const cryo::PlateSimResult& result,
       Cols c;
       c.key = p.key + " (" + p.kind + ")";
       c.power = num(p.appliedPower);
-      c.cells = ca::csvInt(p.cellCount);
+      c.cells = intCell(p.cellCount);
       c.area = num(p.landedArea * 1e6);
       c.flux = num(p.fluxDensity / 1e4);
       // The panel names layers only for uniform results; adaptive placements count leaves.
-      if (!result.adaptive) c.depth = ca::csvInt(p.depthSpanCells);
+      if (!result.adaptive) c.depth = intCell(p.depthSpanCells);
       emit("placement", c);
     }
   }

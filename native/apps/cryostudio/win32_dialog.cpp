@@ -343,13 +343,33 @@ std::optional<std::string> openFileDialog(void*, const std::vector<FileFilter>& 
   return runZenity(args);
 }
 
-std::optional<std::string> saveFileDialog(void*, const std::string& defaultName,
-                                           const std::vector<FileFilter>& filters,
-                                           const std::string& /*defaultExt*/) {
-  std::vector<std::string> args = {"zenity", "--file-selection", "--save", "--title=Save"};
+std::vector<std::string> zenitySaveArgs(const std::string& defaultName,
+                                        const std::vector<FileFilter>& filters) {
+  std::vector<std::string> args = {"zenity", "--file-selection", "--save", "--confirm-overwrite",
+                                   "--title=Save"};
   if (!defaultName.empty()) args.push_back("--filename=" + defaultName);
   appendFilters(args, filters);
-  return runZenity(args);
+  return args;
+}
+
+std::string withDefaultExtension(const std::string& path, const std::string& defaultExt) {
+  std::string ext = defaultExt;
+  if (!ext.empty() && ext.front() == '.') ext.erase(0, 1);
+  if (ext.empty()) return path;
+  const std::size_t slash = path.find_last_of('/');
+  const std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+  if (name.empty()) return path;  // a directory: nothing to name
+  const std::size_t dot = name.find_last_of('.');
+  if (dot != std::string::npos && dot > 0) return path;  // it has an extension
+  return path + "." + ext;
+}
+
+std::optional<std::string> saveFileDialog(void*, const std::string& defaultName,
+                                           const std::vector<FileFilter>& filters,
+                                           const std::string& defaultExt) {
+  std::optional<std::string> path = runZenity(zenitySaveArgs(defaultName, filters));
+  if (!path.has_value()) return std::nullopt;
+  return withDefaultExtension(*path, defaultExt);
 }
 
 std::optional<std::string> openDesignDialog(void* owner) {
