@@ -3,6 +3,8 @@
 
 #include <climits>
 #include <cstddef>
+#include <filesystem>
+#include <system_error>
 
 #include "cryo/app/project_file_io.hpp"
 
@@ -52,6 +54,18 @@ std::optional<std::string> nativeArgToUtf8(const std::string& arg) {
 #else
   return arg;
 #endif
+}
+
+bool exportDirectoryExists(const std::string& arg) {
+  const std::optional<std::string> utf8Path = nativeArgToUtf8(arg);
+  if (!utf8Path.has_value()) return false;
+  try {
+    const std::filesystem::path dir(std::u8string(utf8Path->begin(), utf8Path->end()));
+    std::error_code ec;
+    return std::filesystem::is_directory(dir, ec);
+  } catch (...) {
+    return false;
+  }
 }
 
 }  // namespace cryostudio

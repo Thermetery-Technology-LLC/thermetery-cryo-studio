@@ -235,8 +235,7 @@ bool gateCycleGolden(const nlohmann::json& gotResult, const nlohmann::json& expe
 
 int runCycleCommand(const Options& opts) {
   if (!opts.exportDir.empty()) {
-    std::error_code ec;
-    if (!std::filesystem::is_directory(std::filesystem::path(opts.exportDir), ec)) {
+    if (!cryostudio::exportDirectoryExists(opts.exportDir)) {
       std::fprintf(stderr, "run-cycle: --export-dir '%s' is not an existing directory\n",
                    opts.exportDir.c_str());
       return 1;

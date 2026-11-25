@@ -170,6 +170,32 @@ int main() {
   }
 #endif
 
+  // ---- exportDirectoryExists (E17 1C.8): the --export-dir check of --run-plate, --run-plate-loop
+  // and --run-cycle -----------------------------------------------------------------------------
+  {
+    check(cryostudio::exportDirectoryExists(utf8(dir)), "export dir: an existing directory is found");
+    check(!cryostudio::exportDirectoryExists(utf8(root / "no-such-dir")),
+          "export dir: a missing directory is refused");
+    check(!cryostudio::exportDirectoryExists(utf8(target)),
+          "export dir: a file that is not a directory is refused");
+    check(!cryostudio::exportDirectoryExists(""), "export dir: an empty argument is refused");
+#ifndef _WIN32
+    // On POSIX the argument is bytes already and nativeArgToUtf8 passes it through unchanged, so
+    // a UTF-8 name reaches the filesystem as given. (On Windows the argument is in the ANSI code
+    // page and a real double-byte directory needs a Windows machine; not run here.)
+    const fs::path utf8Dir = root / fs::path(std::u8string(u8"\u7528\u6237-\u00E9t\u00E9"));
+    fs::create_directories(utf8Dir, ec);
+    check(!ec, "export dir: the non-ASCII directory is created");
+    check(cryostudio::exportDirectoryExists(utf8(utf8Dir)),
+          "export dir: a directory with non-ASCII UTF-8 characters is found");
+    check(!cryostudio::exportDirectoryExists(utf8(utf8Dir) + "-missing"),
+          "export dir: a missing non-ASCII directory is refused");
+    std::string error;
+    check(cryostudio::writeExportFileAtomic(utf8(utf8Dir / "sweep.csv"), "a\n", error),
+          "export dir: a file is written into the non-ASCII directory");
+#endif
+  }
+
   fs::remove_all(root, ec);
   if (failures != 0) {
     std::fprintf(stderr, "export_write: %d check(s) failed\n", failures);
