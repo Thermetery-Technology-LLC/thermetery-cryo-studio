@@ -48,6 +48,8 @@ The four top-level views are: **Builder**, **Workshop**, **Plate Lab**, and
 **Results**. The window layout persists to `%APPDATA%\CryoStudio\imgui.ini`. File ▸ Open / Save
 uses native Win32 dialogs; saving preserves document sections that the app does not model.
 
+User guides for the window are in [`docs/user/`](../../../docs/user/): [getting started](../../../docs/user/getting-started.md) and [exporting from SolidWorks](../../../docs/user/solidworks-export.md). The **Help** menu opens them. A change to a label those guides quote updates the guide in the same commit; `cryostudio::help_docs` checks the labels.
+
 **File ▸ Open Recent** lists the ten most recently opened or saved design files, newest first.
 Selecting one uses the same unsaved-changes prompt as **Open**. Cryo Studio stores the list in
 `recent.json` under `%APPDATA%\CryoStudio` on Windows, or `$XDG_STATE_HOME/CryoStudio` on Linux
