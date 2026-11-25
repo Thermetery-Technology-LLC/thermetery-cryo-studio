@@ -1998,3 +1998,58 @@ Per level of the run in the first [F] row (plate peak, source mean, source peak)
 Where the requests are at the level that runs out (8,192 of them): 62% on the long edges of the five enclosed bores, 19% on the perimeter of the die, the rest on bore faces, the die face, the bulk and the base; 66 at the boiling wall. The share figures come from the measuring agent's classifier and were reproduced by the checking agent, who did not audit its 4 mm proximity figure.
 
 Not verified: anything on Windows or on the GPU engine; the compact list on any other template or on imported geometry.
+
+### Windows battery on the integration tip (2026-11-25, i9-10900K / TITAN RTX)
+
+A verification run under `docs/design/e17-e18-windows-handoff.md`; no code, test, pin or golden changed. Commit tested: `9a7aaa21051aa011e5ead49f39e8d33575467121` (`origin/agent/e17-e18-integration`, local evidence branch `agent/e17/windows-battery-run`). The evidence commit after it is docs-only. Machine: Intel Core i9-10900K (10 cores), 32 GB, Windows 10 Enterprise 10.0.19044, shared with two other executors that built and ran tests at the same time. GPU: NVIDIA TITAN RTX, driver 621.24 (the handoff records name an RTX 5080 / i9-13900K). Toolchain: w64devkit GCC 16.1.0 (`g++.exe (GCC) 16.1.0`), CMake 4.3.2, Ninja 1.13.2. Preset `dev-w64devkit-full`, build folder `native\build\dev-w64devkit-full`. The CoolProp submodule was checked out at its pin `ba21c74f` (v6.6.0); a plain `submodule update` stalled on the msgpack-c clone, so it was completed with `--reference` to the main checkout (no content difference).
+
+**Commands as run and the output relied on**
+
+- `cmake --preset dev-w64devkit-full` then `ninja -C build\dev-w64devkit-full`: stopped at step 607 of 952 with one compile error. `ninja -k 0` then built everything else (`Linking CXX executable apps\cryostudio\cryostudio.exe`) and ended `ninja: build stopped: cannot make progress due to previous errors.` The one failing object is `apps/cryostudio/CMakeFiles/cryostudio_plate_panel_model_test.dir/tests/plate_panel_model_test.cpp.obj`: `variant:1709:24: error: ... PlateChannelsUI::inlet ... may be used uninitialized [-Werror=maybe-uninitialized]`, and the same for `outlet`, at `plate_panel_model_test.cpp:1432` (`cryo::app::PlateChannelsUI channels;`). GCC 16.1 with `-Werror` rejects it; the test executable does not exist.
+- `ctest --test-dir build\dev-w64devkit-full --output-on-failure`: `98% tests passed, 6 tests failed out of 304`, `Total Test time (real) = 552.70 sec`, exit 8. 298 passed, 5 failed, 1 Not Run, 0 skipped.
+- Each failure was re-run alone with `ctest -R ... -V --output-on-failure`: all five failed again and `plate_panel_model` is Not Run again. The `gpu::` failures were repeated while another executor may have been using the GPU.
+- `ctest -L shader`: 29 of 29 `spirv_current::*` passed (also counted inside the full run). `ctest -L gpu`: 19 tests, 17 passed, 2 failed (`gpu::plate_couple_parity`, `gpu::window_lifecycle`), 0 skipped, 47.16 s.
+- `Select-String build.ninja 'ffp-contract=off'`: C++ rule `FLAGS = -O3 -DNDEBUG -std=c++20 -w -ffp-contract=off`; `canary::fp_contract` Passed.
+- `cryoparity.exe --backend cpu --check-determinism --out <scratch>`: `determinism: OK (two ledgers byte-identical ... backend=cpu)`, `summary: total=48 pass=7 fail=0 skip=41 delegated=41`, exit 0. Same with `--backend gpu`: `determinism: OK ... backend=gpu`, `conduction=gpu`, same summary, exit 0.
+- `scripts/native/run-gpu-gates.ps1 -BuildDir native\build\dev-w64devkit-full -OutDir <scratch>`: exit 1, no `gpu-<sha>.json` written. Under Windows PowerShell 5.1 its `& ctest ... -L gpu -V 2>&1` line (line 88) turns ctest's `Errors while running CTest` stderr line into a terminating error as soon as a gpu test fails, so the script stops before the report; the two failing gpu tests above are why ctest printed it.
+
+**Failures, with the key output**
+
+- `gpu::plate_couple_parity` (P3): `FAIL: 0.5mm: GPU self-rerun byte-identical`. Device line: `gpu - NVIDIA TITAN RTX [precond=mg ...] [chunk=twotier f=10 p=50]`. The three parity cases pass with headroom (`|dT|inf` 2.185e-04, 2.540e-04, 7.225e-04 K against 1e-3). Fails in the full run, in the isolated re-run and in `-L gpu`.
+- `plate::singlephase_golden_test` (P9): `canonical dump differs from the committed native self-golden at byte 22 of 699172/699169`; committed `"Rjc":0.11817267764116196`, actual `"Rjc":0.11817267764113865` (the leading `T` values read the same). Observed: `engine e7-sp-native-1.1.0, Tmax 326.41790453979922 K, TbaseAvg 323.63453552822773 K, Rjc 0.11817267764113865 K/W, ch0 dP 64.340547297644662 Pa, ch0 hMean 1982.2163344459675 W/m2K, 0 warning(s)`. The committed file is 699172 bytes; the Windows dump is 699169 bytes.
+- `cryostudio::document_session`: three failures, all in the recent-list loader: `one invalid UTF-8 entry, a number, null and a relative path drop only themselves`; `an overlong UTF-8 entry is dropped`; `a genuine U+FFFD in valid UTF-8 is kept, not dropped as repair debris`. The passing checks print nothing, so the C3 and C4 case names are not individually visible.
+- `gpu::window_lifecycle` (P2, C13): `window_lifecycle_e2e.cmake:32 active_worker: exit Process terminated due to timeout`, stdout and stderr empty. The cases `basic`, `workshop`, `open_design` and `gpu_honored` before it passed. The script gives every case `TIMEOUT 20`. By hand, `cryostudio.exe --demo-run r290-chiller-1kw --frames 60 --state-dir <scratch>` printed `demo-run: Run fired`, `rendered 60 frames`, `shutdown clean` and exited after 29.06 s, so the case is slower than its 20 s timeout on this loaded machine, not wrong. (Whether it passes on an idle machine is not known.)
+- `cryostudio::plate_e2e_generator` (P14): `the dump bytes changed: SHA-256 fa25b415d074a7be4e2719fad79536ac9ae8704f57a763a9adf1cea007718c76, pinned ee2e056e8df533723935eab9d37fd0a7e5a03af28f51a11b5dce2cc838dccc1f`. The design pin and OUT1 == OUT2 check passed (`plate_e2e_generator_mesh` passed).
+- `cryostudio::plate_panel_model`: Not Run (executable not built; compile error above).
+
+**Result by id**
+
+- S1/P1: failed - 304 tests registered as expected (275 + 29); 298 passed, 5 failed, 1 Not Run, 0 skipped; build also failed on one test target (see above).
+- S3: passed - 29 of 29 `spirv_current::*` (glslang present).
+- S4/S19: failed - 19 gpu tests, 0 skipped, 17 passed; `gpu::plate_couple_parity` and `gpu::window_lifecycle` failed.
+- S5/P28: partly passed - `cli_options`, `export_write`, `help_docs`, `e16_defaults`, `file_dialog`, `app::project_file_io`, `window_staging`, `png_write`, `export_e2e_plate`, `export_e2e_cycle`, `export_stamp`, `export_tables`, `export_field_vtk`, `plate_import`, `plate::thin_features`, `plate_e2e_thin`, `sweep_plate_e0`, `sweep_cycle_demo1`, `window_frame_renderer`, `run_fingerprint`, `plate::adaptive_geometry`, `plate::adaptive_channels`, `plate::adaptive_plate`, `plate::cold_plate_generator`, `app::run_record` passed; `document_session` failed; `plate_panel_model` not executed.
+- S7: passed - both cryoparity runs exit 0, ledgers byte-identical (above).
+- S9/P5: failed - no GPU report produced (script aborted, exit 1); status `pass` could not be read. Device seen by the tests: NVIDIA TITAN RTX.
+- S12: passed - `-ffp-contract=off` is on the C++ compile line; `canary::fp_contract` passed.
+- P2: failed - `gpu::window_lifecycle` fails on the 20 s `active_worker` timeout (above).
+- P3: failed - `gpu::plate_couple_parity` fails the 0.5 mm GPU self-rerun byte check; the 20-run main-versus-tip procedure was not run (instructed not to).
+- P7: passed - `waterblock uniform ... exitRiseK=2.392336720858 mixedExitT=302.392336720858 duty=199.999145827662 totalPower=200` (pin 2.3923 K +- 0.02 K; Linux 2.39233672080172). `cryostudio::e16_defaults` passed.
+- P8: passed - `adaptive-hmm-0.1.2`; all bath templates and `thermetery-2hp-404a-14900k` ran `ok=1` (404a: `resolution=2`, budget exhausted, as before); `plate::cold_plate_generator` prints `AdaptivePlateField::algorithmVersion = adaptive-hmm-0.1.2`; `app::run_record` passed.
+- P9: failed - observed `Rjc 0.11817267764113865`, 699169 bytes against committed 699172 bytes (above). Not re-minted.
+- P10: passed - `cryostudio::solver_thread` passed.
+- P11: passed - `cryostudio::plate_e2e_loop_secondary_curve` passed.
+- P12: passed - `closureIterations == 3` (ua) and `== 6` (cycle).
+- P13: passed - `plate::source_body`, `props::custom_table`, `plate::singlephase_unit` passed.
+- P14: failed - dump SHA-256 observed `fa25b415d074a7be4e2719fad79536ac9ae8704f57a763a9adf1cea007718c76`, pinned `ee2e056e8df533723935eab9d37fd0a7e5a03af28f51a11b5dce2cc838dccc1f`; `plate_e2e_generator_mesh` (design pin) passed.
+- P15: passed - parallel mesh `9185c86dbbd8a497`, serpentine mesh `9a7c695c91249a5b`.
+- P16: passed - E0 `dd6c7aaf95a8d61b`, E1 `c5a347c6a8e349ab`, flooded `cb88fc52347d5595`, demo1 cycle `a612d24e0a612af5`, E0 loop `5158a79f0bd0559c`.
+- P17: passed - `2x2 PNG: 79 bytes, fnv1a64 740e1380aeba8d53`.
+- P18: failed for five of seven; 1 thread equals 4 threads for all seven. Observed (Windows x86-64): setpoint `a980124c8c1e569d2b6e01b520c4df330ddb4b231b2a56ea8659f723534cc5ce` (expected `7d6f621b...`); UA `2a70acc02c60aab496b5ca3c5180d26dd7a09aa613602bfc0739b3b4291d9a31` (expected `925e82eb...`); cycle `12557bffbbbd8057a1520904b3448366b1ece2b086aa1240352177d29d036ddd` (expected `3dba0a7a...`); curve `6e2f2f7c60c05ba88f7628b3b7a500abd93906e85b6814211174abe6d841e2cd` (expected `8d4c6aa5...`); heat arm `aea1b51492a40423602e973dffad10004787c592d326e785ea727b97e84e7077` (expected `3b9f915e...`); series-e0 `55ba4737c2eb9b73418d18b9f91344cbd842a10d5019e8d54ced2d729fa789e0` matches; 2x1 `43c38881cc227567cff04e32006c643dab1f566cbe6f1b1941be0e3a2d40397f` equals the E15 x86-64 value, not the aarch64 `0b0cf7f8...`. The heat arm used a scratch copy of the curve fixture with `, "heatToFluid": true` inserted after `"efficiency": 0.6`.
+- P19: passed - `cryostudio::transient_golden`: all five `plate-e9-*` byte-match, including `dynpool-pulse` (9989 bytes) and `gamma-film` (43088 bytes); `CRYO_GOLDEN_BYTE_REFERENCE` left OFF.
+- P20: passed - `clamp arm refuses, led by PUMP_CURVE_NO_INTERSECTION (floor-boundary residual guard)`.
+- P21: no pin was re-minted, widened or edited.
+- P29 (swapchain): `swapchain format: 44, colorspace: 0, present mode: 2 (FIFO=2)` on the TITAN RTX. Whether the surface reports `TRANSFER_SRC` was not checked.
+- Incidental (not the P22 procedure, loaded machine): `waterblock-explicit-adaptive ... seconds=42.6483 ... outerIterations=24 ... cells=23670 ... E16_RESOLUTION_UNMET`, `peakWorkingSetBytes=304377856` (a process peak shared by nine cases).
+- Not executed (by instruction, or waits for a person or the owner): P3 20-run procedure, P4, P6, P22 to P24, release.ps1, S8, S11, H1 to H8, M ids, C8 to C10 and C14 by hand.
+
+Not verified: the failure of `gpu::window_lifecycle` and `gpu::plate_couple_parity` on an idle machine; anything at a window.
