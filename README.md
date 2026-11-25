@@ -11,7 +11,9 @@ The repository contains two open-source implementations:
 - **Web app** (`src/`) —
   Vite + React 19 + TypeScript, zustand, React Flow, three.js. The 2D graph
   builder and 3D "workshop" scene run in the browser; cycle and plate solves use a Web Worker
-  with CoolProp (WASM).
+  with CoolProp (WASM). The web app is frozen as of 2026-11-24: it gets no new features, the
+  native app is the product, its numbers can differ from the native app's, and it refuses to
+  save or run a design that carries content it would drop or not solve.
 - **Native app** (`native/`) — a C++20 / Vulkan / Dear ImGui Windows desktop
   app (`cryostudio.exe`, Track C). It reads web-authored v5 design files but owns its physics,
   performance work, UI, and roadmap independently. It includes a Workshop 3D view, Builder

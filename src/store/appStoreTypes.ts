@@ -12,6 +12,7 @@ import type {
 } from '../engine/types';
 import type { FluidInfo, SaturationDome } from '../engine/props/api';
 import type { EngineCoordinator, WorkerStatus } from './engineCoordinator';
+import type { FreezeGuard } from './freezeGuardSelectors';
 import type { PartData, PartEdge, PartKind, PartNode } from './graphTypes';
 import type { PlateInputState } from './plateInput';
 import type { MeshImportSettings, PlateMeshSessionState } from './plateMeshState';
@@ -83,6 +84,13 @@ export interface PlateSlice {
 }
 
 export interface PersistenceSlice {
+  /**
+   * E17 W1: what the last loaded design file carries that the frozen web would drop on a save or
+   * does not solve (freezeGuard.ts). Replaced by every load; a demo clears the graph side and a
+   * plate preset clears the plate side.
+   */
+  freezeGuard: FreezeGuard;
+  /** Throws the refusal reason (selectSaveFreezeBlock) while the guard refuses a save. */
   serializeDesign(): string;
   loadDesign(json: string): { ok: boolean; error?: string };
 }

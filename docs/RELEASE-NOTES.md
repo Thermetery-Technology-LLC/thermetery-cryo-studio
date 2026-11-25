@@ -52,6 +52,27 @@ copy has a single place to read from.
   to `e7-sp-native-1.1.0` (the single-phase entry above). The web app is frozen and gets none of
   this.
 
+- **The web app is frozen (E17 W1, web app only).** The owner froze the web app on 2026-11-24:
+  it gets no new features, and the desktop app is the current product. The web top bar now says
+  so in a line beside the brand ("Web app frozen as of 2026-11-24: no new features. The desktop
+  app is the current product."), and its tooltip says that numbers in the web app can differ from
+  the desktop app's because the two engines have diverged: treat a web result as the web
+  engine's, not as the desktop app's. When a design file is loaded, the web now compares the file
+  with what its own save would write and refuses what it cannot do faithfully, naming the content
+  each time. Save is refused while the file holds content a web save would remove (for example a
+  generated plate's `plate.generator`, an embedded `plate.geometry`, a channel coolant
+  `plate.channels.fluid`, or a capillary tube's `lengthHX`), because saving would delete it from
+  the file. Run is refused while the cycle side holds such content (a cap tube with `lengthHX`
+  would be solved without its suction-line heat exchanger). Run plate sim is refused while the
+  plate side holds such content, or while the design puts heat in `plate.sourceBodies` or
+  `plate.interfaces`, which the web does not solve (it solves only the load map, so such a design
+  would run with part of its heat or none); this is also the refusal of a generated plate that
+  D-E18-8 asked for. A loop of plates, a transient block or a source's power profile does not
+  refuse a run: a line near the plate Run button says which of them the file carries and that the
+  web does not use them. Open such a design in the desktop app. A design the web wrote itself is
+  never refused. Loading a demo clears the cycle-side refusals and applying a plate preset clears
+  the plate-side ones. No engine changed and no web golden moved.
+
 - **Single-phase channels on the voxel grid: the duct section no longer depends on how deep the
   port boxes reach, a headered manifold gets its legs' duct shape, and the "acceleration" part of
   ΔP is physical (E18 2D.8, native app only; single-phase engine `e7-sp-native-1.1.0`). Numbers
