@@ -1029,3 +1029,17 @@ M0 (α), 2026-10-30 — each found against the code while the lane landed, none 
 - **PR #76, coolant identity during native lowering — fixed.** `lowerDesign` uses the authored coolant name with the existing Water default, matching the app input. The new CoolProp-free `plate::design_lower_coolant` test covers omitted, HEOS, INCOMP, library, custom and malformed fluid inputs under both inlet-source modes. Compiling the exact PR #76 parsing/lowering sources locally with GCC C++20 and FP contraction disabled gave ten failing identity checks before the fix and zero failures after it.
 
 Validation scope: these corrections were compiled and exercised locally from an exact-source partial snapshot, and each received an independent Sol review. The loop runners use supported injected station evaluators and real orchestration/interpolation/line-loss code. Full native/CoolProp, app, GPU and canonical fixture-dump gates were not rerun in this workspace; those remain the release/merge gates. No existing test expectation or tolerance was weakened.
+
+## Windows values of the loop-fixture dumps (2026-11-25, i9-10900K, w64devkit GCC 16.1.0)
+
+Recorded on `9a7aaa21051aa011e5ead49f39e8d33575467121` per `docs/design/e17-e18-windows-handoff.md` P18; the aarch64 values above are not changed. Command: `--open <fixture> --plate-use-sample --run-plate-loop --cpu-threads N --dump-plate-loop-json <out>` with `CRYO_HOST_THREADS=N`, N = 1 and 4 (identical in every pair). Details are in the E17 status entry "Windows battery on the integration tip (2026-11-25, i9-10900K / TITAN RTX)".
+
+| Fixture | Windows SHA-256 | Matches the aarch64 value |
+| --- | --- | --- |
+| `plate-e15-loop-secondary-setpoint` | `a980124c8c1e569d2b6e01b520c4df330ddb4b231b2a56ea8659f723534cc5ce` | no |
+| `plate-e15-loop-secondary-ua` | `2a70acc02c60aab496b5ca3c5180d26dd7a09aa613602bfc0739b3b4291d9a31` | no |
+| `plate-e15-loop-secondary-cycle` | `12557bffbbbd8057a1520904b3448366b1ece2b086aa1240352177d29d036ddd` | no |
+| `plate-e15-loop-secondary-curve` | `6e2f2f7c60c05ba88f7628b3b7a500abd93906e85b6814211174abe6d841e2cd` | no |
+| curve with `heatToFluid` (heat arm) | `aea1b51492a40423602e973dffad10004787c592d326e785ea727b97e84e7077` | no |
+| `plate-e13-loop-series-e0` | `55ba4737c2eb9b73418d18b9f91344cbd842a10d5019e8d54ced2d729fa789e0` | yes |
+| `plate-e13-loop-2x1` | `43c38881cc227567cff04e32006c643dab1f566cbe6f1b1941be0e3a2d40397f` | no (the x86-64 value already recorded above) |
