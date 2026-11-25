@@ -38,7 +38,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2B.3 | α · Probe and box sizing | [O] | MERGED (PR #93) | 2026-11-17: `portBoxFromFacePick` and `PortPickResult` in `plate_geometry`; acceptance test 5 passes in `app::plate_geometry` (the five spec picks, plus open bore, footprint cap and clamp, odd parity, translated frame, and probed ports feeding channel 0 through `resolveChannelPorts`); negative control fails it; native battery 245/245; wincross PASSED. Review fix `be39c2e`: the probe ray is clamped into the bbox, so a double pick on the outer edge refuses "no cavity" instead of "through the plate"; gates re-run, 245/245 and wincross PASSED. See the evidence log. |
 | 2B.4 | α · Viewport tools and overlay | [O] | MERGED (PR #105) | 2026-11-24 (`c7d9e77`): `PlacementTool::Inlet` and `::Outlet` with their hints; `port_placement_model` (`PortEnd`, `portClickRefusal`, `portCommit`, `applyPortPlacement`, `portWireframeEdges`); radios, hidden W field, release dispatch and 12-edge wireframe in the viewport; `placePort` wired in `window_app.cpp` beside `placeLoad`, `channelsAuthorable` from a `generatorActive` fixed at false. Test 7 refusal cases pass in `cryostudio::port_placement_model` (source body, IHS slab through a real CAD pick, overlap with the other port), plus one pick in one shell transaction = one undo step labelled "Place outlet" whose undo restores the ports, and a refused pick marks nothing; negative control fails 9 checks; native battery 251/251; wincross PASSED. GUI checks not run here. See the evidence log. |
 | 2B.5 | α · Checks and Channels card | [O] | MERGED (PR #111) | 2026-11-24 (`782298e`): Uniform `checkPorts` (`resolveChannelPorts` on the placement preview, body layers only when a body is placed) with its `PortCheckCache` in `PlateLabUiState` and the shell refresh; Prepare / check Adaptive appends the `prepareAdaptiveChannels` verdict (Critical, the code `solveAdaptiveChannels` uses) and fails the report; typed port NumberFields through `withPortField` (one committed field = one undo step, max not above min refused unmarked); dormant generator lock (`generatorActive` default false, `canEditPorts`, Detach tooltip); ruling 24 early return and Orbit hint. Test 7 Uniform cases in `cryostudio::port_placement_model`, test 8 in `cryostudio::solver_thread`, tests 9 and 10 in `cryostudio::plate_panel_model` pass; negative controls fail 17 checks; native battery 255/255; wincross PASSED. GUI checks not run here. Review fixes 2026-11-24 (`09f30a6`): the Adaptive line stays neutral when the prepared input carries no channels, and a refused port value is dropped once the ports or revision change; native 255/255 and wincross PASSED on `09f30a6`. See the evidence log. |
-| 2B.6 | α · Docs, manual pass (web half struck, [F] ruling 46) | [S] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2B.6 | α · Docs, manual pass (web half struck, [F] ruling 46) | [S] | IN REVIEW | 2026-11-24 (docs only; `433a9ae`, `8c9a8b8`, evidence commit last): release note for click-to-place ports (the 2B.1 frame-fix entry is referred to, not repeated), the PLAN-v2 amendment "2026-11-24 — E18 2B: click-to-place ports", two port rules inside the "Document state" block of `CLAUDE.md` and `AGENTS.md` (`diff <(tail -n +2 CLAUDE.md) <(tail -n +2 AGENTS.md)` prints nothing), the E18-F1 `types.hpp` row confirmed against the header at HEAD (3 value changes only; `E7_SP_ENGINE_VERSION` has since moved to `e7-sp-native-1.1.0` by rows 2D.4 and 2D.8), and the manual GUI script with labels checked against the sources, NOT RUN. Gates not run: docs only. See the evidence log. |
 | 2C.1 | β · Measurement module | [O] | MERGED (PR #87) | `plate::thin_features` passes (tests 1 and 2 in full, plus the module half of test 3 against the Uniform voxelizer's grid); `app::voxel_advisor` passes unedited on the moved `cryo::plate::floorToTwoSigFigs`; native gate 243 of 244 with only `plate::adaptive_channels` failing; wincross compile check passed. See the evidence log. |
 | 2C.2 | β · Uniform integration and codes | [O] | MERGED (PR #94) | Tests 3 (`plate::thin_features` via `simprep::preparePlate`), 6 (filter cases in `cpu::golden_support_test`; `plate::system`, `plate::tec_golden_test`, `coupled::coupled_golden`, `app::voxel_advisor` pass with no expected-file edit) and 8 (`cpu::warnings_registry_test`) pass; tie-rule test added and shown to catch an order-dependent rule; native gate 245 of 245; wincross compile check passed. Review fixes (`c2320df`): the cap clause no longer prints the saturation sentinel and the Adaptive line is an offer; native gate 245 of 245 and wincross re-run. See the evidence log. |
 | 2C.3 | β · Adaptive integration | [O] | MERGED (PR #97) | 2026-11-17: tests 4 (`plate::adaptive_plate`: straddling fin one THIN_FEATURE_LOST with a Warning diagnostic at x = 2 mm, in-leaf fin refuses E16_GEOMETRY_UNRESOLVED with its prefix kept and `0.4 mm` appended, 0.25 mm one UNRESOLVED) and 5 (`plate::adaptive_rebind`: rebound publish carries LOST once; `cryostudio::solver_thread`: Prepare report Completed with a Warning LOST diagnostic, worldLocation and RefineRegion, found by code; 8 mm box none) pass; negative controls fail them; no stored native golden or fixture changed; native gate 247 of 247; wincross PASSED. See the evidence log. |
@@ -8566,3 +8566,153 @@ the compiled ones were rebuilt against the merged libraries.
   and no change mark.
 
 Not run again: nothing in a window, and nothing on Windows.
+
+### 2B.6 — 2026-11-24
+
+Branch `agent/e18/2b.6-docs-manual-pass` on this Linux aarch64 machine, from
+`agent/e17/1b.6-docs-undo` (1A.6a and 1B.6 in, so the "Document state" block exists). Commits:
+`433a9ae` (the two rules in `CLAUDE.md` and `AGENTS.md`), `8c9a8b8` (release note and PLAN-v2
+amendment); this entry and the status row are the docs-only evidence commit after them and the
+last commit on the branch. Documentation only: no file under `native/`, `src/`, `validation/` or
+`scripts/` changed, so the three gates are "not run: docs only". No pull request. The web half of
+the step (frame-warning flag, card text, test 11) is struck ([F] ruling 46) and not built.
+
+**Files.** `docs/RELEASE-NOTES.md` (one new entry at the top of "Unreleased"; the 2B.1 frame-fix
+entry already there is referred to, not repeated), `docs/PLAN-v2.md` (the amendment "2026-11-24 —
+E18 2B: click-to-place ports", appended; the 2026-11-17 2B.1 amendment is cited, not restated),
+`CLAUDE.md` and `AGENTS.md` (two items inside the "Document state" block, after the run-history
+item), this file. `docs/user/` is 1D.3's and was not touched. No decision number was invented; the
+amendment cites D-E18-2, D-E18-3, D-E18-10 and rulings 13, 19, 20, 24, 27, 45 and 46 as numbered.
+Ruling 25 (2C.4's fixture notice) does not touch 2B and is not cited.
+
+**The two rules, verified in the code first.**
+
+- `grep -n "resolveChannelPorts" native/libs/plate`: declared and defined at
+  `src/channels/label.cpp:497` and called in the three couple orchestrators:
+  `src/channels/couple.cpp:133`, `src/channels/singlePhase/couple.cpp:132` and
+  `src/channels/supercritical/couple.cpp:133`, each with `meshBounds(input.mesh).min`.
+- `grep -rn "E7_SP_ENGINE_VERSION" native/libs`: `types.hpp:69` holds the one literal,
+  `"e7-sp-native-1.1.0"` (2D.8 moved it from `e7-sp-0.3.0` through `e7-sp-native-1.0.0`);
+  `singlePhase/couple.hpp:35` reads `E7_SP_ENGINE_VERSION_NATIVE = cryo::E7_SP_ENGINE_VERSION;`;
+  `singlePhase/couple.cpp:658` stamps the alias. The rule says "today `e7-sp-native-1.1.0`" and
+  names no value that a later bump would falsify beyond that parenthesis.
+- `diff <(tail -n +2 CLAUDE.md) <(tail -n +2 AGENTS.md)` prints nothing (run after the edit,
+  before the commit). `git diff --stat` for that commit: `AGENTS.md | 10 +`, `CLAUDE.md | 10 +`;
+  nothing outside the block.
+
+**E18-F1 row for `types.hpp`, checked line by line** (the table is not edited: E18-F1 is closed and
+its Reviewed cells are the orchestrator's).
+
+- Row 2B.1 lists three value changes and no new declaration: `TS_E1_ENGINE_VERSION` `e1-0.2.0` to
+  `e1-0.3.0`, `E7_SP_ENGINE_VERSION` `e7-sp-0.2.0` to `e7-sp-0.3.0`, `E7_SC_ENGINE_VERSION`
+  `e7-sc-0.1.0` to `e7-sc-0.2.0`. `git show 588dd47 -- native/libs/core/include/cryo/types.hpp`
+  (the 2B.1 commit) is exactly those three `-`/`+` line pairs and nothing else: 3 insertions, 3
+  deletions.
+- At HEAD: `TS_E1_ENGINE_VERSION` is `"e1-0.3.0"` (`types.hpp:53`) and `E7_SC_ENGINE_VERSION` is
+  `"e7-sc-0.2.0"` (`:80`), as the row says. `E7_SP_ENGINE_VERSION` is `"e7-sp-native-1.1.0"`
+  (`:69`), not the row's `e7-sp-0.3.0`: that is the value the later rows 2D.4 and 2D.8 record
+  (`e7-sp-0.3.0` to `e7-sp-native-1.0.0` to `e7-sp-native-1.1.0`), so the 2B.1 row was true when
+  written and the table carries the chain.
+- The row's other claim, that `E7_SP_ENGINE_VERSION` is the single definition behind
+  `cryo::plate::E7_SP_ENGINE_VERSION_NATIVE`, an alias in `singlePhase/couple.hpp` and not an
+  [F] header, holds (`couple.hpp:35`, above).
+- 2B added nothing else to the header: `git log --oneline -- native/libs/core/include/cryo/types.hpp`
+  shows 2B.1's `588dd47` as the only commit of the 2B steps in it (the later commits there are
+  2D.4 `256897b` and 2D.8 `a0e1448`, which have their rows). Of the commits whose subject names E18 2B
+  (`588dd47`, `91991d7`, `be39c2e`, `106dfc4`, `cd8aa18`, `b9499e5`, `56bf0a4`, `1ee0a66`,
+  `c7d9e77`, `782298e`, `09f30a6` and the record commits), only `588dd47` touches `types.hpp`,
+  `app_state.hpp` or `graph_types.hpp` (a per-commit `--name-only` count: 1 for `588dd47`, 0 for
+  every other). 2B.5's ruling 31 says the same, "No [F]-owned header changed".
+- Result: the row is confirmed. One note for the orchestrator, no edit made: the row's
+  `E7_SP_ENGINE_VERSION` value is the value of 2B.1, not of HEAD.
+
+**Manual GUI script (spec 2B test 12). NOT RUN: nobody has seen the window on this machine, and
+no step below is recorded as passed.** Under 10 minutes on `cryostudio` (the Windows build, or
+this one with a display), Plate Lab. Labels were checked against the sources under
+`native/apps/cryostudio` and `native/libs/app` (see the table below the script); where the spec's
+wording differed, the script uses the code's. Plate-local millimetres are measured from the
+plate's minimum corner; the Waterblock mesh starts at the origin, so they equal the mesh
+coordinates.
+
+1. Open Plate Lab. In the Geometry card, "Load design preset", open the combo "Choose a design…"
+   and pick "Waterblock" (a 60 x 20 x 8 mm copper block, one straight channel, 5 mm wide, x 2 to
+   58 mm, centred in y). Expect: the plate appears with the inlet (blue) and outlet (orange)
+   wireframes at its two ends. Under "Discretization" the combo reads "Adaptive" (the preset is
+   created Adaptive at 0.5 mm; if it reads "Uniform/manual", pick "Adaptive"). The Refrigerant
+   channels card has "enable" checked and shows "Port regions".
+2. In the Refrigerant channels card, under "Port regions", press "Clear" (beside "Auto-propose
+   ports"). Expect: both wireframes vanish and the port fields no longer show a box. (No Edit label is
+   asserted for this step; note what the Edit menu shows.)
+3. In the viewport toolbar choose the radio "Place inlet". Expect: the hint reads "Click a plate
+   face over a channel to place the inlet; drag to size its footprint. The box reaches into the
+   cavity below. Right-drag rotates. Escape cancels." Click the top face near x 5 mm, y 10 mm.
+   Expect: a blue box wireframe is drawn at the inlet end and reaches down into the channel; the
+   line under the tool buttons reads "Inlet placed. Prepare or run to check that it feeds a
+   channel."; Edit shows "Undo Place inlet".
+4. Choose "Place outlet". Click the top face near y 1 mm (any x, over the wall beside the
+   channel). Expect: the line under the tool buttons reads "No cavity under this point. Pick a face
+   over a channel."; no orange box is drawn; Edit still reads "Undo Place inlet" (a refused pick
+   is not an undo step).
+5. With "Place outlet" still chosen, click the top face near x 55 mm, y 10 mm. Expect: an orange
+   box is drawn at the far end of the channel; the line reads "Outlet placed. Prepare or run to
+   check that it feeds a channel."; Edit shows "Undo Place outlet". Look at the outlet's
+   orange against the load outline on the die: [F] ruling 24 carried to this pass that the two
+   colours are close. Record whether you can tell them apart; that is a finding, not a failure of
+   the script.
+6. Press Ctrl+Z (or Edit > "Undo Place outlet"), then Ctrl+Y (or Edit > "Redo Place outlet").
+   Expect: the outlet box disappears (the inlet stays), then returns in the same place.
+7. In the left column press "Prepare / check Adaptive", wait, then press "Run plate sim".
+   Expect after Prepare: "Preparation report (current inputs)", the line "Geometry prepared.
+   Thermal resolution and physical applicability have not been assessed.", no diagnostic that
+   names a channel or a port, and under "Port regions" the line "Prepare / check Adaptive: both
+   ports feed the channels." Expect from the run: it completes and shows a temperature field, with
+   no E16 refusal.
+8. Under "Discretization" pick "Uniform/manual" and press "Run plate sim". Expect: under "Port
+   regions" the status reads "1 channel fed"; the run completes with no `CHANNEL_PORT_UNMATCHED`
+   or `CHANNEL_PORT_LEAK` warning among its warnings, and the results show the row "Total ΔP".
+9. File > "Save" (Ctrl+S; the top bar's "Save" button does the same), choose a file name if asked.
+   Then File > "Open..." (or "Open Recent") and open the same file. Expect: both boxes reappear
+   where they were (blue at x about 5 mm, orange at x about 55 mm), the min and max fields under
+   "Port regions" show the same numbers as before the save, and the status again reads "1 channel
+   fed" in Uniform/manual.
+10. (Added by 2B.6, from [F] rulings 24 and 31 and spec 2B's edge cases; not in the spec's test
+    12.) Under "Port regions" type a new value into "Outlet max x" and press Enter. Expect: the
+    orange box changes to match and Edit shows "Undo Edit outlet port". Type a value into "Outlet max
+    x" that is not above "Outlet min x". Expect: a warning line says the value is refused and the
+    box does not move. Ctrl+Z once. Expect: the outlet is back to its earlier size.
+11. (Added by 2B.6.) Choose "Place inlet" and click the top face over the inlet box's own position
+    again. Expect: nothing changes, and the Edit menu's Undo label does not change (ruling 24).
+    Choose "Select / orbit" and press Escape; the tool radio stays on "Select / orbit".
+
+Where the code's labels corrected the spec's script: the spec's "Clear" is the "Clear" button in the
+Port regions block, not a viewport control; the spec's "Select Uniform/manual" is the
+"Discretization" combo entry "Uniform/manual"; the spec's "report Completed" has no such text in
+the window, the report reads "Geometry prepared. ..." (`window_app.cpp:2179`, `Completed` is the
+enum behind it); the spec's "refusal shown" is the line under the tool buttons
+(`plate_viewport.cpp:950`); "1 channel fed" is drawn under the port fields, not elsewhere.
+
+| Label the script quotes | Where it is in the code |
+| --- | --- |
+| "Load design preset", "Choose a design…", "Waterblock" | `ui/platelab/geometry_panel.cpp:307-310`; preset name `libs/app/src/app_state.cpp:1552` |
+| "Discretization", "Uniform/manual", "Adaptive" | `ui/platelab/controls_panel.cpp:1028`, `:1035-1037` |
+| "Refrigerant channels", "enable", "Port regions", "Auto-propose ports", "Clear" | `ui/platelab/controls_panel.cpp:194`, `:198`, `:418`, `:427`, `:447` |
+| "min x y z mm", "max x y z mm", "Outlet max x", "Outlet min x" | `ui/platelab/controls_panel.cpp:119-123` (the field ids `Inlet`/`Outlet` plus `min x`..`max z` at `:119-126`) |
+| "Select / orbit", "Place region", "Place load", "Place inlet", "Place outlet" | `ui/platelab/plate_viewport.cpp:917-920` |
+| The Place inlet / Place outlet hints | `ui/platelab/region_editor_model.cpp:497-501` |
+| "Inlet placed. Prepare or run to check that it feeds a channel." and the Outlet twin | `ui/platelab/port_placement_model.cpp:124-126` |
+| "No cavity under this point. Pick a face over a channel." | `libs/app/src/plate_geometry.cpp:134` |
+| "Undo Place inlet" / "Undo Place outlet", "Undo Edit outlet port" | `port_placement_model.cpp:41` (`portEditLabel`), `plate_panel_model.cpp:621`; "Undo " + label at `window_app.cpp:2595` |
+| Edit, "Redo", Ctrl+Z, Ctrl+Y, File, "Save", "Open...", "Open Recent" | `window_app.cpp:2516-2524`, `:2547`, `:2582-2598`; top bar `ui/top_bar.cpp:131` |
+| "Prepare / check Adaptive", "Preparation report (current inputs)", "Geometry prepared. ..." | `window_app.cpp:2166`, `:2173`, `:2179-2180` |
+| "Prepare / check Adaptive: both ports feed the channels." | `port_placement_model.cpp:303` |
+| "1 channel fed" | `port_placement_model.cpp:215` |
+| "Run plate sim" | `ui/platelab/controls_panel.cpp:1284` |
+| "Total ΔP" | `ui/platelab/results_panel_model.cpp:131` |
+
+Not verified here: every step of the script (no window was opened); that the Waterblock preset,
+after Clear and two picks, reads "1 channel fed" and runs without a port warning (the spec's
+expected result; `cryostudio::port_placement_model` and `app::plate_geometry` cover the logic
+headlessly, which this step did not re-run); the line numbers in the table (they were read at
+the commit before the evidence commit). Step 2's Edit label and step 10's refusal wording were
+not read from source: step 2 asserts none, and step 10 says "a warning line says the value is
+refused" for the text in `plate_panel_model.cpp` (`withPortField`'s `reject`).
