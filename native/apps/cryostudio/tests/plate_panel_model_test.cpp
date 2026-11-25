@@ -1431,8 +1431,10 @@ int main() {
   {
     cryo::app::PlateChannelsUI channels;
     channels.enabled = true;
-    channels.inlet = cryo::PortBox{{0.0015, 0, 0}, {0.004, 0.02, 0.008}};
-    channels.outlet = cryo::PortBox{{0.056, 0, 0}, {0.0585, 0.02, 0.008}};
+    // emplace, not assignment: GCC 16.1 with -Werror=maybe-uninitialized (2026-11-25) rejects an
+    // assignment into a disengaged optional<PortRegion> (a false positive in <variant>).
+    channels.inlet.emplace(cryo::PortBox{{0.0015, 0, 0}, {0.004, 0.02, 0.008}});
+    channels.outlet.emplace(cryo::PortBox{{0.056, 0, 0}, {0.0585, 0.02, 0.008}});
     const auto fields = [](const ChannelsCardPresentation& p) {
       return std::array<bool, 11>{p.isFlooded, p.isBath, p.isSinglePhase, p.isSupercritical,
                                   p.showMissingMeshHint, p.showSourceMissingHint,

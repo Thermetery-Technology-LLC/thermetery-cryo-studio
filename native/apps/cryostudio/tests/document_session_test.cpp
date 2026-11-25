@@ -629,7 +629,11 @@ void damagedRecentFiles(const std::filesystem::path& root) {
   {  // a partly valid list keeps its valid entries
     const auto state = root / "partial-state";
     fs::create_directories(state);
-    std::string text = "[" + nlohmann::json(utf8(first)).dump() + ",\"" + utf8(root) +
+    // The folder goes in as JSON text (escaped: on Windows it holds backslashes), without its closing
+    // quote; the rest of the entry, with a raw 0xff byte that dump() would refuse, is appended by hand.
+    std::string openEntry = nlohmann::json(utf8(root)).dump();
+    openEntry.pop_back();
+    std::string text = "[" + nlohmann::json(utf8(first)).dump() + "," + openEntry +
                        "/bad\xff.json\",7,null,\"relative.json\"," +
                        nlohmann::json(utf8(second)).dump() + "]";
     std::ofstream(state / "recent.json", std::ios::binary) << text;
@@ -637,15 +641,20 @@ void damagedRecentFiles(const std::filesystem::path& root) {
     recent.load(state);
     check(recent.paths() == std::vector<std::string>{utf8(first), utf8(second)},
           "one invalid UTF-8 entry, a number, null and a relative path drop only themselves");
-    std::ofstream(state / "recent.json", std::ios::binary) << "[\"" << utf8(first) << "\",\"\xc0\xaf\"]";
+    std::ofstream(state / "recent.json", std::ios::binary)
+        << "[" << nlohmann::json(utf8(first)).dump() << ",\"\xc0\xaf\"]";
     recent.load(state);
     check(recent.paths() == std::vector<std::string>{utf8(first)}, "an overlong UTF-8 entry is dropped");
     // A genuine U+FFFD in a valid UTF-8 file is a real path character and survives a round trip.
+    // The file holds the path with a forward slash; the loader returns it through lexically_normal and
+    // make_preferred, so the expectation is the same path built by std::filesystem (the platform's
+    // separator), through the same utf8() helper as the other cases.
     const std::string withReplacement = utf8(root) + "/odd-\xEF\xBF\xBD.json";
+    const std::string expectedReplacement = utf8(root / u8"odd-\uFFFD.json");
     std::ofstream(state / "recent.json", std::ios::binary)
         << nlohmann::json::array({withReplacement}).dump();
     recent.load(state);
-    check(recent.paths() == std::vector<std::string>{withReplacement},
+    check(recent.paths() == std::vector<std::string>{expectedReplacement},
           "a genuine U+FFFD in valid UTF-8 is kept, not dropped as repair debris");
   }
 
