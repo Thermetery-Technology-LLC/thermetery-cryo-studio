@@ -228,8 +228,9 @@ additive-only within an epic. Bench/measured-data comparisons run through
   below are a list: later steps add their sentences to it, not a second block.
   - The document key. `AppState::documentKey()` is one canonical JSON string of what
     `serializeDesign` writes, in four named sections: graph (`graph_io::graphKey`, positions in),
-    ambient, workshop (`graph_io::workshopSectionToOjson`) and plate (`plateDocumentKey`). The
-    design is modified when its key differs from the key at the last save or load:
+    ambient, workshop (`graph_io::workshopSectionToOjson`) and plate (`plateDocumentKey`; the
+    plate geometry enters as a pointer token, not as its triangles). The design is modified
+    when its key differs from the key at the last save or load:
     `documentDirty()` compares the two, `markDocumentSaved()` takes the key (`loadDesign` and
     `newDesign` call it, and the shell calls it after a successful save) and
     `markDocumentUnsaved()` forgets it. Modified is a comparison of values, never a flag a
@@ -259,6 +260,9 @@ additive-only within an epic. Bench/measured-data comparisons run through
     design reads modified; that is the key doing its job, not the writer's.
   - The run history sidecar (`<design path>.cryoruns`, `cryo/app/run_record.hpp`) is outside
     the design file and outside the document key. Writing it never makes the design modified.
+  - A label quoted in `docs/user` is checked against the native sources by
+    `cryostudio::help_docs`: every bold span in a guide must be a string literal in the app.
+    A change to such a label updates the guide in the same commit, or the test fails.
   - Channel ports are plate-local. `ChannelFlowSpec` inlet and outlet are metres from the plate
     mesh's bounding-box minimum, in every writer (typed fields, click-to-place, the carry on hide
     and show). Every solve resolves them through `resolveChannelPorts` (`libs/plate`,

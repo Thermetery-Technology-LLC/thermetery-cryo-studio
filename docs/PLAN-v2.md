@@ -1669,7 +1669,7 @@ acts in another view, a depth of 64 steps) and, from [PLAN-E17-kickoff.md](PLAN-
 [e17-document-workflow-status.md](design/e17-document-workflow-status.md). The web app gets no undo
 (D-E17-2, spec 1B question 5; the web was then frozen the same day, ruling 45). In the native app
 the silent replacement onto an occupied port (HVJ-04) is now reversible by undo; the prompt before
-replacing a port is deferred to phase 3.
+replacing a port is deferred to phase 3 (D-E17-11, spec 1B question 1).
 
 **One history.** The native app has a single `DocumentHistory` for the design. A snapshot holds
 five slices: graph, ambient, Workshop (part transforms and tube routes), plate, and a companion

@@ -42,9 +42,7 @@ The **Results** card is in the right column, under the **Loads** card.
 - Under the **Refrigerant channels** sub-heading: **Plate duty** is the heat the water removes, **Convergence** should read **converged**, "Total ΔP" is the channel pressure drop and **Mixed exit T** is the outlet water temperature.
 - **Resolution check** reads **budget exhausted** for this template, not **target met**. Treat the temperature field as an estimate.
 
-Hand check: all 200 W leave in the water, which warms by
-
-`\Delta T = \frac{Q}{\dot{m}\,c_p} = \frac{200\ \mathrm{W}}{0.020\ \mathrm{kg/s} \times 4180\ \mathrm{J/(kg\,K)}} \approx 2.4\ \mathrm{K}`
+Hand check: all 200 W leave in the water. Its temperature rise is the power divided by the mass flow times the specific heat of water: 200 W ÷ (0.020 kg/s × 4180 J/(kg·K)), which is about 2.4 K.
 
 **Mixed exit T** should therefore read about 29.2 °C, and **Plate duty** should read 200 W, within 0.4 W. If either is far off, report it (section 5).
 

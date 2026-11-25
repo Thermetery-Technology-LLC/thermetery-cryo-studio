@@ -49,7 +49,7 @@ copy has a single place to read from.
   `--run-plate` solves read ports from the plate's bounding-box minimum, with the E1, E7-SP and
   E7-SC engine versions bumped on both engines) is the entry "Coolant ports now land where they are
   drawn..." below and is not repeated here; the native single-phase version has since moved again
-  to `e7-sp-native-1.1.0` (the single-phase entry above). The web app is frozen and gets none of
+  to `e7-sp-native-1.1.0` (the single-phase entry below). The web app is frozen and gets none of
   this.
 
 - **The web app is frozen (E17 W1, web app only).** The owner froze the web app on 2026-11-24:
