@@ -12,7 +12,7 @@
 
 namespace {
 int failures = 0;
-void check(bool condition, const std::string& message) {
+[[maybe_unused]] void check(bool condition, const std::string& message) {
   if (!condition) {
     ++failures;
     std::fprintf(stderr, "FAIL: %s\n", message.c_str());

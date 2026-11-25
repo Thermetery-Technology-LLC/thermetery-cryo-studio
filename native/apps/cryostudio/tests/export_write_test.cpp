@@ -45,7 +45,7 @@ std::string readAll(const fs::path& p) {
   return text.str();
 }
 
-void writePlain(const fs::path& p, const std::string& bytes) {
+[[maybe_unused]] void writePlain(const fs::path& p, const std::string& bytes) {
   std::ofstream out(p, std::ios::binary);
   out << bytes;
 }
