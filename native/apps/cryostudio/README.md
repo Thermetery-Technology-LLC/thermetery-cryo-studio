@@ -166,7 +166,9 @@ act on the item reads plain **Undo** or **Redo** and is disabled. The names come
 `Connect <part> to <part>`, `Edit ambient`, `Insert waypoint`, `Move tube route`,
 `Delete waypoint`, `Delete tube`, `Change tube gauge`, `Place inlet`, `Place outlet`,
 `Edit inlet port`, `Edit outlet port`, `New cold plate`, `Edit cold plate`, `Detach cold plate`,
-`Regenerate cold plate`, `Edit pump`, `Edit loop lines`, `Edit chiller`, `Apply plate to loop`,
+`Regenerate cold plate`, `Edit coolant`, `Add pump`, `Edit pump`, `Add supply line`,
+`Remove supply line`, `Add return line`, `Remove return line`, `Edit loop lines`,
+`Enable chiller loop`, `Disable chiller loop`, `Edit chiller`, `Apply plate to loop`,
 `Apply plate loop to loop` and `Apply secondary loop to evaporator`, with the part name in
 lower case ("condenser", "cold plate"). A Plate Lab change that has no name of its own is called
 `Plate edit`.

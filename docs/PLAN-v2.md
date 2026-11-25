@@ -1663,12 +1663,13 @@ native home before anything is deleted.
 ## Amendment 2026-11-24 — E17 1B: one undo history for the whole design
 
 E17, milestone β, spec 1B ([1B-undo-and-redo-in-every-view.md](specs/1B-undo-and-redo-in-every-view.md)),
-steps 1B.1 to 1B.5 built and 1B.6 (this amendment). Decisions cited: D-E17-3 (a notice when undo
+steps 1B.1 to 1B.5 built and 1B.6 (this amendment). Decisions cited: D-E17-2 (web scope) and D-E17-3 (a notice when undo
 acts in another view, a depth of 64 steps) and, from [PLAN-E17-kickoff.md](PLAN-E17-kickoff.md),
 [F] rulings 32, 35, 37 and 38. The evidence is in
 [e17-document-workflow-status.md](design/e17-document-workflow-status.md). The web app gets no undo
-(it was frozen the same day, ruling 45), so the silent replacement onto an occupied port (HVJ-04)
-is fixed in the native app only.
+(D-E17-2, spec 1B question 5; the web was then frozen the same day, ruling 45). In the native app
+the silent replacement onto an occupied port (HVJ-04) is now reversible by undo; the prompt before
+replacing a port is deferred to phase 3.
 
 **One history.** The native app has a single `DocumentHistory` for the design. A snapshot holds
 five slices: graph, ambient, Workshop (part transforms and tube routes), plate, and a companion
