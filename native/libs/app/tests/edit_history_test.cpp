@@ -1114,19 +1114,24 @@ TriangleMesh boxMesh(double x1, double y1, double z1) {
   return m;
 }
 
-// Case 3: a mesh import undone across a save. After the save the backing document's
-// plate.geometry belongs to the new mesh while the restored model holds the old one: the
-// restore keeps that geometry object in its place and the next save rewrites its owned members
-// (positions, sourceName, ...) from the restored mesh, so S0 comes back, the geometry object's
-// own unknown key and a source's unknown key included.
+// Case 3: a mesh import undone across a save. The design is a generated cold plate whose
+// generator block, geometry object and heat source each carry a key this build does not model;
+// the import replaces the mesh and drops the generator block (clear-on-replace, E18 2A.3).
+// After the save the backing document's plate.geometry belongs to the new mesh while the
+// restored model holds the old one: the restore keeps that geometry object in its place and the
+// next save rewrites its owned members (positions, sourceName, ...) from the restored mesh, so S0
+// comes back with all three unknown keys.
 void testMeshImportUndoneAcrossSave() {
   std::string file;
   {
     AppState a;
-    a.importPlateMesh(std::make_shared<const TriangleMesh>(boxMesh(0.04, 0.03, 0.01)), "base.stl");
+    a.newDesign(PlateCreationPolicy::NativeQualifiedDefaults);
+    a.createColdPlate(cryo::plate::ColdPlatePattern::Parallel);
     ojson d = ojson::parse(a.serializeDesign());
-    if (!d["plate"].contains("geometry") || !d["plate"]["geometry"].is_object())
-      fail("U1 case 3: the design carries plate.geometry", "");
+    if (!d["plate"].contains("geometry") || !d["plate"]["geometry"].is_object() ||
+        !d["plate"].contains("generator"))
+      fail("U1 case 3: the design carries plate.geometry and plate.generator", "");
+    d["plate"]["generator"]["vendorNote"] = "keep-generator";
     d["plate"]["geometry"]["vendorGeom"] = "keep-geometry";
     d["plate"]["load"]["sources"][0]["vendorTag"] = "keep-source";
     file = d.dump(2);
@@ -1135,23 +1140,27 @@ void testMeshImportUndoneAcrossSave() {
   const auto r = s.loadDesign(file);
   if (!r.ok) fail("U1 case 3: design loads", r.error);
   const std::string s0 = s.serializeDesign();
-  check(s0.find("keep-geometry") != std::string::npos && s0.find("keep-source") != std::string::npos,
-        "U1 case 3: S0 keeps both unknown keys");
+  check(s0.find("keep-geometry") != std::string::npos && s0.find("keep-source") != std::string::npos &&
+            s0.find("keep-generator") != std::string::npos,
+        "U1 case 3: S0 keeps the three unknown keys");
   const auto oldMesh = s.plate.rawImport ? s.plate.rawImport : s.plate.mesh;
 
   s.beginDocumentEdit();
   s.importPlateMesh(std::make_shared<const TriangleMesh>(boxMesh(0.05, 0.02, 0.012)), "other.stl");
   check(s.commitDocumentEdit(), "U1 case 3: the import commits a step");
   const std::string s1 = s.serializeDesign();
-  check(s1 != s0 && s1.find("other.stl") != std::string::npos,
-        "U1 case 3: the save after the import writes the new geometry");
+  check(s1 != s0 && s1.find("other.stl") != std::string::npos && s1.find("keep-generator") == std::string::npos,
+        "U1 case 3: the save after the import writes the new geometry and no generator block");
 
   s.beginDocumentEdit();
   s.undoEdit();
   const auto restored = s.plate.rawImport ? s.plate.rawImport : s.plate.mesh;
   check(restored == oldMesh, "U1 case 3: undo restores the old mesh (shared, not copied)");
+  check(s.plate.generator.has_value(), "U1 case 3: undo brings the generator block back");
   const std::string afterUndo = s.serializeDesign();
   check(afterUndo == s0, "U1 case 3: the save after the undo equals S0 byte for byte");
+  check(afterUndo.find("keep-generator") != std::string::npos,
+        "U1 case 3: ... with the generator block's unknown key");
   s.redoEdit();
   check(s.serializeDesign() == s1, "U1 case 3: redo equals the save after the import");
   s.undoEdit();

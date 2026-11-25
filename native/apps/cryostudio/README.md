@@ -186,7 +186,10 @@ design.
 
 An undo restores the design to exactly what it was, including the parts of the design file the
 app does not model: delete a part, save, undo and save again, and the second file is the first
-file byte for byte. If you undo back to the state of your last save, the design reads as
+file byte for byte. The same holds in Plate Lab: a heat source you delete or a cold plate you
+detach comes back with every key the file gave it, and an undone STL import writes the old
+geometry again. A save that fails leaves the design as it was: the undo history and the next
+save behave as if it had not been tried. If you undo back to the state of your last save, the design reads as
 unmodified again; if you redo, it reads modified. Saving does not clear the history. Builder keeps
 its pan and zoom through a restore, and a Workshop restore resets the gesture in progress.
 

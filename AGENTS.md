@@ -245,15 +245,26 @@ additive-only within an epic. Bench/measured-data comparisons run through
     plate joins a named section of `documentKey`, with its writer in `serializeDesign`. A field
     in neither place is not saved, not compared and not undone. The same change adds a row to the
     mutation-family test in `libs/app/tests/document_revision_test.cpp`, which holds
-    `documentDirty()` equal to `serializeDesign() != the bytes at the last save`.
+    `documentDirty()` equal to `serializeDesign() != the bytes at the last save` and makes each
+    row's edit inside a transaction, as the shell makes it, so that an edit which changes those
+    bytes must also be an undo step (`canUndo()`).
   - A user edit is marked where it is made. A mutator that carries out a user's edit calls
     `markUserEdit(label)` inside a document transaction (`beginDocumentEdit` to
     `commitDocumentEdit`, `cryo/app/app_state.hpp`). The label names the step ("Delete
     condenser"), the first label of a transaction wins, and outside a transaction the call does
     nothing, so headless paths record nothing. A commit pushes one undo step when a mark is set
-    and a slice changed by value, or when the authored plate changed; a change with no mark is
-    absorbed into the present state. A new user mutator marks itself, because an unmarked edit
-    merges silently into the next step.
+    and the graph, ambient or workshop changed by value, or when the authored plate changed,
+    mark or not; any other change is absorbed into the present state. A new user mutator marks
+    itself, because an unmarked edit merges silently into the next step.
+  - A write of document data advances its input revision. `commitDocumentEdit` compares the
+    graph and the plate by value only past a cheap gate: the graph when `cycleInputRevision`
+    moved or its node ids, positions or edge ids changed, the plate when `plateInputRevision`
+    moved or `samePlateMetadata` fails (`plateUnchangedCheap`). So every write of a persisted
+    plate field advances `plateInputRevision` (`markPlateInputChanged`), and every write of
+    graph data advances `cycleInputRevision`. Plate metadata that must not stale results (a
+    component name, the mesh name) joins `samePlateMetadata` instead. A marked write that does
+    neither is saved and reads modified, but it makes no undo step, and it is reverted together
+    with the next plate step.
   - `setGraph` and document replacement (`loadDesign`, `newDesign`) do not mark. `setGraph`
     replaces the graph in bulk and is not a user edit; a replacement of the document clears the
     undo history.
