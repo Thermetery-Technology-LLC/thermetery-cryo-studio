@@ -6999,6 +6999,35 @@ void run() {
             plateJson["voxelSize"]==.00025,
             "the Waterblock template's authored discretization JSON is exact (Uniform, no adaptive policy)",
             plateJson["discretization"].dump());
+      // E17 1D.9 (second part): the template authors a solid-cell cap of 1,200,000, twice the
+      // default, and no total-cell cap. A design created from it round-trips with the cap: saved
+      // (the key), read back, compared clean by the document key, and an edit of it is undone.
+      check(preset.plate.maxSolidCells==std::optional<int64_t>(1'200'000) && !preset.plate.maxTotalCells &&
+            plateJson.contains("maxSolidCells") && plateJson["maxSolidCells"]==1200000 &&
+            !plateJson.contains("maxTotalCells"),
+            "the Waterblock template authors maxSolidCells 1,200,000 and no total-cell cap",
+            plateJson.value("maxSolidCells",nlohmann::json()).dump());
+      const auto input=preset.plateInput();
+      check(input && input->maxSolidCells==std::optional<int64_t>(1'200'000) && !input->maxTotalCells,
+            "the Waterblock template's solver input carries the authored solid-cell cap");
+      const std::string bytes=preset.serializeDesign();
+      AppState reopened;
+      check(reopened.loadDesign(bytes).ok && reopened.plate.maxSolidCells==std::optional<int64_t>(1'200'000) &&
+            !reopened.plate.maxTotalCells && reopened.serializeDesign()==bytes && !reopened.documentDirty() &&
+            reopened.plate.voxelSize==.00025,
+            "a design created from the Waterblock template round-trips with its solid-cell cap");
+      reopened.beginPlateEdit();
+      reopened.plate.maxSolidCells.reset();
+      reopened.markPlateInputChanged();
+      check(reopened.commitPlateEdit() && reopened.documentDirty(),
+            "removing the template's solid-cell cap is a plate edit that reads modified");
+      check(reopened.undoPlateEdit() && reopened.plate.maxSolidCells==std::optional<int64_t>(1'200'000) &&
+            !reopened.documentDirty() && reopened.serializeDesign()==bytes,
+            "undo restores the template's solid-cell cap and reads clean");
+      // Any other preset leaves the caps as the state held them (the template sets only its own).
+      AppState other;other.loadPlateDesignPreset("ln2-pot",PlateCreationPolicy::NativeQualifiedDefaults);
+      check(!other.plate.maxSolidCells && !other.plate.maxTotalCells,
+            "a non-Waterblock template as created authors no cell cap");
     }
     for(const auto* id:{"tec-cold-plate","thermetery-2hp-404a-14900k-jet","sco2-block"}) {
       AppState preset;preset.loadPlateDesignPreset(id,PlateCreationPolicy::NativeQualifiedDefaults);

@@ -5,13 +5,16 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <variant>
+#include <vector>
 
 #include "cryo/app/app_state.hpp"  // E12ε F7 — the warning-only footprint's save→reload round trip
 #include "cryo/coolant_table.hpp"  // E15: coolantLibrary() — the bath-parity default-label pin
 #include "cryo/plate/cold_plate_generator.hpp"  // E18 2A.4: test 7
 #include "cryo/plate/contact_materials.hpp"
+#include "cryo/plate/voxelize.hpp"  // E17 1D.9: MAX_TOTAL_CELLS / MAX_SOLID_CELLS, the active caps
 
 #include <nlohmann/json.hpp>
 #include "ui/platelab/plate_lab_view_model.hpp"
@@ -1674,6 +1677,67 @@ int main() {
     check(coldPlateEditOutcome(unreadable, storedSpec) == ColdPlateEditOutcome::Apply &&
               coldPlateEditOutcome(std::nullopt, storedSpec) == ColdPlateEditOutcome::Apply,
           "2A.4: without a readable block nothing is judged unchanged");
+  }
+
+  // E17 1D.9 (second part; E17 ruling 48, the owner's rule that a template's defaults do not greet
+  // the user with a warning): every plate template the app offers (each plate design preset, as
+  // the Geometry panel creates it, and both cold plate patterns), when created Uniform, shows no
+  // cap note on its grid line: the estimate at the authored voxel size against the active caps,
+  // exactly as the Voxel size block of controls_panel.cpp computes it.
+  {
+    struct Created {
+      std::string id;
+      cryo::app::AppState app{cryo::app::PlateCreationPolicy::NativeQualifiedDefaults};
+    };
+    std::vector<std::unique_ptr<Created>> templates;
+    for (const cryo::app::PlateDesignPreset& preset : cryo::app::plateDesignPresets()) {
+      auto t = std::make_unique<Created>();
+      t->id = preset.id;
+      t->app.loadPlateDesignPreset(preset.id, cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+      templates.push_back(std::move(t));
+    }
+    for (const auto pattern :
+         {cryo::plate::ColdPlatePattern::Parallel, cryo::plate::ColdPlatePattern::Serpentine}) {
+      auto t = std::make_unique<Created>();
+      t->id = pattern == cryo::plate::ColdPlatePattern::Parallel ? "cold-plate-parallel"
+                                                                 : "cold-plate-serpentine";
+      t->app.createColdPlate(pattern);
+      templates.push_back(std::move(t));
+    }
+    int uniformTemplates = 0;
+    bool waterblockSeen = false, parallelSeen = false;
+    for (const auto& t : templates) {
+      const cryo::app::PlateLabState& plate = t->app.plate;
+      if (!plateDiscretizationPresentation(plate.discretization).uniformControls) continue;
+      ++uniformTemplates;
+      waterblockSeen = waterblockSeen || t->id == "waterblock";
+      parallelSeen = parallelSeen || t->id == "cold-plate-parallel";
+      const std::optional<double> estimate = estimateGridCells(plate.meshBounds, plate.voxelSize);
+      const int64_t totalCap = plate.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS);
+      const int64_t solidCap = plate.maxSolidCells.value_or(cryo::plate::MAX_SOLID_CELLS);
+      const std::optional<std::string> note =
+          estimate ? gridCellCapNote(*estimate, totalCap, solidCap) : std::nullopt;
+      std::cout << "1D.9 template " << t->id << ": Uniform voxel " << plate.voxelSize * 1e3
+                << " mm, grid estimate " << estimate.value_or(-1) << " cells, caps " << totalCap
+                << "/" << solidCap << ", cap note [" << note.value_or("") << "]\n";
+      check(estimate.has_value(), "1D.9: the Uniform template " + t->id + " has a grid estimate");
+      check(!note.has_value(), "1D.9: the Uniform template " + t->id +
+                                   " as created shows no cap note (" + note.value_or("") + ")");
+    }
+    check(waterblockSeen && parallelSeen && uniformTemplates >= 3,
+          "1D.9: the Waterblock, the parallel and the serpentine cold plates are among the Uniform "
+          "templates checked");
+    // The advisor's offer card on the two templates of this step, as created (item C's audit).
+    for (const auto& t : templates) {
+      if (t->id != "waterblock" && t->id != "cold-plate-parallel") continue;
+      const VoxelAdvisorCard card =
+          voxelAdvisorCard(t->app.plate, t->app.plateInputRevision, std::nullopt);
+      std::cout << "1D.9 voxelAdvisorCard " << t->id << ": visible=" << card.visible
+                << " question=[" << card.question << "] capLine=[" << card.capLine.value_or("")
+                << "]\n";
+      check(!card.visible, "1D.9: the voxel advisor offers no other size on " + t->id +
+                               " as created (" + card.question + ")");
+    }
   }
 
   if (failures != 0) {

@@ -11,7 +11,7 @@
 #include <thread>
 #include <vector>
 
-#include "cryo/app/app_state.hpp"  // E18 2B.5: the Adaptive Waterblock preset (CoolProp-free)
+#include "cryo/app/app_state.hpp"  // E18 2B.5: the Waterblock preset with an explicit Adaptive policy (CoolProp-free)
 #include "cryo/app/engine_coordinator.hpp"
 #include "cryo/plate/adaptive_channels.hpp"  // E18 2B.5: solveAdaptiveChannels' refusal code
 #include "cryo/plate/adaptive_plate.hpp"

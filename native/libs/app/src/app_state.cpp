@@ -1811,6 +1811,13 @@ std::shared_ptr<PlateSimResult> voidClassificationRefusal(std::string error) {
 // E17 1D.9 ([F] ruling 52): the Waterblock template's Uniform voxel size, m. Its 542,720 solid
 // voxels sit about 10% under the default solid cap of 600,000 (voxelize.hpp MAX_SOLID_CELLS).
 constexpr double kWaterblockTemplateVoxelSize = 0.25e-3;
+// E17 1D.9: the Waterblock template's authored solid-cell cap, twice MAX_SOLID_CELLS. D-V4-7
+// (docs/PLAN-v0.4-batch.md) records the 600,000 default as a latency guard of the web era, not a
+// correctness limit. The template's measured run at 542,720 solid voxels takes about 2 s; with the
+// default cap it sits 10% under it and its own grid note (a 240 x 80 x 32 = 614,400-cell box) warns
+// that it may exceed the cap. The template does not depend on the raised cap: its first run is
+// also accepted at the default (cryostudio::e16_defaults).
+constexpr int64_t kWaterblockTemplateMaxSolidCells = 1'200'000;
 
 // loadPlateDesignPreset (plateSlice.ts): seed mesh (via setPlateMesh — clears the stale result +
 // resets import state, one revision bump) then the plate config + channels-UI bath keys. Unknown
@@ -1914,8 +1921,12 @@ void AppState::loadPlateDesignPreset(const std::string& id,PlateCreationPolicy c
       plate.discretization=method.discretization;plate.creationMethodNotice=method.notice;
       // E17 1D.9 ([F] ruling 52): the Waterblock template runs Uniform at 0.25 mm. Set before the
       // void-classification guard below, which then checks the cavity at the size that will run.
-      if(id=="waterblock" && plate.discretization->mode==DiscretizationMode::Uniform)
+      // Its solid-cell cap is authored beside the voxel size (saved present-iff-set, part of the
+      // document key and of the undo snapshot like any user-set cap).
+      if(id=="waterblock" && plate.discretization->mode==DiscretizationMode::Uniform) {
         plate.voxelSize=kWaterblockTemplateVoxelSize;
+        plate.maxSolidCells=kWaterblockTemplateMaxSolidCells;
+      }
     } else {
       plate.discretization=DiscretizationSpec{1,DiscretizationMode::Uniform,std::nullopt};
       plate.creationMethodNotice="This new template uses Uniform/manual: geometry is unresolved; review its physical assignments.";

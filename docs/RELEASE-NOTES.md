@@ -13,8 +13,8 @@ copy has a single place to read from.
   only).** A new design from the Waterblock template is now created with Uniform/manual at a
   voxel size of 0.25 mm, and a new parallel cold plate (**New cold plate**, then **Parallel**)
   with Uniform/manual at 0.5 mm, as the serpentine plate already was. Neither carries an Adaptive
-  policy. The first run takes 2 to 3 s here, against about 30 s (Waterblock) and 110 s (parallel
-  plate) before, and ends with no resolution warning. It ends without one only because a Uniform
+  policy. The first run takes 2 to 3 s on the Linux aarch64 build machine, against about 30 s
+  (Waterblock) and 110 s (parallel plate) before, and ends with no resolution warning. It ends without one only because a Uniform
   run has no Resolution check, and the template's notice under **Discretization** says so. The
   notice also gives the measured accuracy of the peak: the Waterblock's is about 0.2 K below a run
   at 0.125 mm and the parallel plate's about 0.15 K below a run at 0.25 mm, and neither finer run
@@ -27,7 +27,13 @@ copy has a single place to read from.
   template's first run ends without a resolution warning: the 2hp single-stage 404A + 14900K die
   template stays in the list with its warning until the refinement request budget is reworked.
   Its first run does not meet the Resolution check, because refinement stops on the request
-  budget, so its temperatures are indicative.
+  budget, so its temperatures are indicative. The Waterblock template also sets **Solid cell
+  cap** to 1,200,000, twice the default of 600,000, which is a latency guard and not a
+  correctness limit: at 0.25 mm the Waterblock has 542,720 solid voxels, so with the default cap
+  its grid line warned that it might exceed the cap, and a block with about 10% more solid
+  voxels was refused. Its
+  first run is accepted at the default cap too. Under **Voxel size**, the caution "Voxels under
+  0.5 mm can make the solve very slow." is gone: the grid line and its cap note give the cost.
 
 - **The four bath templates meet the Resolution check on their first run (E17 1D.8, native app
   only; the Adaptive algorithm version moves to `adaptive-hmm-0.1.2`).** A new design from the

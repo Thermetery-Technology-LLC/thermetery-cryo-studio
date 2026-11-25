@@ -1098,10 +1098,10 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
       plate.voxelSize = cryo::app::fromMm(*v);
       inputChanged = true;
     }
+    // E17 1D.9: no fixed-size slowness caution (it warned on the Waterblock template's own 0.25 mm,
+    // which solves in about 2 s). The grid line and its cap note below carry the cost.
     if (!std::isfinite(voxelMm) || voxelMm <= 0.0)
       warnText("Voxel size must be greater than 0 mm.");
-    else if (voxelMm < 0.5)
-      warnText("Voxels under 0.5 mm can make the solve very slow.");
     if (const std::optional<double> cellEstimate =
             estimateGridCells(plate.meshBounds, plate.voxelSize)) {
       std::string note = "grid ≈ " + formatGridCells(*cellEstimate) + " cells";
