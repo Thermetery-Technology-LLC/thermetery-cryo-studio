@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <iterator>
 #include <set>
 #include <utility>
 
@@ -34,14 +35,18 @@ void forEachState(const DocumentHistory& h, Visit&& visit) {
 
 using ojson = nlohmann::ordered_json;
 
-// The doc companion's subtrees, by top-level key.
-constexpr const char* kDocKeys[] = {"nodes", "edges", "workshop"};
+// The doc companion's subtrees, by top-level key. "plate" (1B.7) is held without the value of
+// plate.geometry: see DocSlice.
+constexpr const char* kDocKeys[] = {"nodes", "edges", "workshop", "plate"};
+constexpr std::size_t kDocParts = std::size(kDocKeys);
+constexpr std::size_t kPlatePart = 3;
+constexpr const char* kGeometryKey = "geometry";
 
 const std::optional<ojson>& docPart(const DocSlice& s, std::size_t i) {
-  return i == 0 ? s.nodes : (i == 1 ? s.edges : s.workshop);
+  return i == 0 ? s.nodes : (i == 1 ? s.edges : (i == 2 ? s.workshop : s.plate));
 }
 std::optional<ojson>& docPart(DocSlice& s, std::size_t i) {
-  return i == 0 ? s.nodes : (i == 1 ? s.edges : s.workshop);
+  return i == 0 ? s.nodes : (i == 1 ? s.edges : (i == 2 ? s.workshop : s.plate));
 }
 
 // Byte estimate of one JSON value: the value cells, string payloads and object keys.
@@ -262,37 +267,79 @@ std::size_t estimatePlateBytes(const PlateLabState& p) {
   return bytes;
 }
 
+// The plate subtree as the companion holds it (1B.7): every member in its place, the value of
+// "geometry" replaced by null. Only the members other than the geometry are copied.
+ojson plateWithoutGeometry(const ojson& plate) {
+  if (!plate.is_object() || !plate.contains(kGeometryKey)) return plate;
+  ojson out = ojson::object();
+  for (auto it = plate.begin(); it != plate.end(); ++it)
+    out[it.key()] = it.key() == kGeometryKey ? ojson(nullptr) : it.value();
+  return out;
+}
+
+// sameJsonExact for the plate part: the geometry member must sit at the same position, its value
+// is not compared (the slice does not hold it).
+bool samePlateExact(const ojson& slicePlate, const ojson& plate) {
+  if (!slicePlate.is_object() || !plate.is_object()) return sameJsonExact(slicePlate, plate);
+  if (slicePlate.size() != plate.size()) return false;
+  auto ia = slicePlate.begin();
+  auto ib = plate.begin();
+  for (; ia != slicePlate.end(); ++ia, ++ib) {
+    if (ia.key() != ib.key()) return false;
+    if (ia.key() == kGeometryKey) continue;
+    if (!sameJsonExact(ia.value(), ib.value())) return false;
+  }
+  return true;
+}
+
 std::shared_ptr<const DocSlice> captureDocSlice(const ojson& document) {
   auto slice = std::make_shared<DocSlice>();
   std::size_t bytes = sizeof(DocSlice);
-  for (std::size_t i = 0; i < 3; ++i) {
+  for (std::size_t i = 0; i < kDocParts; ++i) {
     auto it = document.find(kDocKeys[i]);
     if (it == document.end()) continue;
-    docPart(*slice, i) = *it;
-    bytes += jsonBytes(*it);
+    std::optional<ojson>& part = docPart(*slice, i);
+    part = i == kPlatePart ? plateWithoutGeometry(*it) : *it;
+    bytes += jsonBytes(*part);  // the plate without its geometry: the mesh has its own budget
   }
   slice->bytes = bytes;
   return slice;
 }
 
 bool sameDocSlice(const DocSlice& slice, const ojson& document) {
-  for (std::size_t i = 0; i < 3; ++i) {
+  for (std::size_t i = 0; i < kDocParts; ++i) {
     const std::optional<ojson>& part = docPart(slice, i);
     auto it = document.find(kDocKeys[i]);
     if ((it == document.end()) != !part.has_value()) return false;
-    if (part && !sameJsonExact(*part, *it)) return false;
+    if (!part) continue;
+    if (i == kPlatePart ? !samePlateExact(*part, *it) : !sameJsonExact(*part, *it)) return false;
   }
   return true;
 }
 
 void writeBackDocSlice(const DocSlice& slice, ojson& document) {
-  for (std::size_t i = 0; i < 3; ++i) {
+  for (std::size_t i = 0; i < kDocParts; ++i) {
     const std::optional<ojson>& part = docPart(slice, i);
-    if (part) {
-      document[kDocKeys[i]] = *part;  // an existing key keeps its place in the ordered object
-    } else {
+    if (!part) {
       document.erase(kDocKeys[i]);
+      continue;
     }
+    if (i != kPlatePart) {
+      document[kDocKeys[i]] = *part;  // an existing key keeps its place in the ordered object
+      continue;
+    }
+    // The plate: the slice's members, with the geometry the document holds now moved into the
+    // placeholder (no copy). Without one the null stays, and serializeDesign writes the model's.
+    ojson plate = *part;
+    if (plate.is_object()) {
+      auto placeholder = plate.find(kGeometryKey);
+      auto current = document.find(kDocKeys[i]);
+      if (placeholder != plate.end() && current != document.end() && current->is_object()) {
+        auto geometry = current->find(kGeometryKey);
+        if (geometry != current->end()) *placeholder = std::move(*geometry);
+      }
+    }
+    document[kDocKeys[i]] = std::move(plate);
   }
 }
 

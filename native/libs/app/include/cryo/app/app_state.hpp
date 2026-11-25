@@ -44,6 +44,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -831,18 +832,25 @@ class AppState {
 
   // --- document edit history (E17 1B.1, spec 1B "Undo and redo in every view") ---
   // One linear history for the whole design (graph, ambient and plate slices, and since 1B.2
-  // the doc companion: the backing document's nodes, edges and workshop subtrees, copied only
-  // when docGeneration_ moved and written back on restore, so an undo returns the saved bytes;
-  // 1B.3 adds the workshop slice). The shell opens a transaction per frame and commits it when
+  // the doc companion: the backing document's nodes, edges and workshop subtrees, and since
+  // 1B.7 its plate subtree without the geometry value, copied only when docGeneration_ moved
+  // and written back on restore, so an undo returns the saved bytes; 1B.3 adds the workshop
+  // slice). The shell opens a transaction per frame and commits it when
   // no gesture is in progress. Headless paths open none, so nothing records.
   //
   // Recording rule: user mutators call markUserEdit themselves (moveNode, deleteNode,
   // deleteEdge, onConnect, addPart, updateNodeData, setAmbient, and first thing in the three
   // apply methods); derived writers never do (setEdgeLine, setGraph, routeSync, writeback,
   // finishRun*, the Plate Lab load mirror into a linked cold plate). A commit pushes one step
-  // when a mark is set and a slice changed by value, or when the authored plate changed
-  // (samePlateAuthoring, the Plate Lab rule). Any other change refreshes the present state in
-  // place and pushes nothing.
+  // when a mark is set and the graph, ambient or workshop changed by value, or when the
+  // authored plate changed (samePlateAuthoring, the Plate Lab rule, mark or not). The graph and
+  // the plate are compared by value only past their cheap gates: the graph when
+  // cycleInputRevision moved or its node ids, positions or edge ids changed; the plate when
+  // plateInputRevision moved or samePlateMetadata fails. So every write of graph data advances
+  // cycleInputRevision and every write of a persisted plate field advances plateInputRevision
+  // (markPlateInputChanged), or joins samePlateMetadata (E17 1B.7, [F] ruling 49 H3). Any
+  // other change refreshes the present state in place and pushes nothing; a plate write that
+  // passes both plate gates is not even refreshed, and the next plate step's undo reverts it.
   //
   // History never feeds dirty: documentDirty() is the only dirty signal, and the history never
   // calls markDocumentSaved or markDocumentUnsaved. Every document replace (loadDesign,
@@ -1004,8 +1012,24 @@ class AppState {
   // --- persistence ---
   /// v5 design JSON via the DesignFile backing document: graph/ambient/plate/workshop
   /// patched in place (graph_io), untouched sections byte-preserved. Mirrors serializeDesign
-  /// key order.
+  /// key order. It PATCHES doc_ and advances docGeneration_: call it only where the bytes are
+  /// the new saved file (a successful save, a CLI writing its output). A save that can fail goes
+  /// through writeDesignWith; anything else that only needs the bytes uses serializeDesignCopy.
   std::string serializeDesign() const;
+  /// E17 1B.7 ([F] ruling 49, K1): the bytes serializeDesign() would return now, made from a copy
+  /// of the backing document. doc_ and docGeneration_ are not touched, so the undo history and
+  /// every later save are exactly as if it had never run. 1A.4's autosave MUST use this and never
+  /// serializeDesign(): an autosave must never patch the backing document (it amends ruling 36
+  /// on that point). It still reads the state and doc_, so it runs on the UI thread, which hands
+  /// the bytes to the writer's worker (ruling 36).
+  std::string serializeDesignCopy() const;
+  /// E17 1B.7 (K1): serializeDesign() made transactional on the backing document. Patches a copy
+  /// of doc_, passes the bytes to `write`, and adopts the copy (doc_ and docGeneration_ then
+  /// stand as serializeDesign() leaves them) only when `write` returns true. When it returns
+  /// false or throws, doc_ and docGeneration_ are as they were, so documentDirty(), an undo and
+  /// the next save see no trace of the attempt. saveDesignFileAtomic saves through it. Returns
+  /// what `write` returned.
+  bool writeDesignWith(const std::function<bool(const std::string& bytes)>& write) const;
   struct LoadResult {
     bool ok{false};
     std::string error;

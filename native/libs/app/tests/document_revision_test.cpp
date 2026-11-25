@@ -10,6 +10,8 @@
 // guards on the key's own corner cases (geometry address reuse, non-finite values).
 // E18 2A.2 (spec 2A acceptance test 5): the plate.generator rows: a block in the family table, and
 // one changed generator field from a clean saved design, committed and undone.
+// E17 1B.7 ([F] ruling 49, H3): every row's edit is made inside a transaction as the shell makes
+// it, and the row asserts canUndo() too: a saved, modified edit is also an undo step.
 // ============================================================================================
 #include <array>
 #include <cmath>
@@ -25,6 +27,7 @@
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/demos.hpp"
 #include "cryo/app/graph_types.hpp"
+#include "cryo/app/loadmap.hpp"
 #include "cryo/plate/cold_plate_generator.hpp"
 #include "graph_io.hpp"
 #include "golden.hpp"
@@ -172,9 +175,14 @@ void testMutationFamilies() {
          }
        }},
       {"deleteEdge", true, true, [](AppState& s) { s.deleteEdge(s.edges.front().id); }},
-      {"clearGraph", true, true, [](AppState& s) { s.clearGraph(); }},
+      {"clearGraph", true, true,
+       [](AppState& s) {
+         s.markUserEdit("Clear graph");  // no shell path today: a caller making it an edit marks
+         s.clearGraph();
+       }},
       {"workshop route write", true, true,
        [](AppState& s) {
+         s.markUserEdit("Move tube route");  // as interaction.cpp marks before the store write
          TubeRoute r;
          r.waypoints = {{0.0, 0.1, 0.0}, {0.2, 0.1, 0.0}};
          r.gaugeId = "1/4";
@@ -184,6 +192,7 @@ void testMutationFamilies() {
       {"setAmbient", true, true, [](AppState& s) { s.setAmbient(305.5, std::nullopt); }},
       {"setEdgeLine", true, true,
        [](AppState& s) {
+         s.markUserEdit("Edit line");  // a derived writer: only a marking caller makes it a step
          LineSpec line;
          line.length = 1.25;
          line.innerDiameter = 0.008;
@@ -192,13 +201,20 @@ void testMutationFamilies() {
        }},
       {"workshop transform write", true, true,
        [](AppState& s) {
+         s.markUserEdit("Move part");  // interaction.cpp's Workshop drag mark
          setTransform(s.workshop, s.nodes.front().id, PartTransform{{0.4, 0.0, -0.1}, 1.25});
        }},
       {"workshop transform for a second node", true, true,
        [](AppState& s) {
+         s.markUserEdit("Move part");
          setTransform(s.workshop, s.nodes.back().id, PartTransform{{0.0, 0.0, 0.0}, 0.0});
        }},
-      {"load-rect edit", true, true, [](AppState& s) { s.plate.load.sources[0].power += 25; }},
+      {"load-rect edit", true, true,
+       [](AppState& s) {
+         std::vector<HeatSourceRect> next = s.plate.load.sources;  // window_app's store rule
+         next[0].power += 25;
+         applyLoadSources(s, std::move(next));
+       }},
       {"component rename", true, true,
        [](AppState& s) { s.plate.geometryComponentNames[1] = "Renamed chip"; }},
       {"importPlateMesh", false, true,
@@ -211,28 +227,37 @@ void testMutationFamilies() {
          sp.label = *s.plate.load.sources[0].label;
          sp.breakpoints = {{0.0, 0.0}, {5.0, 2000.0}};
          s.plate.transientProfiles = {sp};
+         s.markPlateInputChanged();  // profile_editor's rule
        }},
       {"plate.generator block", true, true,
        [](AppState& s) {
          s.plate.generator = ColdPlateGeneratorBlock{
              cryo::plate::defaultColdPlateSpec(cryo::plate::ColdPlatePattern::Serpentine), {}};
+         s.markPlateInputChanged();  // authored plate writes advance the revision
        }},
       {"plate.generator block kept verbatim", true, true,
        [](AppState& s) {
          s.plate.generator = ColdPlateGeneratorBlock{
              std::nullopt, R"({"kind":"coldPlate","version":99,"future":[1,2]})"};
+         s.markPlateInputChanged();
        }},
       {"plate.loop edit", true, true,
        [](AppState& s) {
          PlateLoopUI loop;
          loop.branches = 2;
          s.plate.loop = loop;
+         s.markPlateInputChanged();  // loop_panel's rule
        }},
-      {"voxelSize", true, true, [](AppState& s) { s.plate.voxelSize *= 2; }},
+      {"voxelSize", true, true,
+       [](AppState& s) {
+         s.plate.voxelSize *= 2;
+         s.markPlateInputChanged();  // controls_panel's inputChanged
+       }},
       {"solveFor toggle", true, false,
        [](AppState& s) {
          s.plate.solveFor.enabled = true;
          s.plate.solveFor.label = "die";
+         s.markPlateInputChanged();
        }},
       {"view and selection", true, false,
        [](AppState& s) {
@@ -248,18 +273,32 @@ void testMutationFamilies() {
       {"input revision bump", true, false, [](AppState& s) { s.markPlateInputChanged(); }},
   };
 
+  // E17 1B.7 ([F] ruling 49, H3): each row's edit is made inside a document transaction, as the
+  // shell makes it (its mutator's own mark, or the mark and revision bump its caller adds), and
+  // a row that changes the bytes asserts canUndo() as well as documentDirty(). A row that changes the saved bytes and
+  // pushes no step writes a persisted field without advancing its revision (or joining
+  // samePlateMetadata): saved and modified, but not undoable, and reverted by the next step's
+  // undo.
   for (const Family& f : families) {
     AppState s(PlateCreationPolicy::NativeQualifiedDefaults);
     makeBaseline(s, f.withMesh);
     s.markDocumentSaved();
     const std::string baseline = s.serializeDesign();
     check(!s.documentDirty(), std::string(f.name) + ": clean at the baseline");
+    s.beginDocumentEdit();
+    check(!s.commitDocumentEdit() && !s.canUndo(), std::string(f.name) + ": no step at the baseline");
+    s.beginDocumentEdit();
     f.mutate(s);
+    s.commitDocumentEdit();
     const bool bytesDiffer = s.serializeDesign() != baseline;
     check(bytesDiffer == f.changesBytes,
           std::string(f.name) + ": the case changes the saved bytes exactly when expected");
     check(s.documentDirty() == bytesDiffer,
           std::string(f.name) + ": documentDirty() equals (serializeDesign() != baseline bytes)");
+    // An edit that changes the bytes must be a step. The converse is not asked: an authored
+    // field that is never saved (solveFor, the Plate Lab rule) is a step with the same bytes.
+    check(!bytesDiffer || s.canUndo(),
+          std::string(f.name) + ": an edit that changes the saved bytes is an undo step (canUndo())");
   }
 }
 

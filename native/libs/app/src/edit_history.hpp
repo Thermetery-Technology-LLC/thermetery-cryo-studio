@@ -10,11 +10,12 @@
 //   plate    the authored plate fields, copied ONLY through copyPlateAuthoring (app_state.cpp,
 //            via capturePlateAuthoring): the single plate registry, imported geometry shared
 //   doc      (1B.2) the doc companion: copies of the backing document's "nodes", "edges" and
-//            "workshop" subtrees. It is the byte backing of the graph and workshop sections,
+//            "workshop" subtrees, and since 1B.7 its "plate" subtree without the value of
+//            plate.geometry. It is the byte backing of the graph, workshop and plate sections,
 //            not a new section: it never makes a step and never enters documentKey(). It is
 //            copied only when AppState's docGeneration_ moved (serializeDesign, loadDesign), so
-//            idle frames copy nothing, and restore writes it back, so a node an undo re-adds
-//            returns at its old index with the keys the app does not model.
+//            idle frames copy nothing, and restore writes it back, so a node or a heat source an
+//            undo re-adds returns at its old index with the keys the app does not model.
 //
 //   workshop (1B.3) the part transforms and tube routes (AppState::workshop.transforms and
 //            .routes by value, in record order); selection and collisions stay out
@@ -76,11 +77,21 @@ struct PlateSlice {
 /// Doc companion (1B.2): the backing document's top-level "nodes", "edges" and "workshop"
 /// subtrees as they stood at the last docGeneration_ the state saw. nullopt = key absent (a
 /// restore then erases the key, so a file that never had a workshop section gets none back).
+///
+/// 1B.7 ([F] ruling 49, U1): `plate` is the "plate" subtree with every member in its place
+/// except that plate.geometry's value is a null placeholder. The geometry can be megabytes and
+/// its bytes are rebuilt from the shared mesh: a restore keeps the geometry value the backing
+/// document holds now, at the placeholder's position, and the next serializeDesign patches its
+/// owned members from the restored mesh (patchGeometry), so a restored mesh writes its own
+/// positions and the foreign keys of the geometry object stay. Without this the plate section's
+/// unknown keys (of a deleted heat source, of a detached generator block) were lost when an
+/// undo crossed a save.
 struct DocSlice {
   std::optional<nlohmann::ordered_json> nodes;
   std::optional<nlohmann::ordered_json> edges;
   std::optional<nlohmann::ordered_json> workshop;
-  std::size_t bytes{0};  ///< byte estimate, fixed at capture
+  std::optional<nlohmann::ordered_json> plate;  ///< 1B.7: geometry's value is a null placeholder
+  std::size_t bytes{0};  ///< byte estimate, fixed at capture (plate counted without geometry)
 };
 
 /// Workshop slice (1B.3): the part transforms and tube routes, copied by value. No AppState
@@ -222,12 +233,16 @@ std::string nodeNoun(const std::vector<PartNode>& nodes, const std::string& id);
 
 /// Copy the doc companion out of a backing document (1B.2), with its byte estimate.
 std::shared_ptr<const DocSlice> captureDocSlice(const nlohmann::ordered_json& document);
-/// True when the document's three subtrees equal the slice token for token: same keys in the
+/// True when the document's four subtrees equal the slice token for token: same keys in the
 /// same order, same JSON types (an integer never equals a double) and bitwise-equal doubles, so
-/// a reused slice writes back the exact bytes it was taken from.
+/// a reused slice writes back the exact bytes it was taken from. plate.geometry is compared by
+/// presence and position only (1B.7: its value is not in the slice).
 bool sameDocSlice(const DocSlice& slice, const nlohmann::ordered_json& document);
 /// Write the slice back into the backing document: each present subtree replaces the key's
-/// value (an existing key keeps its position), each absent one erases the key.
+/// value (an existing key keeps its position), each absent one erases the key. The plate
+/// subtree takes the document's present plate.geometry value into its placeholder (1B.7); when
+/// the document has none the placeholder stays null, and serializeDesign replaces it in place
+/// with the model's geometry or erases it when the model has no mesh.
 void writeBackDocSlice(const DocSlice& slice, nlohmann::ordered_json& document);
 
 }  // namespace cryo::app
