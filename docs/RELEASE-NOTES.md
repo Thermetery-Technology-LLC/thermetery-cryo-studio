@@ -19,13 +19,18 @@ copy has a single place to read from.
   with no message. Now every placed item keeps its position in the world: loads on every face,
   the IHS block, analytic source bodies, the jet target, both ports and the bath seal. A load
   that sat on the component you hid stays where it was, off the plate (the run reports it as
-  `LOAD_OUTSIDE_PLATE`), and comes back when you show the component again. This changes what
+  `LOAD_OUTSIDE_PLATE`), and comes back when you show the component again. A hide followed by a
+  show (or a show followed by a hide) returns every placed value you did not edit in between to
+  exactly what it was, to the last digit, so the run history still reads the earlier run as
+  current and a save writes the same bytes; a value you edited while the component was hidden
+  keeps its new position in the world. This changes what
   D-E14-7 kept for x and y on a hide; [F] ruling 44 records why and puts it to the owner. On a
   generated cold plate: the inlet and outlet are always the bands its parameters derive. A design
-  file that states other ports, or none, opens on the derived ones, in the app and in
-  `--run-plate` alike, and the Cold plate parameters card says "The inlet and outlet stored in
-  the design are not the ones its cold plate parameters derive. The derived ports are used; a
-  save writes them." A design saved by this app opens unchanged and saves the same bytes. An
+  file that states other ports opens on the derived ones, in the app and in `--run-plate` alike,
+  and the Cold plate parameters card says "The inlet and outlet stored in the design are not the
+  ones its cold plate parameters derive. The derived ports are used; a save writes them." A file
+  that states no ports opens on the derived ones with no message. A design saved by this app
+  opens unchanged and saves the same bytes. An
   edit in the Cold plate parameters card of a plate that differs from its parameters (an
   embedded plate, or the sample a design names) now keeps each load's offset from the centre of
   the plate you placed it on, as Regenerate does; before, the load could move by half the
@@ -36,7 +41,11 @@ copy has a single place to read from.
   classify exactly ... Reduce the voxel size before solving."), shown as "March refused: ...".
   Click-to-place on a face below the top of the plate (a stepped lid, an end face between
   mounting ears) now finds the channel under the face you clicked and puts the port box in it;
-  before, the box landed in the air above that face and the check asked you to widen it.
+  before, the box landed in the air above that face and the check asked you to widen it. A
+  click on a lid sunk inside a rim, with a channel under it, is refused: "The clicked face lies in
+  a recess with a cavity under it, so a click cannot tell an open bore from a recessed lid. Type
+  the port box in the min x y z and max x y z fields." Before, the box landed in the air above
+  the lid with no message.
 
 - **Single-phase coolant channels now get pressure drop from the real duct shape, with developing
   flow and port losses, and laminar h from the duct shape and entrance length (E18 2D, native app
