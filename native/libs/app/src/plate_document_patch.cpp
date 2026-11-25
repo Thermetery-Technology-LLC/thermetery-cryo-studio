@@ -479,7 +479,8 @@ void patchChannels(ojson& target, const ojson& desired) {
 void patchAdaptivePolicy(ojson& target, const ojson& desired) {
   OrderedPatch patch(target);
   static constexpr const char* keys[] = {"minCellSize", "maxCellSize", "maxCells",
-                                        "maxRefinementPasses", "temperatureTolerance"};
+                                        "maxRefinementPasses", "temperatureTolerance",
+                                        "markingFraction"};
   patch.members(desired, keys, std::size(keys));
 }
 void patchDiscretization(ojson& target, const ojson& desired) {

@@ -121,3 +121,33 @@ in 26.48 seconds. The tracked-source clean build had also passed all 241 enabled
 at `c167041`; final-source affected checks passed separately. The later test-only finite-area
 peak supplement was rebuilt and `plate::adaptive_plate` passed in 2.67 seconds. No production
 numerical source changed for that supplement.
+
+## Amendment, 2026-11-24 (E17 1D.8, [F] ruling 51)
+
+Two changes to "Resolution and resource semantics" above, and the algorithm version
+`adaptive-hmm-0.1.2` for both.
+
+The tie band of the trend test is now `\max(10^{-8},\ 0.01\,T_{tol})` kelvin, in place of
+`\min(10^{-8},\ 10^{-6}\,T_{tol})`, where `T_{tol}` is the temperature tolerance. A reversal
+between three levels counts as oscillation only when both of its legs exceed 1% of the target.
+This amends "Oscillatory sequences cannot pass just because both absolute changes are small" and
+E16's record that oscillation cannot earn TargetMet, for reversals with a leg under 1% of the
+target only: a reversal whose legs both exceed 1% of the target still fails, as before. The band is
+still not an error estimate. The reversals it now absorbs on the default bath templates were 0.46
+and 0.05 mK, against an outer-loop wall residual of 0.026 K on `dry-ice-pot`. The magnitude test,
+the three-level rule, the distinct-mesh rule and the wetted-area test with its own band are
+unchanged.
+
+The adaptive policy has an optional `markingFraction`, above 0 and at most 1, absent meaning 1. A
+box is marked for refinement when its activity indicator exceeds `f_{mark}\,T_{tol}`, where
+`f_{mark}` is the marking fraction; the levels are still assessed against `T_{tol}`. With the key
+absent, marking uses the tolerance as before and the fingerprint is unchanged; the levels and
+field are those of the tree before unless the tie band above now meets the target at an earlier
+level, which stops the march there. Marking at the target let refinement stall once the indicator fell under it, so that
+a small last step showed the stall and not convergence; marking at half of it removes that on the
+four bath templates, which author 0.5 with a 0.125 mm minimum cell and 5 passes. It is a fraction
+and not a second tolerance in kelvin so that it stays below the target when the tolerance is
+edited. It is not the default for every Adaptive run: on the 404a template marking at half the
+target reaches the request budget at 1 mm and returns a coarser field. The measured first runs are
+in the 1D.8 entry of [the E17 status ledger](e17-document-workflow-status.md).
+

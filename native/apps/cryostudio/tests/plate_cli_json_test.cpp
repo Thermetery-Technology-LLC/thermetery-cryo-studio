@@ -21,6 +21,7 @@
 #include <nlohmann/json.hpp>
 
 #include "cryo/adaptive_field.hpp"
+#include <memory>
 #include "cryo/plate/sample.hpp"  // generateSamplePlate, makeBoxMesh (E18 2D.4 presence cases)
 #include "cryo/plate/simulate.hpp"
 #include "cryo/plate_loop.hpp"
@@ -448,6 +449,29 @@ int main() {
     input.discretization.reset();
     check(cryostudio::canonicalPlateInputJson(input) == legacy,
           "E16: removing optional policy restores complete legacy canonical input");
+  }
+  {  // E17 1D.8: markingFraction is printed, in the input and the result, only when it is set.
+    cryo::PlateSimInput input;
+    input.discretization =
+        cryo::DiscretizationSpec{1, cryo::DiscretizationMode::Adaptive, cryo::AdaptiveDiscretizationPolicy{}};
+    const auto without = cryostudio::canonicalPlateInputJson(input);
+    check(!without["discretization"]["adaptive"].contains("markingFraction") &&
+              without["discretization"]["adaptive"].size() == 5,
+          "E17 1D.8: canonical input omits an absent markingFraction");
+    input.discretization->adaptive->markingFraction = 0.5;
+    check(cryostudio::canonicalPlateInputJson(input)["discretization"]["adaptive"]["markingFraction"] == 0.5,
+          "E17 1D.8: canonical input prints a set markingFraction");
+    auto field = std::make_shared<cryo::AdaptivePlateField>();
+    cryo::PlateSimResult result;
+    result.ok = true;
+    result.adaptive = field;
+    const auto plain = cryostudio::canonicalPlateResultJson(result).at("adaptive").at("requestedPolicy");
+    check(!plain.contains("markingFraction") && plain.size() == 5,
+          "E17 1D.8: the result's requestedPolicy omits an absent markingFraction");
+    field->requestedPolicy.markingFraction = 0.5;
+    const auto marked = cryostudio::canonicalPlateResultJson(result).at("adaptive").at("requestedPolicy");
+    check(marked.contains("markingFraction") && marked.at("markingFraction") == 0.5,
+          "E17 1D.8: the result's requestedPolicy prints a set markingFraction");
   }
   {
     cryo::PlateSimInput input;

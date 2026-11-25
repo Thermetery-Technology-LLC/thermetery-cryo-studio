@@ -32,6 +32,33 @@ size cannot be smaller than minimum size. Budgets are integer-valued JSON number
 JavaScript safe-integer range. Numeric spelling such as `1.0` does not change validity. The
 numbers above are authoring seeds, not qualified accuracy or performance guarantees.
 
+Amendment, 2026-11-24 (E17 1D.8, [F] ruling 51): the adaptive policy has one optional member,
+`markingFraction`, a JSON number above 0 and at most 1. Absent means 1: a box is marked for
+refinement when its activity indicator exceeds the temperature tolerance, as before. When present
+the marking threshold is `f_{mark}\,T_{tol}` and the levels are still assessed against `T_{tol}`.
+The key is read when present and written only when present, so a policy without it keeps its
+bytes, its canonical input and its run fingerprint; a value outside `(0,\,1]`, or one that is not
+a number, refuses the document like any other invalid policy member. Native's patcher owns it
+beside the five required members, after `temperatureTolerance`. The bath templates `ln2-pot`,
+`dry-ice-pot`, `novec-immersion` and `water-vacuum-bath` author it as 0.5:
+
+```json
+{
+  "version": 1,
+  "mode": "adaptive",
+  "adaptive": {
+    "minCellSize": 0.000125,
+    "maxCellSize": 0.004,
+    "maxCells": 600000,
+    "maxRefinementPasses": 5,
+    "temperatureTolerance": 0.2,
+    "markingFraction": 0.5
+  }
+}
+```
+
+A build before 1D.8 ignores the key and marks at the tolerance. The web validator ignores it too.
+
 The Cartesian partition prototype interprets minimum size as the finest allowed requested
 target; dyadic subdivision can realize smaller cells. The eventual geometry policy must expose
 the realized resolution and reconcile this target semantics before its gate closes. A policy

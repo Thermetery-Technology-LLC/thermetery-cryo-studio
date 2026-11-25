@@ -1185,6 +1185,13 @@ NativePlateCreationMethod nativePlateTemplateCreationMethod(const PlateSimInput&
   } else {
     AdaptiveDiscretizationPolicy policy;
     if(presetId=="waterblock" || presetId=="cold-plate-parallel")policy.minCellSize=.0005;
+    // E17 1D.8 ([F] ruling 51): the four bath templates mark at half the target, to a 0.125 mm
+    // floor in 5 passes, so their first run meets the Resolution check. By preset id, not by
+    // wetted mode: the 404a is a pool template too and keeps today's policy.
+    if(presetId=="ln2-pot" || presetId=="dry-ice-pot" || presetId=="novec-immersion" ||
+        presetId=="water-vacuum-bath") {
+      policy.minCellSize=.000125;policy.maxRefinementPasses=5;policy.markingFraction=.5;
+    }
     result.discretization=DiscretizationSpec{1,DiscretizationMode::Adaptive,policy};
   }
   return result;

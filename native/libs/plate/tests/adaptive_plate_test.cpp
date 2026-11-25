@@ -66,6 +66,22 @@ void resolutionEvidence() {
   }
   changed=stable;changed[2].temperatures[0].second=300.004;
   check(!assess(changed).targetMet,"subtolerance temperature oscillation must not establish target");
+  // E17 1D.8 ([F] ruling 51): the trend test's tie band is max(1e-8, 0.01*tolerance). A reversal
+  // with one leg under 1% of the target (0.01 K here, so 1e-4 K) and both legs under the target
+  // is a converged tie and meets it; one whose two legs both just exceed 1% still oscillates.
+  changed=stable;changed[2].temperatures[0].second=300.008-5e-5;
+  {
+    const auto tie=assess(changed);
+    check(tie.targetMet,"a reversal whose last leg is under 1% of the target meets it");
+    close(*tie.temperatureChange,.004,1e-12,"a tied reversal still reports the largest observed change");
+  }
+  changed=stable;changed[1].temperatures[0].second=300+5e-5;changed[2].temperatures[0].second=300+5e-5-.009;
+  check(assess(changed).targetMet,"a reversal whose first leg is under 1% of the target meets it");
+  changed=stable;changed[1].temperatures[0].second=300+1.1e-4;changed[2].temperatures[0].second=300;
+  check(!assess(changed).targetMet && assess(changed).reason=="Physical temperature observables are oscillating",
+        "a reversal with both legs just over 1% of the target still oscillates");
+  changed=stable;changed[1].temperatures[0].second=300+.0098;changed[2].temperatures[0].second=300+.0098-.0002;
+  check(!assess(changed).targetMet,"a reversal with both legs over 1% of the target still oscillates");
   changed=stable;changed[0].temperatures[0].second=299.9;
   check(!assess(changed).targetMet,"older large temperature change cannot be hidden by latest small change");
   changed=stable;changed[2].wettedArea=1.002;
@@ -102,7 +118,7 @@ void retainedPhysicalTargets() {
     }
   }
   size_t checked=0;
-  for(size_t c=0;c<before.size();++c)if(activity[c]>policy.temperatureTolerance) {
+  for(size_t c=0;c<before.size();++c)if(activity[c]>policy.markingFraction.value_or(1.0)*policy.temperatureTolerance) {
     double width=0;for(size_t d=0;d<3;++d)width=std::max(width,before[c].max[d]-before[c].min[d]);
     const double target=std::max(policy.minCellSize,width*.5);if(!(target<width))continue;
     ++checked;
@@ -116,6 +132,49 @@ void retainedPhysicalTargets() {
     }
   }
   check(checked>0,"retained-target regression exercises nonzero physical activity requests");
+}
+// E17 1D.8 ([F] ruling 51): a cell is marked when its indicator exceeds
+// markingFraction*temperatureTolerance (absent means 1), and the levels are still assessed
+// against temperatureTolerance. The tolerance is chosen from the first level's largest indicator
+// so that marking at the whole tolerance marks nothing and marking at half of it marks cells.
+void markingFractionThreshold() {
+  auto input=fixture();auto& policy=*input.discretization->adaptive;
+  policy.minCellSize=.0005;policy.maxRefinementPasses=3;
+  input.load.sources={{.002,.002,.004,.004,10,"localized",0}};
+  policy.temperatureTolerance=1e9;
+  const auto probe=cryo::plate::simulatePlate(input,std::nullopt);
+  check(probe.ok && probe.adaptive && !probe.adaptive->levels.empty() && probe.adaptive->levels.front().maxIndicator>0,
+        "marking-fraction fixture has physical activity");
+  const double peak=probe.adaptive->levels.front().maxIndicator;
+  const double tolerance=1.5*peak;
+  policy.temperatureTolerance=tolerance;
+  const auto whole=cryo::plate::simulatePlate(input,std::nullopt);
+  check(whole.ok && whole.adaptive && whole.adaptive->levels.front().markedCells==0,
+        "with the key absent the tolerance is the marking threshold: nothing above it, nothing marked");
+  policy.markingFraction=.5;
+  const auto half=cryo::plate::simulatePlate(input,std::nullopt);
+  check(half.ok && half.adaptive && half.adaptive->levels.front().maxIndicator==peak &&
+        half.adaptive->levels.front().markedCells>0,
+        "markingFraction 0.5 marks the cells above half the tolerance");
+  check(half.adaptive->levels.size()>1 &&
+        half.adaptive->levels[1].meshFingerprint!=(whole.adaptive->levels.size()>1?whole.adaptive->levels[1].meshFingerprint:std::string()),
+        "the marked cells refine the next level");
+  // Marking at 0.5 of T is marking at a tolerance of 0.5 T with the key absent ...
+  policy.markingFraction.reset();policy.temperatureTolerance=.5*tolerance;
+  const auto equivalent=cryo::plate::simulatePlate(input,std::nullopt);
+  check(equivalent.ok && equivalent.adaptive,"equivalent marking run completes");
+  const size_t common=std::min(half.adaptive->levels.size(),equivalent.adaptive->levels.size());
+  check(common>=2,"both marking runs refine at least once");
+  for(size_t i=0;i<common;++i) {
+    const auto& a=half.adaptive->levels[i];const auto& b=equivalent.adaptive->levels[i];
+    check(a.meshFingerprint==b.meshFingerprint && a.markedCells==b.markedCells && a.maxIndicator==b.maxIndicator,
+          "markingFraction scales only the marking threshold");
+  }
+  // ... but the levels are assessed against the whole tolerance.
+  const auto expected=cryo::plate::assessAdaptiveResolution(half.adaptive->levels,tolerance);
+  check(half.adaptive->resolutionReason==expected.reason &&
+        (half.adaptive->resolution==cryo::AdaptiveResolutionState::TargetMet)==expected.targetMet,
+        "the levels are assessed against temperatureTolerance, not the marking threshold");
 }
 void ihsThermalComposition() {
   namespace ad=cryo::conduction::adaptive;
@@ -813,6 +872,7 @@ int main() {
   adaptiveUniformThinParity();
   resolutionEvidence();
   retainedPhysicalTargets();
+  markingFractionThreshold();
   ihsThermalComposition();
   proceduralBathSealMetrics();
   auto input=fixture();

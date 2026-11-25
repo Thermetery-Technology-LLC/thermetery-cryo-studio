@@ -74,7 +74,10 @@ struct AdaptivePlateField {
   // 0.1.1 (E17 P1 + P2): curved-section convexity tolerance and crossing
   // orientation; geometry, curved sections and mesh refinement no longer use
   // long double, so acceptance and published values match on every platform.
-  std::string algorithmVersion{"adaptive-hmm-0.1.1"};
+  // 0.1.2 (E17 1D.8): the resolution trend test's tie band is 1% of the
+  // target, and the policy's optional markingFraction can mark below it, so
+  // the same inputs can get a different verdict.
+  std::string algorithmVersion{"adaptive-hmm-0.1.2"};
   std::string executionBackend{"cpu"}; // actual adaptive operator, independent of a legacy backend request
   std::optional<std::string> executionDevice;
   std::optional<std::string> executionFallbackReason;

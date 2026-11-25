@@ -79,5 +79,55 @@ int main() {
   const auto parsed = numeric.get<cryo::DiscretizationSpec>();
   check(parsed.adaptive && parsed.adaptive->maxCells == 600000 &&
         parsed.adaptive->maxRefinementPasses == 4, "integral JSON double budgets/version are accepted");
+
+  // E17 1D.8: the optional markingFraction. Absent stays absent (read nullopt, written never),
+  // present round-trips exactly, and anything outside (0, 1] or non-numeric is refused.
+  check(!parsed.adaptive->markingFraction, "a policy without markingFraction reads it as absent");
+  const nlohmann::json written = parsed;
+  check(!written.at("adaptive").contains("markingFraction") && written.at("adaptive").size() == 5,
+        "a policy without markingFraction never gains the key on write");
+  check(written.dump() ==
+            R"({"adaptive":{"maxCellSize":0.004,"maxCells":600000,"maxRefinementPasses":4,"minCellSize":0.00025,"temperatureTolerance":0.2},"mode":"adaptive","version":1})",
+        "a policy without markingFraction writes the bytes it wrote before");
+  auto marked = numeric;
+  marked["adaptive"]["markingFraction"] = .5;
+  const auto withFraction = marked.get<cryo::DiscretizationSpec>();
+  check(withFraction.adaptive && withFraction.adaptive->markingFraction &&
+        *withFraction.adaptive->markingFraction == .5, "markingFraction is read when present");
+  const nlohmann::json rewritten = withFraction;
+  check(rewritten.at("adaptive").contains("markingFraction") &&
+            rewritten.at("adaptive").at("markingFraction").get<double>() == .5,
+        "markingFraction is written when present");
+  check(rewritten.get<cryo::DiscretizationSpec>().adaptive->markingFraction == .5,
+        "markingFraction round-trips");
+  marked["adaptive"]["markingFraction"] = 1;
+  check(marked.get<cryo::DiscretizationSpec>().adaptive->markingFraction == 1.0,
+        "markingFraction 1 (the upper bound) is accepted");
+  for (const nlohmann::json& bad : {nlohmann::json(0), nlohmann::json(-.5), nlohmann::json(1.0000001),
+                                    nlohmann::json(2), nlohmann::json("0.5"), nlohmann::json(nullptr)}) {
+    marked["adaptive"]["markingFraction"] = bad;
+    bool threw = false;
+    try { (void)marked.get<cryo::DiscretizationSpec>(); } catch (const std::exception&) { threw = true; }
+    check(threw, "a markingFraction outside (0, 1] or not a number is refused on read");
+  }
+  for (const double bad : {0.0, -.1, 1.5, std::numeric_limits<double>::infinity(),
+                           std::numeric_limits<double>::quiet_NaN()}) {
+    auto spec = adaptive();
+    spec.adaptive->markingFraction = bad;
+    const auto error = cryo::validateDiscretization(spec);
+    check(error && *error == "Adaptive markingFraction must be a finite number above 0 and at most 1.",
+          "validateDiscretization refuses a markingFraction outside (0, 1]");
+    bool threw = false;
+    try { nlohmann::json j = spec; (void)j; } catch (const std::exception&) { threw = true; }
+    check(threw, "an invalid markingFraction is never written");
+    input.discretization = spec;
+    input.channels.reset();
+    refused(cryo::plate::simulatePlate(input, std::nullopt), "E16_DISCRETIZATION_INVALID");
+  }
+  for (const double good : {1e-6, .5, 1.0}) {
+    auto spec = adaptive();
+    spec.adaptive->markingFraction = good;
+    check(!cryo::validateDiscretization(spec), "a markingFraction in (0, 1] is valid");
+  }
   return failures ? 1 : 0;
 }

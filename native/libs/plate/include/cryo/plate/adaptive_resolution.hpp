@@ -50,7 +50,9 @@ inline AdaptiveResolutionAssessment assessAdaptiveResolution(
     const double first=y-x,last=z-y;
     return std::abs(first)<=noise || std::abs(last)<=noise || (first>0)==(last>0);
   };
-  const double noise=std::min(1e-8,tolerance*1e-6);
+  // Tie band (E17 1D.8, ruling 51): a reversal counts as oscillation only when
+  // both of its legs exceed 1% of the requested target.
+  const double noise=std::max(1e-8,.01*tolerance);
   for(size_t i=0;i<c.temperatures.size();++i) {
     const double x=a.temperatures[i].second,y=b.temperatures[i].second,z=c.temperatures[i].second;
     if(std::abs(y-x)>tolerance || std::abs(z-y)>tolerance) {

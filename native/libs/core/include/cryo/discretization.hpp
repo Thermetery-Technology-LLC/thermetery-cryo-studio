@@ -13,6 +13,11 @@ struct AdaptiveDiscretizationPolicy {
   int64_t maxCells{600000};
   int64_t maxRefinementPasses{4};
   double temperatureTolerance{0.2};  // K
+  // E17 1D.8 (ruling 51): a cell is marked for refinement when its indicator
+  // exceeds markingFraction*temperatureTolerance; levels are still assessed
+  // against temperatureTolerance. Absent means 1 (today's behaviour) and is
+  // never written, so a design without it keeps its bytes and fingerprints.
+  std::optional<double> markingFraction{};
 };
 struct DiscretizationSpec {
   int version{1};
@@ -37,6 +42,9 @@ inline std::optional<std::string> validateDiscretization(const DiscretizationSpe
       return "Adaptive maxCells and maxRefinementPasses must be positive safe integers.";
     if (!std::isfinite(p.temperatureTolerance) || p.temperatureTolerance <= 0)
       return "Adaptive temperatureTolerance must be positive finite kelvin.";
+    if (p.markingFraction &&
+        (!std::isfinite(*p.markingFraction) || *p.markingFraction <= 0 || *p.markingFraction > 1))
+      return "Adaptive markingFraction must be a finite number above 0 and at most 1.";
   }
   return std::nullopt;
 }

@@ -1073,6 +1073,13 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
                                 std::nullopt,std::nullopt,"K")) {
         policy.temperatureTolerance=*v;inputChanged=true;
       }
+      // E17 1D.8: the optional marking fraction shows 1 when the key is absent.
+      mutedText("Marking fraction");
+      if(auto v=plateNumberField(ui,"Marking fraction",policy.markingFraction.value_or(1.0),6,
+                                1e-6,1.0,"")) {
+        policy.markingFraction=*v;inputChanged=true;
+      }
+      hintText("Cells are marked for refinement above this fraction of the temperature tolerance.");
       hintText("Requested limits; realized cell sizes and thermal resolution are reported separately.");
     }
   }

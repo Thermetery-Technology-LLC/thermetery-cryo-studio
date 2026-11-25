@@ -52,6 +52,12 @@ namespace {
 
 int failures = 0;
 
+// E17 1D.8: the run fingerprint of fixtureRequest() with a default Adaptive policy and no
+// markingFraction. The canonical input writes the five policy members it wrote before the key
+// existed, so this is, by construction, the value the tree before 1D.8 computes for the same
+// request (not confirmed by a run of the old build).
+constexpr const char* kAdaptiveWithoutMarkingFractionFp = "fnv1a64:6aae7a7978028508";
+
 void check(bool condition, const char* message) {
   if (condition) return;
   std::fprintf(stderr, "FAIL: %s\n", message);
@@ -169,6 +175,26 @@ void envelopeHash() {
   cryo::app::PlateRunRequest charged = fixtureRequest();
   charged.commandedChargeKg = 0.2;
   check(cryostudio::submissionFingerprint(charged) != first, "commandedChargeKg changes the hash");
+
+  // E17 1D.8: the adaptive policy's markingFraction enters the run fingerprint only when it is
+  // set. A design without it keeps the fingerprint it had before the key existed (the pinned
+  // value: the canonical input writes the same five policy members it wrote before), so its
+  // recorded runs keep matching their inputs; setting the key, even to 1, is an input change.
+  cryo::app::PlateRunRequest adaptive = fixtureRequest();
+  adaptive.input.discretization =
+      cryo::DiscretizationSpec{1, cryo::DiscretizationMode::Adaptive, cryo::AdaptiveDiscretizationPolicy{}};
+  const std::string withoutKey = cryostudio::submissionFingerprint(adaptive);
+  check(withoutKey == kAdaptiveWithoutMarkingFractionFp,
+        ("an adaptive policy without markingFraction keeps its fingerprint (" + withoutKey + ")").c_str());
+  check(withoutKey != first, "the adaptive policy is an input");
+  cryo::app::PlateRunRequest halfMarked = adaptive;
+  halfMarked.input.discretization->adaptive->markingFraction = 0.5;
+  check(cryostudio::submissionFingerprint(halfMarked) != withoutKey, "markingFraction 0.5 changes the hash");
+  cryo::app::PlateRunRequest wholeMarked = adaptive;
+  wholeMarked.input.discretization->adaptive->markingFraction = 1.0;
+  check(cryostudio::submissionFingerprint(wholeMarked) != withoutKey &&
+            cryostudio::submissionFingerprint(wholeMarked) != cryostudio::submissionFingerprint(halfMarked),
+        "a set markingFraction, even 1, enters the hash");
 }
 
 /// A user string with invalid UTF-8 (a coolant label) must fingerprint without throwing: the

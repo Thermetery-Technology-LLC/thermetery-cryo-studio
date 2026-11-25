@@ -296,6 +296,29 @@ inter-level evidence was preserved. Passing resource/coupling criteria does not 
 mesh target. SC/TEC/jet remain the three explicit Uniform defaults; explicit qualified Adaptive SC
 adapter operation remains supported separately.
 
+Note, 2026-11-24 (E17 1D.8, [F] ruling 51; appended, the record above stands for the defaults it
+measured). The owner decided that no template may have defaults whose first run ends with a
+resolution warning. The four bath templates now author a 0.125 mm minimum cell, 5 passes and a
+marking fraction of 0.5 (cells are marked above half the 0.2 K target), and the trend test's tie
+band is 1% of the target (`adaptive-hmm-0.1.2`, see the amendment in
+[e16-adaptive-plate.md](e16-adaptive-plate.md)). Measured with the built code on Linux aarch64,
+`dev-linux-gcc`, two runs each with identical output:
+
+| Template | Before: levels, cells, time, state | Now: levels, cells, time | State | Plate peak | Source mean | Source peak |
+|---|---|---|---|---|---|---|
+| `ln2-pot` | 4, 4716, 1.7 s, unmet (a 0.354 K step) | 5, 14236, 6.5 s | TargetMet | 86.2807 K | 85.6536 K | 86.4588 K |
+| `dry-ice-pot` | 3, 3480, 2.0 s, unmet (a 0.46 mK reversal) | 3, 6364, 3.1 s | TargetMet | 246.1717 K | 245.7633 K | 246.2679 K |
+| `novec-immersion` | 4, 3428, 1.2 s, unmet (a 0.05 mK reversal) | 4, 5164, 1.9 s | TargetMet | 335.3564 K | 335.1208 K | 335.5345 K |
+| `water-vacuum-bath` | 4, 5052, 2.1 s, unmet (a 0.350 K step) | 5, 15496, 8.6 s | TargetMet | 321.8735 K | 321.2190 K | 322.0515 K |
+
+Before, the plate peaks were 86.1166, 246.0930, 335.3727 and 321.7146 K: 0.16, 0.08, -0.02 and
+0.16 K away from now. The new values equal the investigation's emulation of the option to within
+1e-5 K, and the emulation put every observable within 0.07 K of the finest Adaptive run. That
+finest run is not a converged limit: no Adaptive run refines these hot spots below 0.25 mm. The
+Waterblock and the R404A pool keep the defaults recorded above, with their unmet state and its
+warning, and their first runs are unchanged. The full levels are in the 1D.8 entry of
+[the E17 status ledger](e17-document-workflow-status.md).
+
 Machine-readable evidence: `native/build/dev-w64devkit/e16-qualified-defaults-summary.json`.
 It contains each exact log SHA-256, duration, process peak, iterations, energy/transfer values,
 leaves/levels and resource-pass assertion. Logs are `e16-qualified-{ln2,dryice,novec,watervac,r404a}.log`

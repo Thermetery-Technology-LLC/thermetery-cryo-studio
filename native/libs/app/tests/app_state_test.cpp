@@ -6840,6 +6840,40 @@ void discretizationRoundTrips() {
             patched["plate"]["unknownSibling"] == "retained" &&
             patched["plate"]["discretization"]["adaptive"]["temperatureTolerance"] == 0.1,
         "E16: owned edits preserve foreign policy and plate siblings");
+  {
+    // E17 1D.8: markingFraction through the document patch. A design without the key saves
+    // byte-identically and never gains it; a design with it keeps it across reopen and other
+    // policy edits; removing it in the model erases it from the saved bytes.
+    AppState marking;
+    check(marking.loadDesign(patched.dump()).ok, "E17 1D.8: the marking fixture opens");
+    const auto without = marking.serializeDesign();
+    check(without.find("markingFraction") == std::string::npos,
+          "E17 1D.8: a design without markingFraction does not gain it on save");
+    marking.plate.discretization->adaptive->temperatureTolerance = 0.3;
+    (void)marking.serializeDesign();
+    marking.plate.discretization->adaptive->temperatureTolerance = 0.1;
+    check(marking.serializeDesign() == without,
+          "E17 1D.8: a design without markingFraction saves byte-identically after a policy edit and its undoing");
+    marking.plate.discretization->adaptive->markingFraction = 0.5;
+    const auto withText = marking.serializeDesign();
+    const auto withJson = nlohmann::ordered_json::parse(withText);
+    const auto& savedPolicy = withJson["plate"]["discretization"]["adaptive"];
+    check(savedPolicy.contains("markingFraction") && savedPolicy["markingFraction"] == 0.5 &&
+              savedPolicy["vendorBudget"] == 123,
+          "E17 1D.8: markingFraction is saved beside foreign policy members");
+    AppState markedOpen;
+    check(markedOpen.loadDesign(withText).ok && markedOpen.plate.discretization->adaptive->markingFraction == 0.5 &&
+              markedOpen.serializeDesign() == withText,
+          "E17 1D.8: a design with markingFraction keeps it across reopen, byte-identically");
+    markedOpen.plate.discretization->adaptive->maxCells = 12345;
+    check(nlohmann::json::parse(markedOpen.serializeDesign())["plate"]["discretization"]["adaptive"]["markingFraction"] == 0.5,
+          "E17 1D.8: an edit of another policy member keeps markingFraction");
+    markedOpen.plate.discretization->adaptive->maxCells = 600000;
+    markedOpen.plate.discretization->adaptive->markingFraction.reset();
+    const auto erased = markedOpen.serializeDesign();
+    check(erased.find("markingFraction") == std::string::npos && erased == without,
+          "E17 1D.8: removing markingFraction in the model erases it from the saved bytes");
+  }
   reopened.plate.discretization->mode = DiscretizationMode::Uniform;
   const auto uniformText = reopened.serializeDesign();
   check(reopened.loadDesign(uniformText).ok && reopened.plate.discretization &&
@@ -6921,11 +6955,25 @@ void run() {
                         "water-vacuum-bath","thermetery-2hp-404a-14900k"}) {
       AppState preset;preset.plate.voxelSize=.003;
       preset.loadPlateDesignPreset(id,PlateCreationPolicy::NativeQualifiedDefaults);
+      // E17 1D.8 ([F] ruling 51): the four bath templates author a 0.125 mm minimum cell, 5 passes
+      // and markingFraction 0.5; the Waterblock (0.5 mm) and the 404a (0.25 mm) are as before, with
+      // 4 passes and no markingFraction.
+      const std::string preset_id(id);
+      const bool bath=preset_id=="ln2-pot" || preset_id=="dry-ice-pot" || preset_id=="novec-immersion" ||
+          preset_id=="water-vacuum-bath";
       check(preset.plate.discretization && preset.plate.discretization->mode==DiscretizationMode::Adaptive &&
             preset.plate.discretization->adaptive && preset.plate.discretization->adaptive->minCellSize==
-              (std::string(id)=="waterblock"?.0005:.00025) &&
+              (bath?.000125:preset_id=="waterblock"?.0005:.00025) &&
+            preset.plate.discretization->adaptive->maxRefinementPasses==(bath?5:4) &&
+            preset.plate.discretization->adaptive->markingFraction==(bath?std::optional<double>(.5):std::nullopt) &&
             preset.plate.voxelSize==.003 && !preset.plate.result && !preset.plate.creationMethodNotice,
             "qualified new preset authors Adaptive without using retained Uniform voxel classification",id);
+      nlohmann::json policy={{"minCellSize",bath?.000125:preset_id=="waterblock"?.0005:.00025},{"maxCellSize",.004},
+          {"maxCells",600000},{"maxRefinementPasses",bath?5:4},{"temperatureTolerance",.2}};
+      if(bath)policy["markingFraction"]=.5;
+      check(nlohmann::json::parse(preset.serializeDesign())["plate"]["discretization"]==
+                nlohmann::json({{"version",1},{"mode","adaptive"},{"adaptive",policy}}),
+            "the template's authored discretization JSON is exact (markingFraction only on the four bath templates)",id);
     }
     for(const auto* id:{"tec-cold-plate","thermetery-2hp-404a-14900k-jet","sco2-block"}) {
       AppState preset;preset.loadPlateDesignPreset(id,PlateCreationPolicy::NativeQualifiedDefaults);
