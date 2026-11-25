@@ -65,7 +65,7 @@ Use **File** > **Save** (Ctrl+S) or **Save** in the top bar, which reads `Save*`
   2. In **Refrigerant channels**, tick **enable**, choose **Single-phase (waterblock)** and set the coolant.
   3. Click **Auto-propose ports**, which bands the two ends of the longest horizontal axis; check they cover your channel ends. Or choose **Place inlet** or **Place outlet** in the centre view toolbar and click a plate face over a channel.
   4. Click **Run plate sim**.
-- From dimensions: click **New cold plate**, then **Parallel** or **Serpentine**. A **Cold plate parameters** card holds the dimensions, such as **Channel count**. The generator sets the water and ports, so **Auto-propose ports**, **Place inlet** and **Place outlet** stay disabled. Edit the loads, then click **Run plate sim**. **Regenerate** rebuilds the plate from the card. To move a port by hand, click **Detach** first, then follow steps 3 and 4 above. On a serpentine with an even pass count, place the outlet by hand.
+- From dimensions: click **New cold plate**, then **Parallel** or **Serpentine**. A **Cold plate parameters** card holds the dimensions, such as **Channel count**. The generator sets the water and ports, so **Auto-propose ports**, **Place inlet** and **Place outlet** stay disabled until **Detach**. Edit the loads, then click **Run plate sim**. **Regenerate** rebuilds the plate from the card. To move a port by hand, click **Detach** first, then follow steps 3 and 4 above. Skip **Auto-propose ports** on an even-pass serpentine: both ports share one end.
 
 ## 4. Cycle plus cold plate (outline)
 
