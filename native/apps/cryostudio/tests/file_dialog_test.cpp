@@ -24,6 +24,8 @@ int main() {
 #ifndef _WIN32
   using cryostudio::withDefaultExtension;
   using cryostudio::zenitySaveArgs;
+  using cryostudio::needsReplaceConfirm;
+  using cryostudio::zenityReplaceArgs;
 
   // ---- the zenity argv: overwrite confirmation, the default name, the filters -----------------
   const std::vector<std::string> args = zenitySaveArgs(
@@ -61,6 +63,20 @@ int main() {
   check(withDefaultExtension("/home/u/summary", "") == "/home/u/summary",
         "ext: no default extension, no change");
   check(withDefaultExtension("/home/u/", "csv") == "/home/u/", "ext: a directory is unchanged");
+
+  // ---- an extended name that exists is confirmed (zenity asked only about the typed name) ----
+  check(needsReplaceConfirm("/home/u/mydesign", "/home/u/mydesign.json", true),
+        "replace: the name was extended and the extended file exists -> ask");
+  check(!needsReplaceConfirm("/home/u/mydesign", "/home/u/mydesign.json", false),
+        "replace: the extended file does not exist -> no question");
+  check(!needsReplaceConfirm("/home/u/mydesign.json", "/home/u/mydesign.json", true),
+        "replace: the name was not extended -> zenity already asked");
+  check(!needsReplaceConfirm("/home/u/mydesign.json", "/home/u/mydesign.json", false),
+        "replace: not extended, does not exist -> no question");
+  check(zenityReplaceArgs("/home/u/mydesign.json") ==
+            std::vector<std::string>{"zenity", "--question", "--no-markup", "--title=Save",
+                                     "--text=mydesign.json already exists. Replace it?"},
+        "replace: the question's argv is pinned");
 #endif
   if (failures != 0) {
     std::fprintf(stderr, "file_dialog: %d check(s) failed\n", failures);

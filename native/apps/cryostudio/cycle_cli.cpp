@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -65,8 +66,20 @@ std::string utcNowText() {
 bool writeExportFile(const std::string& dir, const char* tableId, const std::string& content) {
   const std::string path = dir + '/' + tableId + ".csv";
   // E17 1C.7: a temporary file and a rename, so a failed write keeps the earlier file.
+  // The arguments are in the ANSI code page on Windows (parseWindowsCommandLine) and
+  // writeExportFileAtomic reads UTF-8: the narrow path constructor converts from the ANSI code
+  // page there and keeps the bytes on POSIX. `path` stays as given in the messages.
   std::string error;
-  if (!cryostudio::writeExportFileAtomic(path, content, error)) {
+  std::string utf8Path;
+  try {
+    const std::u8string u = std::filesystem::path(path).u8string();
+    utf8Path.assign(u.begin(), u.end());
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "run-cycle: export write failed for '%s': %s\n", path.c_str(),
+                 e.what());
+    return false;
+  }
+  if (!cryostudio::writeExportFileAtomic(utf8Path, content, error)) {
     std::fprintf(stderr, "run-cycle: export write failed for '%s': %s\n", path.c_str(),
                  error.c_str());
     return false;

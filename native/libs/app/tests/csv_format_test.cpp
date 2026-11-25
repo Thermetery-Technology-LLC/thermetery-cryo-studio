@@ -53,6 +53,8 @@ int main() {
            "stamp: a plain value is unchanged");
   expectEq(writeStampLines({{"station", "b,=X,+Y, -Z"}}, false), "# station: b,'=X,'+Y, -Z\n",
            "stamp: a piece after a comma that starts like a formula is quoted");
+  expectEq(writeStampLines({{"station", "b,\"=X\""}}, false), "# station: b,'\"=X\"\n",
+           "stamp: a piece after a comma that starts with a double quote is quoted");
   expectEq(writeStampLines({{"mesh", "-1"}}, false), "# mesh: -1\n",
            "stamp: the start of a value follows '# key: ' and is unchanged");
 

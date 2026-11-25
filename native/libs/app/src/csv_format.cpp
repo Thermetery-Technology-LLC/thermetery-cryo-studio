@@ -53,13 +53,16 @@ std::string writeStampLines(const CsvStampLines& lines, bool bom) {
     out += kv.first;
     out += ": ";
     // A comma inside a value splits the line into cells in a spreadsheet; a piece after a comma
-    // that starts like a formula gets the leading quote csvField gives a text cell. A CR or LF
+    // that starts like a formula, or with a double quote (a spreadsheet would read it as a quoted
+    // field and evaluate a formula inside it), gets the leading quote csvField gives a text
+    // cell. A CR or LF
     // is a space first, so the line stays one line.
     const std::string& v = kv.second;
     for (std::size_t i = 0; i < v.size(); ++i) {
       const char c = v[i];
       out.push_back(c == '\r' || c == '\n' ? ' ' : c);
-      if (c == ',' && i + 1 < v.size() && v[i + 1] != '\r' && startsLikeFormula(v, i + 1))
+      if (c == ',' && i + 1 < v.size() && v[i + 1] != '\r' &&
+          (v[i + 1] == '"' || startsLikeFormula(v, i + 1)))
         out.push_back('\'');
     }
     out += "\n";

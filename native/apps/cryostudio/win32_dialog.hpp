@@ -92,6 +92,18 @@ std::vector<std::string> zenitySaveArgs(const std::string& defaultName,
 // past its first character and defaultExt is not empty; a leading '.' of defaultExt is not
 // doubled. Otherwise `path` unchanged.
 std::string withDefaultExtension(const std::string& path, const std::string& defaultExt);
+
+// zenity asked about an overwrite only for the name it returned. When withDefaultExtension
+// changed that name (`returned` != `finalPath`) and `finalPath` exists, the user has not yet been
+// asked about it: true, and saveFileDialog then asks with zenityReplaceArgs(finalPath) and returns
+// nothing on No or cancel. False when the name was not extended (zenity already asked) or the
+// extended file does not exist.
+bool needsReplaceConfirm(const std::string& returned, const std::string& finalPath,
+                         bool finalExists);
+
+// argv of that question: zenity --question --title=Save --text=<last component of path> already
+// exists. Replace it? (no markup: --no-markup, so a name with '<' or '&' is shown as it is).
+std::vector<std::string> zenityReplaceArgs(const std::string& path);
 #endif
 
 }  // namespace cryostudio
