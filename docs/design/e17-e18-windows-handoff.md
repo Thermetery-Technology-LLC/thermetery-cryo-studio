@@ -1,6 +1,6 @@
 # E17 and E18: handoff to the Windows machine
 
-Date: 2026-11-24. Branch `agent/e17-e18-integration`. Written against the tip `fe67775f`; this file and E17 ruling 53 are the commit after it. Brought up to date when step 1A.7 merged (`f8b3adf9`, E17 ruling 54).
+Date: 2026-11-24. Branch `agent/e17-e18-integration`. Written against the tip `fe67775f`; this file and E17 ruling 53 are the commit after it. Brought up to date when step 1A.7 merged (`f8b3adf9`, E17 ruling 54) and when step 1D.9 merged (`dd733ee5`, E17 ruling 56). Where an entry below still says "after 1D.9", that state now holds.
 This document is for the owner and for a Claude Code session on the owner's Windows machine that has none of the context of the Linux session. It lists what is left for the Windows machine, for a person at the app's window, and for the owner.
 It gathers what the two kickoffs (`docs/PLAN-E17-kickoff.md`, `docs/PLAN-E18-kickoff.md`) and the two status files say, and it decides nothing: where it and a ruling differ, the ruling governs (E17 ruling 52).
 Ids: S for the start (section 1), B for the steps to build (2), P for the first runs, pins and timings (3), C and H for the Windows code and the cases no test covers (4), M for the checks in a window (5), O for the owner (6). Report every result by its id (section 7). The E17 platform steps are written "platform step P1" to "platform step P5" so that they are not confused with the P ids.
@@ -9,25 +9,25 @@ Ids: S for the start (section 1), B for the steps to build (2), P for the first 
 
 1. Build the tip and run the whole battery with the GPU visible. Report every test by name, and every skip as not executed (S1 to S5, P1, P2, P28; the rows of C1 to C14 that a test reaches).
 2. Settle the known Windows failures: `gpu::plate_couple_parity` by the 20-run procedure (P3, S4), and `gpu::window_lifecycle` on its changed script (P2, C13). If main fails too, the cause predates E17 and goes to the owner (O52f).
-3. Claim 1A.4 now and build the parts outside the three shared files. Touch `window_app.cpp`, `app_state.cpp` or `app_state.hpp` only after 1D.9 has merged (S13, S25, B1, B5 to B16).
+3. Claim 1A.4 and build it. Step 1D.9 has merged, so nothing on the Linux machine holds `window_app.cpp`, `app_state.cpp` or `app_state.hpp` now (S13, S25, B1, B5 to B16).
 4. Finish 1A.4: its tests, the serialize timing on Windows, the full battery, then the pull request for Linux verification (B17, P25, S18). Its merge waits on the owner only if the owner wants a flat 60 s interval (O2).
 5. Read every pin minted on Linux and record the Windows value. A mismatch stays red and goes to the owner (P7 to P21, S20, O52a to O52e). An undecided mismatch also stops the release lane (P6).
 6. Record the timings: the E16 Waterblock qualification and the preparation costs (P22 to P24). After 1D.9 the qualification runs on the explicit Adaptive case.
 7. Run the hand cases of the Windows code: non-ASCII paths, long paths, read-only targets, logoff (H1 to H8).
-8. Sit at the window in the order of 5.2: the shell and File menu now (M1 steps 1 to 7, M2 to M6); Plate Lab after 1D.9 has merged (M7 to M14); exports, the loop panel, history and Help (M15 to M25, with P26, P27 and P29). M19 answers O8, which must be done before 1C reaches main.
+8. Sit at the window in the order of 5.2: the shell and File menu now (M1 steps 1 to 7, M2 to M6); Plate Lab (M7 to M14; 1D.9 has merged, so the templates are as they ship); exports, the loop panel, history and Help (M15 to M25, with P26, P27 and P29). M19 answers O8, which must be done before 1C reaches main.
 9. Once 1A.4 has merged, build 1A.6: the docs, the release note and the manual pass with M1 step 8 (B18 to B20).
 10. Build 1D.5: put `docs/user` in the package, reword the note, rebase on 1D.9 and run the release lane (B21 to B24, S8, P6). The owner picks the version; pass `-Publish` only when the owner says so (O17).
 11. The new-user run-through of 1D.6 on the 1D.5 package (B25 to B27, M26). The owner's items block it: the tester and the PC (O1), D-E17-9 (O3), the labels (O5) and, as an inference, the forms reaching the default branch (O1).
 12. The owner, before the merge to main: the three Windows checks (O55: S8, S9, S11, P4 to P6), then the release cut and the merge (O56). The other owner items (O3 to O8, O14 to O54) block nothing unless their entry says so.
 
 Meanwhile on the Linux machine:
-- Step 1D.9 (`agent/e17/1d.9-uniform-templates`, not merged) makes the Waterblock and the parallel cold plate Uniform templates. Its first part is reviewed at `49e7bb7a`. A second part is being built on the same branch (E17 ruling 53 (a)): the Waterblock template also sets its Solid cell cap to 1,200,000, and Plate Lab's fixed caution about voxels under 0.5 mm is removed. The step touches `app_state.cpp`, `app_state.hpp`, `controls_panel.cpp`, `e16_defaults_test.cpp`, `solver_thread_test.cpp`, `app_state_test.cpp`, `cold_plate_state_test.cpp`, a Plate Lab panel test, `docs/user/getting-started.md`, `docs/RELEASE-NOTES.md` and the records (S25).
+- Step 1D.9 is merged at `dd733ee5`, PR #167 (E17 rulings 52, 53 (a), 55 and 56). The Waterblock and the parallel cold plate are Uniform templates at 0.25 mm and 0.5 mm. The Waterblock template sets its Solid cell cap to 1,200,000, Plate Lab's fixed caution about voxels under 0.5 mm is gone, and every template creation now sets its own voxel size and cell caps. None of it has been seen in a window (M14).
 - Step 1A.7 (E17 rulings 53 (b) and 54) is merged at `f8b3adf9`, PR #166: window startup decodes `--open` and `--plate-demo` once, and three more path flags are fixed. It answers H3 for characters inside the code page. Its Windows code has not run (H3).
 - After them comes the 404a measurement with a changed request budget. It changes none of the engine's defaults, and the records name no files for it (E17 ruling 52, O51).
 
 ## 1. Start here: the branch, the build, and the rules for work on the Windows machine
 
-What is verified, and where. All of E17 and E18 was built and gated on a Linux aarch64 machine (GCC 13.3, preset `dev-linux-gcc`) on `agent/e17-e18-integration`. On the merged tree `3b5be08f` that machine recorded `100% tests passed, 0 tests failed out of 275`, GPU-labelled tests included (NVIDIA 580 driver and Mesa llvmpipe). It also recorded `wincross compile check PASSED`, which is a mingw-w64 GCC 13 build that compiles and links every target with the `_WIN32` branches selected (E17 ruling 52). The tip `fe67775f` changes only the two kickoffs and the E17 status file. These are not verified for this branch: any Windows executable run, a build with the w64devkit GCC 16.1 that ships, MSVC, the `spirv_current::*` tests, any test on a Windows GPU, `release.ps1`, `run-gpu-gates.ps1`, and anything a person sees in a window. No Windows run of the whole battery at this tip is recorded. The last combined Windows battery ran at the local commit `b919cb22` with no GPU visible (P2). The 1A.3 entry in `docs/design/e17-document-workflow-status.md` covers standalone test builds and `gpu::window_lifecycle` on an RTX 5080 with driver 621.01.
+What is verified, and where. All of E17 and E18 was built and gated on a Linux aarch64 machine (GCC 13.3, preset `dev-linux-gcc`) on `agent/e17-e18-integration`. On the merged tree `dd733ee5`, which holds steps 1A.7 and 1D.9, that machine recorded `100% tests passed, 0 tests failed out of 275`, GPU-labelled tests included (NVIDIA 580 driver and Mesa llvmpipe). It also recorded `wincross compile check PASSED`, which is a mingw-w64 GCC 13 build that compiles and links every target with the `_WIN32` branches selected (E17 ruling 56). The commits after `dd733ee5` change only the records and this document. These are not verified for this branch: any Windows executable run, a build with the w64devkit GCC 16.1 that ships, MSVC, the `spirv_current::*` tests, any test on a Windows GPU, `release.ps1`, `run-gpu-gates.ps1`, and anything a person sees in a window. No Windows run of the whole battery at this tip is recorded. The last combined Windows battery ran at the local commit `b919cb22` with no GPU visible (P2). The 1A.3 entry in `docs/design/e17-document-workflow-status.md` covers standalone test builds and `gpu::window_lifecycle` on an RTX 5080 with driver 621.01.
 
 ### Build, test and run
 
@@ -167,21 +167,18 @@ Exit 0: every case passes and the two ledgers of `--check-determinism` are byte-
 - **S23. Never run `npm install`.** Dependencies are preinstalled on this machine; on a fresh clone run `npm ci` (AGENTS.md).
 - **S24. No cloud CI dispatch.** Cloud CI is `workflow_dispatch` only; never add a trigger or start a run (AGENTS.md). `native-msvc` belongs to the owner (S11).
 
-### What not to touch while step 1D.9 is open on the Linux machine
+### What the Linux machine holds: nothing now
 
-**S25.** The Linux session has claimed step 1D.9 (`agent/e17/1d.9-uniform-templates`). It is not merged. Its first part is reviewed at `49e7bb7a`, and a second part is being built on the same branch (E17 ruling 53 (a)). The step changes these files:
-- `native/libs/app/src/app_state.cpp` (template creation) and `native/libs/app/include/cryo/app/app_state.hpp` (one comment);
-- `native/apps/cryostudio/ui/platelab/controls_panel.cpp` (the Voxel size block), in the second part;
-- `native/apps/cryostudio/tests/e16_defaults_test.cpp`, `native/apps/cryostudio/tests/solver_thread_test.cpp`, `native/libs/app/tests/app_state_test.cpp`, `native/libs/app/tests/cold_plate_state_test.cpp`, and a Plate Lab panel test in the second part;
-- `docs/user/getting-started.md`, `docs/RELEASE-NOTES.md`;
-- the records: `docs/PLAN-E17-kickoff.md`, both status files and `docs/design/e16-transient-coupled-qualification.md`.
+**S25.** Step 1D.9 is merged (`dd733ee5`, PR #167, E17 ruling 56). It changed `native/libs/app/src/app_state.cpp` (template creation), one comment in `native/libs/app/include/cryo/app/app_state.hpp`, `native/apps/cryostudio/ui/platelab/controls_panel.cpp` (the Voxel size block), one tooltip in `native/apps/cryostudio/ui/platelab/geometry_panel.cpp`, five test files (`e16_defaults_test.cpp`, `solver_thread_test.cpp`, `plate_panel_model_test.cpp`, `app_state_test.cpp`, `cold_plate_state_test.cpp`), `docs/user/getting-started.md`, `docs/RELEASE-NOTES.md` and the records. Those files are free again.
+
+What 1A.4 should know of it: under the native creation policy a template creation now sets `plate.voxelSize`, `plate.maxSolidCells` and `plate.maxTotalCells` every time (E17 ruling 55). They are saved fields and part of the document key, so a template creation marks the document modified exactly as before.
 
 Step 1A.7 is merged (`f8b3adf9`, PR #166, E17 ruling 54). It changed `window_staging.cpp` and `.hpp`, `plate_import.cpp`, `plate_e2e_cli.cpp`, `cycle_cli.cpp`, `CMakeLists.txt` and `tests/window_staging_test.cpp`, all under `native/apps/cryostudio/`, and none of `window_app.cpp`, `app_state.cpp` and `app_state.hpp`. Those files are free again. A command-line design path now reaches `openWindowDesign` through `openStartupDesign` (`window_staging.hpp`); if 1A.4's startup scan opens a file named on the command line, it uses that function.
 
-The list of 1D.9 can change before its merge. Do not edit its files until it has merged; its ledger row in `docs/design/e17-document-workflow-status.md` then reads MERGED. After 1D.9 comes the 404a measurement with a changed request budget, which changes none of the engine's defaults (E17 ruling 52).
+The Linux session has no step open on these files. Next it runs the 404a measurement with a changed request budget, on a scratch branch that is not merged and changes none of the engine's defaults (E17 ruling 52). Compare your files with the open pull requests before you start all the same (B5).
 
 The kickoff's rule, under "Landing order and shared files" in `docs/PLAN-E17-kickoff.md`: "Two changes to `window_app.cpp`, `native/libs/app/src/app_state.cpp` or `native/libs/app/include/cryo/app/app_state.hpp` never run side by side; they run one after the other. Before a step starts, its agent compares the step's files with the open pull requests." The E18 kickoff words it "a second change to any of them starts only after the first has merged". 1A.4 edits `window_app.cpp` (the kickoff's reading of spec 1A), and 1D.9 edits `app_state.cpp` and `app_state.hpp`.
-- Read strictly, the rule means 1A.4 changes none of the three files until 1D.9 has merged. Claiming 1A.4 and working outside those files can start now (inference).
+- 1D.9 has merged, so on the strict reading too 1A.4 may change the three files now.
 - 1D.5 and 1A.6 add to `docs/RELEASE-NOTES.md`; the kickoff resolves such conflicts at merge.
 - 1D.6 fixes the guide that 1D.9 rewrites, so it starts after 1D.9 (inference).
 
@@ -195,7 +192,7 @@ There are four steps, in this order: 1A.4, 1A.6, 1D.5, 1D.6. 1A.6 needs 1A.4. Th
 - **B2. One branch, one pull request, evidence inside it.** As S14 to S16: the branch names, the merge commit with the trailer and never a squash, and fixes on the pull request's own branch. The pull request also fills the ledger row and appends a dated evidence entry with every command and the output relied on.
 - **B3. Verification on Linux before merge.** As S18. Expect findings about the POSIX side, which this machine cannot compile (B12).
 - **B4. Gates on this machine.** Build and run the battery as S1. Expect the count in P1 and the known open items in P2 and P3. Record a failure that also happens on the integration tip without your change as found; do not fix it in your step. Report a test that cannot run as "not executed" (S19). The web gate is S22.
-- **B5. Shared files.** As S25. Compare your files with the open pull requests before you start, and wait for 1D.9 to merge before you touch `app_state.cpp` or `app_state.hpp`, or, on the strict reading, `window_app.cpp`.
+- **B5. Shared files.** As S25. Compare your files with the open pull requests before you start. 1D.9 has merged, so `app_state.cpp`, `app_state.hpp` and `window_app.cpp` are free.
 
 ### 2.2 Step 1A.4 — Autosave and recovery
 
@@ -307,7 +304,7 @@ Expect the spec's "Passes when" line for each step. If a step fails, record what
   - the guide opens from the package's docs folder;
   - the filed issue's Version line equals the About line and the export stamp.
 - Watch: Linux measures 29.24 °C (1D.4 evidence). The 40 g/s value computes to 28.046 °C, at the low edge of its band; the 1D.4 evidence notes that nobody ran 40 g/s.
-- Agent work: fix the guide from the tester's report on `agent/e17/1d.6-guide-fixes`. Every bold span stays a whole string literal in the native sources. getting-started.md stays under 900 words (898 at E17 ruling 50, before 1D.9) and solidworks-export.md under 450. Check with `cryostudio::help_docs` (B4).
+- Agent work: fix the guide from the tester's report on `agent/e17/1d.6-guide-fixes`. Every bold span stays a whole string literal in the native sources. getting-started.md stays under 900 words (898 after 1D.9, by `cryostudio::help_docs`) and solidworks-export.md under 450. Check with `cryostudio::help_docs` (B4).
 - Record: the owner records the run-through and its reading. The agent's evidence entry lists only the guide changes.
 
 ### 2.6 What the Linux machine can check afterwards
@@ -327,12 +324,12 @@ One rule covers every pin here: a value minted on Linux aarch64 that Windows doe
 
 What to expect:
 
-- Linux: 275 of 275 on `3b5be08f` (E17 ruling 52). The tip `fe67775f` changes only the two kickoffs and the E17 status file.
+- Linux: 275 of 275 on `dd733ee5` (E17 ruling 56). The commits after it change only the records and this document.
 - Windows registers more tests, and the difference comes from the preset. No CMake file registers a test under `if(WIN32)`: the `WIN32` blocks only define `VK_USE_PLATFORM_WIN32_KHR`, switch off GLFW's X11 backend and link `psapi`, `ole32`, `uuid` and `shell32`.
   - `dev-w64devkit` sets `CRYO_GLSLANG=ON`, and `cmake/toolchain-w64devkit.cmake` points `CRYO_GLSLANG_DEFAULT` at `glslang\bin\glslang.exe`. With that, `cmake/CompileShaders.cmake` turns on the 29 `spirv_current::<shader>` byte-compare tests, one for each `cryo_compile_shader` call in `native/CMakeLists.txt`.
   - `dev-linux-gcc` sets `CRYO_GLSLANG=OFF`, which registers those 29 tests `DISABLED`. A disabled test drops out of ctest's denominator (the E14 status file records this), so the 29 are not among the 275.
   - So expect 304 tests: 275 + 29. This agrees with the run at `b919cb22`, which counted 278: the 249 Linux tests of that day plus 29. No shader has changed since main at `195252e`.
-  - As its branch stands, 1D.9 adds cases inside `cryostudio::e16_defaults` and no new ctest. If the toolchain has no `glslang.exe`, the count drops to 275.
+  - 1D.9 added cases inside `cryostudio::e16_defaults` and other existing tests, and no new ctest: the Linux count is still 275. If the toolchain has no `glslang.exe`, the count drops to 275.
 - The tests that take `_WIN32` branches are listed in S5, and C1 to C14 say what each branch does. In addition, `cryostudio::e16_defaults` prints `peakWorkingSetBytes` and fails if it cannot read it.
 - A `gpu`-labelled test exits 125 and shows as skipped when Vulkan finds no device with `shaderFloat64`. A skip is not a pass (S4, S19). The run counts only if the GPU is visible (P2).
 
@@ -398,7 +395,7 @@ Run each pin with the AGENTS.md single-test form, `ctest --test-dir build\dev-w6
 
 | Id | Ctest | What is pinned | Current value | File | Governs |
 | --- | --- | --- | --- | --- | --- |
-| P7 | `cryostudio::e16_defaults` | Waterblock exit rise (1D test 7); on the same line, `duty` within 0.4 W of 200 W and `totalPower` exactly 200 W | `kWaterblockExitRiseK` 2.3923 K, `kWaterblockExitBandK` 0.02 K. On Linux `exitRiseK=2.3923367888969` (`mixedExitT` 302.392336788897 K, `duty` 199.99999999869 W). Read the waterblock line with `-V`, the command given in the 1D.4 entry of the E17 status file. | `native/apps/cryostudio/tests/e16_defaults_test.cpp` | E18 ruling 8; E17 rulings 39 and 52 (step 1D.9 keeps the pin and moves its check to the Uniform default run) |
+| P7 | `cryostudio::e16_defaults` | Waterblock exit rise (1D test 7); on the same line, `duty` within 0.4 W of 200 W and `totalPower` exactly 200 W | `kWaterblockExitRiseK` 2.3923 K, `kWaterblockExitBandK` 0.02 K. On Linux, since 1D.9 on the Uniform default, `exitRiseK=2.39233672080172` (`mixedExitT` 302.392336720802 K, `duty` 199.999145829719 W); before 1D.9, on the Adaptive template, `exitRiseK=2.3923367888969`. Read the waterblock line with `-V`, the command given in the 1D.4 entry of the E17 status file. | `native/apps/cryostudio/tests/e16_defaults_test.cpp` | E18 ruling 8; E17 rulings 39 and 52 (step 1D.9 keeps the pin and moves its check to the Uniform default run) |
 | P8 | `cryostudio::e16_defaults`, `app::run_record` | Adaptive outcomes. The four bath templates end their first run `TargetMet` with no `E16_RESOLUTION_UNMET` (1D.8). `thermetery-2hp-404a-14900k` gives exactly one `THIN_FEATURE_UNRESOLVED` naming "a 2 mm wall". `AdaptivePlateField::algorithmVersion` is a string literal. | `adaptive-hmm-0.1.2`. No Adaptive output is byte-pinned (1D.8 entry; platform step P2 entry). The test prints levels, cells and peaks at 17 digits; they are not pinned, and the Linux values are in the 1D.8 table. | `e16_defaults_test.cpp`, `native/libs/app/tests/run_record_test.cpp`, `native/libs/core/include/cryo/adaptive_field.hpp` | E17 rulings 23 (0.1.1), 51 and 52 (0.1.2) |
 | P9 | `plate::singlephase_golden_test` | Native single-phase self-golden, a byte gate on every machine with no tolerance tier | SHA-256 `93e8594df1f4c10e8e27b81cdb78b682580012a5a0b9d1f1cbb47362206d02c0`, 699,172 bytes, `e7-sp-native-1.1.0`. With `-V` a pass prints `native-sp: plate-sp-waterblock: byte-match (699172 bytes)`; a failure names the first differing byte. | `validation/golden/expected/native-sp/plate-sp-waterblock.json` | E18 rulings 8, 34, 37 and 45. The "698991 bytes" in the E18 kickoff and the 2D.5 entry is stale. |
 | P10 | `cryostudio::solver_thread` | The sp golden's columns, within the case's gates, so a ULP-level change in P9 does not fail it (inference) | Tmax 326.4179045398034 K within 0.001 K; Rjc 0.11817267764116196 K/W and totalDP 64.32334652746684 Pa within 5e-4 relative; five per-channel dP and hMean values; CHF values at `kAppPathRealizedRel` 1e-9 and `kLibmRel` 2e-13 | `native/apps/cryostudio/tests/solver_thread_test.cpp` | E18 ruling 45 |
@@ -451,7 +448,7 @@ The 2x1 value is the aarch64 one. The E15 record already holds a different x86-6
 | P26 | Cost of the input fingerprint on the UI thread (1C.1, 2E.2) | No command in the repository. The step must time `submissionFingerprint` or a `RunFingerprintCache` miss on the largest importable mesh. | None | Not measured anywhere. It was carried to gate γ (E17 status, 1C.1 review fixes); 2E.2 lists the frame cost of a cache miss as not verified. |
 | P27 | Coolant preview latency on the worker (2F.5) | No command in the repository. The step must measure it in a real GUI session, during the 2F test 12 walkthrough (M20). | None | Not measured (E18 status, 2F.5 entry; spec 2F "Not verified"). |
 
-On the tip, `waterblock` is still Adaptive at 0.5 mm, so P22 measures the qualified case. After step 1D.9 merges, the template is Uniform and the Adaptive policy stays in the battery as an explicit case (E17 ruling 52). On the 1D.9 branch that case is `waterblock-explicit-adaptive`, which the test takes as its first argument in place of `waterblock`. Run P22 on that case and record which commit you ran. If a run exceeds 45 s or 512 MiB, report it; the records state no action for that case.
+Since 1D.9 merged, the `waterblock` template is Uniform, and the Adaptive policy stays in the battery as the explicit case `waterblock-explicit-adaptive`, which `cryostudio_e16_defaults_test` takes as its first argument in place of `waterblock` (E17 rulings 52 and 56). Run P22 on that case and record which commit you ran. On Linux it took 28 s. If a run exceeds 45 s or 512 MiB, report it; the records state no action for that case.
 
 ### 3.5 Other open run items
 
@@ -561,7 +558,7 @@ Follow each script in its spec. Each entry below lists only what changed after t
 ### 5.2 Order of sittings
 
 1. Shell and File menu: M2 to M6, plus M1 steps 1 to 7. About an hour.
-2. Plate Lab: M7 to M14. Run this sitting after 1D.9 has merged (its row in `docs/design/e17-document-workflow-status.md` reads MERGED), so that the Waterblock and the parallel cold plate are seen as they ship. The entries give both states.
+2. Plate Lab: M7 to M14. 1D.9 has merged, so the Waterblock and the parallel cold plate are seen as they ship. The entries give both states; the "after 1D.9" state is the one you will see.
 3. Results and exports: M15 to M19. This needs Excel and ParaView.
 4. Loop panel: M20, M21.
 5. History and sweep: M22, M23.
@@ -622,7 +619,7 @@ Before 1D.9: the Waterblock preset and New cold plate > Parallel open on Adaptiv
 
 After 1D.9 (E17 ruling 52, E18 ruling 50):
 - The Waterblock opens Uniform/manual at 0.25 mm and the parallel cold plate opens Uniform/manual at 0.5 mm.
-- Each has a notice that states the voxel size, the measured accuracy of the peak, that a Uniform run has no Resolution check, and that Adaptive did not reach its target on this plate within the default budgets (the 1D.9 step line). The strings are on the 1D.9 branch, not at `fe67775f`, so read them as they merge.
+- Each has a notice that states the voxel size, the measured accuracy of the peak, that a Uniform run has no Resolution check, and that Adaptive did not reach its target on this plate within the default budgets (the 1D.9 step line). The strings, from `app_state.cpp` at `dd733ee5`: "This new waterblock uses Uniform/manual at 0.25 mm. Its peak temperature was measured about 0.2 K below a run at half the voxel size (0.125 mm), and the finer run is not the limit either. A Uniform run has no Resolution check, so no resolution warning appears and the result carries no evidence of its own accuracy. Adaptive did not reach its 0.2 K target on this plate within the default budgets." and "This new parallel cold plate uses Uniform/manual at 0.5 mm. Its peak temperature was measured about 0.15 K below a run at half the voxel size (0.25 mm), and the finer run is not the limit either. A Uniform run has no Resolution check, so no resolution warning appears and the result carries no evidence of its own accuracy. Adaptive did not reach its 0.2 K target on this plate within the default budgets."
 - Neither first run carries `E16_RESOLUTION_UNMET` or `E16_RESOURCE_LIMIT`.
 - Linux measured the Waterblock at Uniform 0.25 mm: a peak of 364.75 K in 2.1 s (E17 ruling 51 (e)).
 
@@ -686,6 +683,7 @@ The scripts below that say "Adaptive" then need Adaptive picked by hand under Di
 - "2hp single-stage 404A + 14900K die" still ends "budget exhausted". It is the stated exception (E17 ruling 52), not a failure.
 - After 1D.9, add the Waterblock and New cold plate > Parallel as described at the head of 5.4, and read their notices.
 - On the fresh Waterblock, read the Voxel size block of the Plate sim card and record every line it shows. Expected after 1D.9's second part (E17 ruling 53 (a)): the grid line carries no cap note, the amber line "Voxels under 0.5 mm can make the solve very slow." is gone, and Solid cell cap reads 1,200,000. Any other caution on a template's defaults is a finding (E17 ruling 48).
+- Then, in the same session, create the TEC cold plate template on top of the Waterblock and read the same block. Expected (E17 ruling 55): Voxel size reads 1 mm, Solid cell cap is empty again, the grid line carries no cap note, and the first run is accepted. One undo brings back the Waterblock with 0.25 mm and 1,200,000. Before the third part of 1D.9 this sequence left 0.25 mm and the run was refused with "Too many solid voxels". Also hover New cold plate: the tooltip ends "Both patterns solve on Uniform."
 
 ### 5.5 Results and exports
 
@@ -811,7 +809,7 @@ How an answer is recorded, following E17 rulings 48 and 52:
 | O10 | Web golden re-mint on win32/node24 (both owner lists): it closes once the owner confirms default (3) in O14; that confirmation is the only act left (S22). | E17 ruling 45 (f) |
 | O11 | The issue forms no longer ask which app (built in 1D.1b). | E17 ruling 48 |
 | O12 | No template may have defaults whose first run ends with a resolution warning. The four bath templates meet this (1D.8). | E17 rulings 48, 51 |
-| O13 | The Waterblock and `cold-plate-parallel` become Uniform templates at 0.25 mm and 0.5 mm, with the measured accuracy and "no Resolution check" in each notice (step 1D.9, in flight). `thermetery-2hp-404a-14900k` stays listed with its warning as a stated exception until the request budget is reworked. 1D.9 also rewrites the guide's "budget exhausted" sentence, so that item closes when 1D.9 merges. | E17 ruling 52, E18 ruling 50 |
+| O13 | The Waterblock and `cold-plate-parallel` become Uniform templates at 0.25 mm and 0.5 mm, with the measured accuracy and "no Resolution check" in each notice (step 1D.9, merged as PR #167; E17 ruling 56). `thermetery-2hp-404a-14900k` stays listed with its warning as a stated exception until the request budget is reworked. 1D.9 also rewrites the guide's "budget exhausted" sentence, so that item is closed (E17 ruling 56). | E17 ruling 52, E18 ruling 50 |
 
 ### 6.3 Provisional rulings awaiting confirmation
 
@@ -863,7 +861,7 @@ Under E17 ruling 8 and E18 ruling 9, [F] answers such a question provisionally a
 
 **O45. The single-phase model changes of 2D.8 (D-E18-6, beyond the letter of spec 2D).** On the voxel grid, the section is the median station section between the ports. The duct shape is one leg's, with the leg count `N` (an Info warning `SP_PARALLEL_LEGS` when `N > 1`; header losses are not modelled). The march runs at the channel flux. The walls of the inlet port region take the developed coefficient. Against the first 2D.8 commits, that raises the sample plate's peak from 339.55 to 340.74 K at a one-layer inlet box, and the Waterblock golden's peak by 1.65 K with Rjc up 10 % (1.25 K above the value before 2D.8; M13). A deeper box still lowers the peak by 0.015 to 0.029 K per layer. A real plenum may have a higher coefficient, so the rule errs on the warm side. Engine version `e7-sp-native-1.1.0`; the figures of record are in `docs/design/sp-duct-model.md`. Record: E18 rulings 44 and 45.
 
-**O46. The Waterblock at 0.25 mm and the voxel cap.** 542,720 solid voxels against the default cap of 600,000, about 90 %. With the default cap a slightly larger block of the same kind is refused until the user coarsens it, and Plate Lab's grid line, which counts the bounding box (614,400 cells), reads "may exceed the solid-cell solver cap" on the template's own defaults. [F] decided, for the owner to confirm, that the template sets its own Solid cell cap to 1,200,000 and that the fixed caution "Voxels under 0.5 mm can make the solve very slow." is removed (second part of step 1D.9). Whether the native app's default caps should rise at all is left open; D-V4-7 in `docs/PLAN-v0.4-batch.md` records the 600,000 default as a latency guard of the web era. Record: E17 rulings 52 and 53 (a).
+**O46. The Waterblock at 0.25 mm and the voxel cap.** 542,720 solid voxels against the default cap of 600,000, about 90 %. With the default cap a slightly larger block of the same kind is refused until the user coarsens it, and Plate Lab's grid line, which counts the bounding box (614,400 cells), reads "may exceed the solid-cell solver cap" on the template's own defaults. [F] decided, for the owner to confirm, that the template sets its own Solid cell cap to 1,200,000 and that the fixed caution "Voxels under 0.5 mm can make the solve very slow." is removed (second part of step 1D.9). Whether the native app's default caps should rise at all is left open; D-V4-7 in `docs/PLAN-v0.4-batch.md` records the 600,000 default as a latency guard of the web era. Record: E17 rulings 52 and 53 (a). The step merged with both (E17 ruling 56). One more decision of [F] in the same step is yours to confirm (E17 ruling 55): creating a template now resets the voxel size and both cell caps to the template's own values, so a size or a cap that the user typed does not survive it; one undo restores it. Without that rule, a TEC cold plate or 404a jet template created after a Waterblock inherited 0.25 mm and was refused. Other plate fields still carry from one template to the next (channel keys of other cooling modes, `load`, `floodLevel`, `floodVaporH`, `jet`); whether a template should start from a wholly fresh plate section is your question.
 
 **O47. Plate peak against source peak (an inference of [F]).** On the bath templates the plate peak is a cell value that stops moving (the hottest 0.5 mm cell is not refined again). The source peak, about 0.18 K higher and moving 0.004 K or less over the last levels, is the better estimate of the hottest point. The Resolution check stays a target on the change between levels, not an error bound. Record: E17 ruling 52.
 
@@ -949,7 +947,7 @@ Settled from the repository. These texts disagree, and this document follows the
 - Linux test count (S1, P1): ctest leaves disabled tests out of its total (E14 status file), so the 275 exclude the 29 `spirv_current` tests. Expect 304 on Windows.
 - Claim commits (S13) go straight onto the integration branch, as `007b3db3` did.
 - Web gate (S22): E17 ruling 47 names `scripts/` explicitly. The AGENTS.md paragraph does not repeat it, and the ruling governs.
-- 1D.9 files and notices (S25, 5.4): taken from the 1D.9 branch at `49e7bb7a` and its step line. Recheck both after the merge.
+- 1D.9 files and notices (S25, 5.4): rewritten from the merged tree `dd733ee5` after the merge. The entries of section 5 that give a "before 1D.9" state were not rewritten.
 - 2B.5 check 1's "legacy preset path" cannot be reached from the window (M8).
 - 2D.8 peak rise (M13, O45): 1.25 K against the value before 2D.8, and 1.65 K against the first 2D.8 commits.
 - Menu export against command-line export (M17): equal apart from `exported_utc`.
@@ -962,12 +960,12 @@ For runs on Windows:
 - `gpu::plate_couple_parity` (P3): the commit and date of the failing Windows run are not recorded. The E14 record of the same failure at `88a0354` suggests that main may fail too.
 - `run-gpu-gates.ps1` exits 0 when every test skips. Only the status in the report shows this (S9, P5), and in the release lane only the packaged-exe smoke (exit 125) catches a missing GPU.
 - The exit codes 0, 1, 2 and 125 are documented for the sweep and for `--plate-backend gpu` only, not for every headless command (S6).
-- After 1D.9, the qualification case id `waterblock-explicit-adaptive` (P22) is read from the 1D.9 branch.
+- The qualification case id `waterblock-explicit-adaptive` (P22) is confirmed on the merged tree.
 - The P26 mesh size is unsettled. 1C.1 timed fingerprints on a 2-million-triangle import, while Adaptive preparation is limited to 200,000 triangles.
 - That P19's three byte-gated goldens were minted on Windows is supported only indirectly (the preset note and the E18 kickoff).
 
 For the builder of 1A.4:
-- Landing rule (S25): neither kickoff says whether a 1A.4 change to `window_app.cpp` may run while 1D.9 changes `app_state.cpp`. This document takes the strict reading.
+- Landing rule (S25): neither kickoff says whether a 1A.4 change to `window_app.cpp` may run while 1D.9 changes `app_state.cpp`. This document takes the strict reading. 1D.9 has merged, so the question is open only for a later step.
 - Spec 1A gives no rule for what Later leaves behind, or whether Later releases the lock (B6).
 - B10's rule that an autosave calls neither mark function is derived from spec test 7, a header comment and ruling 13, not stated in any ruling.
 - "The largest validation design with geometry" (B6, B17, P25) names nothing that exists. B17 picks `cpu-evap.stl` with its design.
