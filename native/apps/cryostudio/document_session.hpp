@@ -218,13 +218,16 @@ std::string formatWindowTitle(const std::optional<std::string>& documentPath, bo
 // non-blocking flock on a descriptor opened with O_CLOEXEC (so no child process keeps it). If the
 // lock cannot be taken, autosave and recovery are off for the session and start() reports why
 // (the shell shows one banner). On POSIX a starting session creates and locks its lock file as
-// starting-<id>.lock, which the scan never reads as a session file, and renames it to
-// session-<id>.lock once the flock is held (E17 1A.8): rename keeps the inode and the flock
-// belongs to the open file, so the session name never exists unlocked and a scan by another
-// instance cannot take or remove a fresh lock. A starting-<id>.lock left by a crash between the
-// create and the rename is deleted by a later scan once it is kStartingLeftoverSeconds old and its
-// flock can be taken; a younger one, or one whose flock is held, is left alone. Windows creates
-// and locks in one CreateFileW call and uses the session name directly.
+// starting-<id>.lock, which the scan never reads as a session file, and once the flock is held
+// links it to session-<id>.lock and removes the starting name (E17 1A.8). The link keeps the
+// inode and the flock belongs to the open file, so the session name never exists unlocked and a
+// scan by another instance cannot take or remove a fresh lock; and link, unlike rename, fails
+// when the session name exists, so a held lock of the same id is never replaced (the start then
+// reports the lock as held). rename is used only on a filesystem without hard links. A
+// starting-<id>.lock left by a crash before its name was removed is deleted by a later scan once
+// it is kStartingLeftoverSeconds old and its flock can be taken; a younger one, or one whose
+// flock is held, is left alone. Windows creates and locks in one CreateFileW call and uses the
+// session name directly.
 //
 // Scheduler. tick() runs on the UI thread every frame. An autosave fires only when it is due
 // (interval max(60 s, 50 x the last serialize time), D-E17-1), no item is active, no write is
@@ -263,7 +266,7 @@ std::string autosaveFileName(const std::string& sessionId);
 std::string autosaveMetaFileName(const std::string& sessionId);
 std::string autosaveLockFileName(const std::string& sessionId);
 /// starting-<id>.lock: the name a POSIX session creates and locks its lock file under before it
-/// renames it to autosaveLockFileName (E17 1A.8). Not a session file: the scan never offers it.
+/// links it to autosaveLockFileName (E17 1A.8). Not a session file: the scan never offers it.
 std::string autosaveStartingLockFileName(const std::string& sessionId);
 
 /// max(60 s, 50 x serializeSeconds) (D-E17-1, [F] ruling 1).

@@ -445,7 +445,8 @@ constexpr std::string_view kSessionPrefix = "session-";
 constexpr std::string_view kAutosaveSuffix = ".autosave.cryostudio.json";
 constexpr std::string_view kMetaSuffix = ".meta.json";
 constexpr std::string_view kLockSuffix = ".lock";
-// E17 1A.8: a POSIX session creates and locks its lock file under this prefix, then renames it.
+// E17 1A.8: a POSIX session creates and locks its lock file under this prefix, then links it to
+// its session name and removes this one.
 constexpr std::string_view kStartingPrefix = "starting-";
 constexpr std::string_view kTemporaryMarker = ".cryo-tmp-";  // writeProjectFileAtomic's names
 // A meta file larger than this was not written by this code: it is read as unreadable.
@@ -673,9 +674,10 @@ class SessionLock {
 
 #ifndef _WIN32
   // E17 1A.8, finding safety-1: a starting session's own lock. Create `starting` (exclusively: the
-  // name is this session's), lock it, then rename it to `path`. The session name therefore appears
-  // already locked, and no scan can find it unlocked between the create and the flock. The scan
-  // never reads a starting-* name as a session, and deletes only an old one whose flock is free.
+  // name is this session's), lock it, then link it to `path` and unlink `starting`. The session
+  // name therefore appears already locked, and no scan can find it unlocked between the create and
+  // the flock. The scan never reads a starting-* name as a session, and deletes only an old one
+  // whose flock is free.
   Outcome acquireNew(const std::filesystem::path& starting, const std::filesystem::path& path,
                      std::string& error, const Hook* hook = nullptr) {
     release();
@@ -698,11 +700,20 @@ class SessionLock {
       return Outcome::Acquired;
     }
     const int linkCode = errno;
-    if (linkCode == EEXIST) {
+    // link(2) reports a filesystem without hard links as EPERM; EOPNOTSUPP, ENOTSUP and ENOSYS are
+    // read the same way. Only then is rename used. Any other failure fails the start, because
+    // rename replaces an existing name and link said nothing about whether one exists.
+    bool noHardLinks = linkCode == EPERM || linkCode == EOPNOTSUPP || linkCode == ENOSYS;
+#if ENOTSUP != EOPNOTSUPP
+    noHardLinks = noHardLinks || linkCode == ENOTSUP;
+#endif
+    if (!noHardLinks) {
       releaseAndRemove(starting);  // held and checked: the starting name is ours
-      return Outcome::Busy;
+      if (linkCode == EEXIST) return Outcome::Busy;
+      error = std::error_code(linkCode, std::generic_category()).message();
+      return Outcome::Failed;
     }
-    // A filesystem without hard links: rename, accepting that it replaces an existing name.
+    // No hard links here: rename, accepting that it replaces an existing name.
     if (::rename(starting.c_str(), path.c_str()) != 0) {
       const int code = errno;
       releaseAndRemove(starting);
@@ -1018,7 +1029,7 @@ bool AutosaveSession::start(const std::filesystem::path& stateDirectory, double 
 #ifdef _WIN32
     const SessionLock::Outcome outcome = s.ownLock.acquire(lockPath, lockError);
 #else
-    // E17 1A.8: created and locked as starting-<id>.lock, then renamed into place.
+    // E17 1A.8: created and locked as starting-<id>.lock, then linked into place.
     const SessionLock::Outcome outcome = s.ownLock.acquireNew(
         directory / autosaveStartingLockFileName(id), lockPath, lockError, &s.lockHook);
 #endif
@@ -1126,7 +1137,7 @@ std::size_t AutosaveSession::scan() {
     }
 
 #ifndef _WIN32
-    // E17 1A.8: a starting-<id>.lock left by a crash between its create and its rename. One that
+    // E17 1A.8: a starting-<id>.lock left by a crash before its name was removed. One that
     // is old enough and whose flock is free is deleted, so leftovers do not pile up; a young one
     // may be an instance starting right now, and a held one is in use. Neither is ever offered.
     for (const std::filesystem::path& path : starting) {
