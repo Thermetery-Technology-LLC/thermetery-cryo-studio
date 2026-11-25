@@ -9,14 +9,14 @@ Ids: S for the start (section 1), B for the steps to build (2), P for the first 
 
 1. Build the tip and run the whole battery with the GPU visible. Report every test by name, and every skip as not executed (S1 to S5, P1, P2, P28; the rows of C1 to C14 that a test reaches).
 2. Settle the known Windows failures: `gpu::plate_couple_parity` by the 20-run procedure (P3, S4), and `gpu::window_lifecycle` on its changed script (P2, C13). If main fails too, the cause predates E17 and goes to the owner (O52f).
-3. Claim 1A.4 and build it. Step 1D.9 has merged, so nothing on the Linux machine holds `window_app.cpp`, `app_state.cpp` or `app_state.hpp` now (S13, S25, B1, B5 to B16).
-4. Finish 1A.4: its tests, the serialize timing on Windows, the full battery, then the pull request for Linux verification (B17, P25, S18). Its merge waits on the owner only if the owner wants a flat 60 s interval (O2).
+3. Done: 1A.4 is built and merged (PR #168, E17 ruling 59). B6 to B17 stay as the record of what bound it.
+4. Done: the Linux verification of 1A.4 (S18) left no blocking finding. What it found is two Linux steps, platform step P6 and step 1A.8, and each ends with a run that only this machine can make (see "After wave 28" below).
 5. Read every pin minted on Linux and record the Windows value. A mismatch stays red and goes to the owner (P7 to P21, S20, O52a to O52e). An undecided mismatch also stops the release lane (P6).
 6. Record the timings: the E16 Waterblock qualification and the preparation costs (P22 to P24). After 1D.9 the qualification runs on the explicit Adaptive case.
 7. Run the hand cases of the Windows code: non-ASCII paths, long paths, read-only targets, logoff (H1 to H8).
 8. Sit at the window in the order of 5.2: the shell and File menu now (M1 steps 1 to 7, M2 to M6); Plate Lab (M7 to M14; 1D.9 has merged, so the templates are as they ship); exports, the loop panel, history and Help (M15 to M25, with P26, P27 and P29). M19 answers O8, which must be done before 1C reaches main.
-9. Once 1A.4 has merged, build 1A.6: the docs, the release note and the manual pass with M1 step 8 (B18 to B20).
-10. Build 1D.5: put `docs/user` in the package, reword the note, rebase on 1D.9 and run the release lane (B21 to B24, S8, P6). The owner picks the version; pass `-Publish` only when the owner says so (O17).
+9. 1A.4 has merged, so 1A.6 can be built now: the docs, the release note and the manual pass with M1 step 8 (B18 to B20). It changes documents only and does not wait for 1A.8.
+10. 1D.5 is merged (PR #169, E17 ruling 59) without a run of the release lane. Run the lane with the release cut (B24, S8, P6) and check that the package holds `docs\getting-started.md` and `docs\solidworks-export.md`. The owner picks the version; pass `-Publish` only when the owner says so (O17).
 11. The new-user run-through of 1D.6 on the 1D.5 package (B25 to B27, M26). The owner's items block it: the tester and the PC (O1), D-E17-9 (O3), the labels (O5) and, as an inference, the forms reaching the default branch (O1).
 12. The owner, before the merge to main: the three Windows checks (O55: S8, S9, S11, P4 to P6), then the release cut and the merge (O56). The other owner items (O3 to O8, O14 to O54) block nothing unless their entry says so.
 
@@ -24,6 +24,15 @@ Meanwhile on the Linux machine:
 - Step 1D.9 is merged at `dd733ee5`, PR #167 (E17 rulings 52, 53 (a), 55 and 56). The Waterblock and the parallel cold plate are Uniform templates at 0.25 mm and 0.5 mm. The Waterblock template sets its Solid cell cap to 1,200,000, Plate Lab's fixed caution about voxels under 0.5 mm is gone, and every template creation now sets its own voxel size and cell caps. None of it has been seen in a window (M14).
 - Step 1A.7 (E17 rulings 53 (b) and 54) is merged at `f8b3adf9`, PR #166: window startup decodes `--open` and `--plate-demo` once, and three more path flags are fixed. It answers H3 for characters inside the code page. Its Windows code has not run (H3).
 - The 404a measurement is done (E17 ruling 57): a larger request budget alone does not clear the template's warning. Nothing was merged and no step is open; the owner chooses what happens to the template (O51).
+- Wave 28 (2026-11-25, E17 rulings 58 and 59) merged at `d01bb854`: 1A.4 (PR #168), 1D.5 (PR #169), the two Windows evidence entries, and step 1D.10 (PR #170). In 1D.10 the getting-started guide was trimmed at the owner's word: 744 words where it had 898, numbered steps, and the accuracy caveat that did not fit before. `cryostudio::help_docs` now holds it under 800 words.
+- The Linux session now builds platform step P6 and then step 1A.8 (S25 lists their files).
+
+After wave 28, for the Windows machine:
+- Nothing on Windows has run on the merged tree. The Windows session's tests ran on its own heads, before the wording fix to 1D.5 (`a5c5d882`) and before 1D.10.
+- Until platform step P6 merges, the battery is expected to show what it showed on 2026-11-25: `cryostudio::plate_panel_model` not built, three recent-list cases of `cryostudio::document_session` failing, and `gpu::window_lifecycle` stopping at `active_worker`. P6 repairs the three in the tests; none of the repairs can be run on Linux. After it merges, run those three tests and report each by name. `gpu::window_lifecycle` should then reach and pass `recovery_scan` and `recovery_clean` under ctest, with no scratch copy of the script.
+- After step 1A.8 merges, run `cryostudio::document_session` again, and by hand: recover a design whose original path has a character outside ASCII, choose Save As, and read the default name in the dialog (before 1A.8 the Windows dialog widens that name byte by byte).
+- The three pins that differ on x86-64 (P9, P14, P18) and `gpu::plate_couple_parity` wait for the owner (O52a, O52b, O52d, O52f). Do not re-mint anything until the owner chooses.
+- Before the run-through of 1D.6, check on the tester's PC what Help > Getting started guide opens. The packaged copy opens only when Windows has a program for `.md` files; with none, Help opens the GitHub page, which a tester without access to the repository cannot read (O60).
 
 ## 1. Start here: the branch, the build, and the rules for work on the Windows machine
 
@@ -167,7 +176,9 @@ Exit 0: every case passes and the two ledgers of `--check-determinism` are byte-
 - **S23. Never run `npm install`.** Dependencies are preinstalled on this machine; on a fresh clone run `npm ci` (AGENTS.md).
 - **S24. No cloud CI dispatch.** Cloud CI is `workflow_dispatch` only; never add a trigger or start a run (AGENTS.md). `native-msvc` belongs to the owner (S11).
 
-### What the Linux machine holds: nothing now
+### What the Linux machine holds
+
+**State on 2026-11-25, after wave 28.** The Linux session holds these files, one step after the other (E17 ruling 59). For platform step P6: `native/apps/cryostudio/tests/document_session_test.cpp`, `tests/plate_panel_model_test.cpp` and `window_lifecycle_e2e.cmake`. For step 1A.8, which follows it: `document_session.cpp` and `.hpp`, `window_app.cpp`, `win32_dialog.cpp` and `tests/document_session_test.cpp`, and by inference `window_startup.cpp` and `.hpp`, where the functions without ImGui are likely to go. Step 1A.6 changes documents only and does not wait. The paragraphs below describe the state before wave 28 and are kept as the record.
 
 **S25.** Step 1D.9 is merged (`dd733ee5`, PR #167, E17 ruling 56). It changed `native/libs/app/src/app_state.cpp` (template creation), one comment in `native/libs/app/include/cryo/app/app_state.hpp`, `native/apps/cryostudio/ui/platelab/controls_panel.cpp` (the Voxel size block), one tooltip in `native/apps/cryostudio/ui/platelab/geometry_panel.cpp`, five test files (`e16_defaults_test.cpp`, `solver_thread_test.cpp`, `plate_panel_model_test.cpp`, `app_state_test.cpp`, `cold_plate_state_test.cpp`), `docs/user/getting-started.md`, `docs/RELEASE-NOTES.md` and the records. Those files are free again.
 
@@ -195,6 +206,8 @@ There are four steps, in this order: 1A.4, 1A.6, 1D.5, 1D.6. 1A.6 needs 1A.4. Th
 - **B5. Shared files.** As S25. Compare your files with the open pull requests before you start. 1D.9 has merged, so `app_state.cpp`, `app_state.hpp` and `window_app.cpp` are free.
 
 ### 2.2 Step 1A.4 — Autosave and recovery
+
+**Merged on 2026-11-25 as PR #168 (E17 ruling 59).** B6 to B17 are kept as the record of what bound the step; B18 still feeds 1A.6. What the Linux verification found is in the E17 status file, entry "Wave 28 merged": no blocking finding, a departure from the spec accepted (the lock file is kept until a clean exit), and the gaps that became step 1A.8.
 
 **B6. The step.** Kickoff line: "[O] 1A.4 — Autosave and recovery — the scheduler on the D-E17-1 interval, the writer worker and its delete ordering, the session lock and meta file, the startup scan and the Recover, Discard or Later modal, with a log line per autosave. Tests: a serialize timing on the largest validation design with geometry, recorded before merge; also `cryostudio::document_session` autosave, orphan and delete-during-write cases (8) and the recovery cases of `gpu::window_lifecycle` (9). Needs: 1A.2, 1A.3." Both are merged. Tier [O]. Effort is high, because E17 ruling 43 sets high effort for persistence and concurrency work. The design text is spec docs/specs/1A-save-prompt-save-as-and-autosave.md, section "Autosave and recovery" (file names, session id `<pid>-<start time>`, delete order, orphan rule), and the rows of its change table that the 1A.2 evidence entry marks for 1A.4. Stop and report if the spec and the code disagree.
 
@@ -261,6 +274,8 @@ Expect the spec's "Passes when" line for each step. If a step fails, record what
 
 ### 2.4 Step 1D.5 — Packaging and release notes
 
+**Merged on 2026-11-25 as PR #169 (E17 ruling 59), without a run of the release lane.** B21 to B23 are done. B24, the lane run and the look at the packaged exe, is still open and goes with the release cut. One thing B24 says is now qualified: Help > Getting started guide opens the local copy only when Windows has a program for `.md` files (O60).
+
 **B21. The step.** Kickoff line: "[S] 1D.5 — Packaging and release notes — `release.ps1` copies `docs/user` into the package, the `RELEASE.json` note is reworded, and the release-notes entry is added. Tests: one full local release lane run, which needs the owner's Windows machine. Needs: 1C.1 and 1D.3." Both are merged. See spec 1D build step 5 and its `release.ps1` row.
 
 **B22. What `scripts/native/release.ps1` does today.** The lane is described in S8. The `-DCRYO_APP_VERSION=$Version` edit came from 1C.1 and has never run. The package holds `cryostudio.exe`, `shaders\compiled\*.spv`, `THIRD-PARTY-MANIFEST.json`, `LICENSE.txt`, `NOTICE.txt`, `THIRD-PARTY-NOTICES.txt` (written with node; fails closed), `reports\` and `RELEASE.json` (name, version, sha, ref, date, toolchain, gates, notes). It copies no docs.
@@ -304,7 +319,7 @@ Expect the spec's "Passes when" line for each step. If a step fails, record what
   - the guide opens from the package's docs folder;
   - the filed issue's Version line equals the About line and the export stamp.
 - Watch: Linux measures 29.24 °C (1D.4 evidence). The 40 g/s value computes to 28.046 °C, at the low edge of its band; the 1D.4 evidence notes that nobody ran 40 g/s.
-- Agent work: fix the guide from the tester's report on `agent/e17/1d.6-guide-fixes`. Every bold span stays a whole string literal in the native sources. getting-started.md stays under 900 words (898 after 1D.9, by `cryostudio::help_docs`) and solidworks-export.md under 450. Check with `cryostudio::help_docs` (B4).
+- Agent work: fix the guide from the tester's report on `agent/e17/1d.6-guide-fixes`. Every bold span stays a whole string literal in the native sources. getting-started.md stays under 800 words (744 after 1D.10, by `cryostudio::help_docs`; E17 ruling 58 lowered the limit from 900) and solidworks-export.md under 450. Check with `cryostudio::help_docs` (B4).
 - Record: the owner records the run-through and its reading. The agent's evidence entry lists only the guide changes.
 
 ### 2.6 What the Linux machine can check afterwards
@@ -524,9 +539,9 @@ All of these are suggestions, not from the repository, except where a record is 
 - **H7.** Do Save As on a design named with non-ASCII characters, and check the default name (C9).
 - **H8.** Use a profile path with non-ASCII characters (`%APPDATA%`, `%TEMP%`). `recent.json` uses `_wgetenv`, but `resolveIniPath` in `window_app.cpp` uses narrow `getenv` and `_mkdir` (code from before the branch). Also, `export_write_test.cpp` passes the UTF-8 bytes of a temp path to `exportDirectoryExists`, which reads them as ANSI. Inference: `export dir: an existing directory is found` fails when `%TEMP%` is not ASCII. That would be a fault of the test, not of the app.
 
-### Autosave and recovery have no Windows code yet
+### Autosave and recovery: built, and what of it nobody has run
 
-Step 1A.4 has not been built (B7). Nothing in `native/apps` or `native/libs` holds the autosave writer, the `CreateFileW` share-0 lock or Recover. The only share-0 `CreateFileW` is the temporary file in `writeProjectFileAtomic` (C6). `native/apps/cryostudio/README.md` says "Recover does not replace the design yet in this build". So spec 1A test 11 step 8 cannot pass until 1A.4 lands. The spec's "Not verified" item about how the share-0 lock behaves on a redirected `%APPDATA%` belongs to 1A.4.
+Step 1A.4 is merged (PR #168). Its `_WIN32` code ran in the Windows session's tests: spec 1A test 8 in `cryostudio::document_session`, and the recovery cases of `gpu::window_lifecycle` in a scratch copy of the script with a longer time limit. Nobody has run: the "Recover unsaved work?" prompt and its three buttons in a window; a real end task, logoff or crash followed by a relaunch (spec 1A test 11 step 8, with 1A.6); a redirected or roaming `%APPDATA%`, or a state folder on a network drive; the banner for a lock that cannot be taken. `native/apps/cryostudio/README.md` still says "Recover does not replace the design yet in this build"; 1A.6 rewrites it (B18).
 
 ## 5. Checks in a window
 
@@ -885,6 +900,27 @@ Pins minted on Linux are per-environment (E18 ruling 8). The rule for a mismatch
 | O52d | `cryostudio::solver_thread`, E15 loop tests | P10, P11, P12, P18 |
 | O52e | `cryostudio::e16_defaults` | P7 |
 | O52f | `gpu::plate_couple_parity` | P3 |
+
+**Results of 2026-11-25** (i9-10900K, TITAN RTX, driver 621.24, w64devkit GCC 16.1.0; the two Windows entries of that date in the E17 status file). Read here, not re-run: the Linux machine cannot run them.
+
+| Id | Result on Windows x86-64 | What is asked of the owner |
+| --- | --- | --- |
+| O52a | Differs. `Rjc` reads 0.11817267764113865 where the committed file has 0.11817267764116196; the dump is 699,169 bytes against 699,172. | Per-platform pin or tolerance tier. |
+| O52b | `cryostudio::plate_e2e_generator`: the dump hash differs (`fa25b415…` against the pinned `ee2e056e…`). `plate_e2e_generator_mesh`, the design pin, passed. | Per-platform pin or tolerance tier. |
+| O52c | Passed: all five fingerprints of P16 match. | Nothing. |
+| O52d | P10, P11 and P12 passed. P18: five of the seven fingerprints differ (setpoint, UA, cycle, curve, heat arm); series-e0 matches; the 2x1 value equals the x86-64 value E15 recorded. One thread equals four threads for all seven. | Per-platform pin or tolerance tier for the five. |
+| O52e | Passed: exit rise 2.392336720858 K against the pin of 2.3923 K within 0.02 K. | Nothing. |
+| O52f | Fails 20 of 20 on the integration tip and 20 of 20 on main at `195252e`, so the cause predates E17. No solve fell back to the CPU. The second run of the 0.5 mm case in one process differs from the first from its first solve, the same way in every run; the iteration counts are equal. `CRYO_GPU_PRECOND=cheb` and `CRYO_GPU_CHUNK=uniform` fail the same check. | Whether it blocks the merge to main, and who takes it. By the rule of P3 it does not count against E17. |
+
+[F]'s reading, for the owner to accept or not. On the three pins: the one value that can be compared, `Rjc` of P9, differs in the fourteenth significant digit, which is what two platforms' math libraries give (an inference; no one traced it, and for P14 and P18 only the hashes are known). E18 ruling 8 already says a pin minted on Linux is per environment, so a second pin minted on Windows x86-64 beside each keeps a byte gate on both machines; a tolerance tier would drop it on one. On O52f: the Windows session's evidence points at state carried from one coupled run to the next in the same process (a reused device arena or a warm start; its inference), not at a race. That is a defect in the GPU engine's claim of byte determinism per device, older than this plan, and worth its own item outside E17.
+
+**O57. The `sample-e0` budget on the i9-10900K.** `scripts/native/qualify-e16.ps1` ends with a failed budget on that machine: a median of 5,233 ms against 5,000 ms after platform step P5 (7,569 ms before it); memory is within budget. The budgets were recorded on the i9-13900K. Whether the older CPU is held to them is the owner's call. The preparation times themselves improved by the same ratios as on Linux (P24).
+
+**O58. `scripts/native/run-gpu-gates.ps1` under Windows PowerShell 5.1.** When a gpu test fails, line 88 (`& ctest ... -L gpu -V 2>&1`) turns ctest's line on stderr into a terminating error, and the script stops with exit 1 before it writes its report. The gate still fails closed, but there is no `gpu-<sha>.json` to read. Not fixed: it is a script only Windows can run, and it shows only while O52f is red.
+
+**O59. `gpu::window_lifecycle` needs 29 s for 60 frames on the i9-10900K.** That is about 0.48 s a frame, with the base binary too, against a limit of 20 s a case; on Linux the whole test takes about 5 s. Platform step P6 raises the limit to 60 s so that the recovery cases can run under ctest there (E17 ruling 59). Why a frame is that slow on that machine is not known. If it is the same in a window that a person uses, it is a defect and not a test matter.
+
+**O60. The packaged guide and PCs with no program for `.md` files.** Help passes `<exe folder>\docs\getting-started.md` to `ShellExecuteW`; if Windows has no program for `.md`, Help opens the GitHub page instead (`openHelpLink`). Gate 1 asks that "the guide opens from the package's docs folder", and a tester without access to the repository cannot read the GitHub page (O3). So either the tester's PC gets a program for `.md` before the run-through, or the app gets a second fallback that needs none (opening the file in Notepad, or shipping the guides as `.html` as well). Nothing is built; [F] suggests the Notepad fallback as a small step if the owner wants one.
 
 ### 6.8 The validation track and gate 2
 
