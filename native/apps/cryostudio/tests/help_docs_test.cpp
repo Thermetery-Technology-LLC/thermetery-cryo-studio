@@ -428,11 +428,23 @@ void issueFormCases(const fs::path& repo) {
     }
     check(unique, tag + "every input has a unique id");
 
-    for (const char* id : {"app", "version"}) {
-      const FormField* f = findField(fields, id);
-      check(f != nullptr, tag + "has the '" + id + "' field");
-      if (f) check(f->required, tag + "field '" + id + "' is required: true");
+    // [F] ruling 48 (owner decision 2026-11-24): the web app is frozen, so the forms no longer ask which app.
+    check(findField(fields, "app") == nullptr, tag + "has no 'app' field (the web app is no longer offered)");
+    {
+      const FormField* f = findField(fields, "version");
+      check(f != nullptr, tag + "has the 'version' field");
+      if (f) check(f->required, tag + "field 'version' is required: true");
     }
+    std::string webLine;
+    for (const auto& l : lines) {
+      std::string lower = l;
+      for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      if (lower.find("web app") != std::string::npos || lower.find("browser") != std::string::npos) {
+        webLine = l;
+        break;
+      }
+    }
+    check(webLine.empty(), tag + "no line names the web app or a browser", webLine);
     if (const FormField* f = findField(fields, "version")) {
       check(f->description.find(releasePrefix) != std::string::npos && f->description.find("Help > About") != std::string::npos,
             tag + "the version description names the About window's Release line", f->description);
