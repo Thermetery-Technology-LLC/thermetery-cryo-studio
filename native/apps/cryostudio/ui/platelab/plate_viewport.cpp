@@ -1401,12 +1401,16 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
           const auto ray = cryostudio::cursorRay(*placementCamera, renderWidth, renderHeight,
               (mouse.x - imagePosition.x) / size.x * renderWidth,
               (mouse.y - imagePosition.y) / size.y * renderHeight);
-          const bool contextClick = canvasHovered && !ImGui::GetIO().KeyShift &&
-              ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
-              plateCanvasContextClick(state.pointerNavigation, navigationPosition, ImGui::GetIO().MouseDragThreshold);
-          const bool selectClick = canvasHovered && !state.panTool && !ImGui::GetIO().KeyShift &&
+          const auto releasedClick = [&](int button) {
+            return canvasHovered && !ImGui::GetIO().KeyShift && ImGui::IsMouseReleased(button) &&
+                plateCanvasClick(state.pointerNavigation, button, navigationPosition,
+                                 ImGui::GetIO().MouseDragThreshold);
+          };
+          const bool contextClick = releasedClick(ImGuiMouseButton_Right);
+          const bool selectClick = !state.panTool && releasedClick(ImGuiMouseButton_Left);
+          const bool selectPress = canvasHovered && !state.panTool && !ImGui::GetIO().KeyShift &&
               ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-          if (contextClick || selectClick) {
+          if (contextClick || selectClick || selectPress) {
             const auto surface = pickCadSurfaces(cad.surfaces, ray.origin, ray.dir);
             // Authored surfaces and float CAD triangles can differ by floating-point roundoff.
             // A numerical tolerance also keeps the far face of a thin region truly occluded.
@@ -1417,32 +1421,39 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
                                                    state.selectThroughSurfaces, tolerance);
             const auto port = pickPlatePort(geometry.inlet, geometry.outlet, (*geometry.bounds)[0], ray,
                                             visibleDepth, state.selectThroughSurfaces, tolerance);
-            const auto owner = surface.hit ? cadPickOwner(cad, surface.surface, bodies) : Pick3dOwner{};
-            std::optional<std::size_t> selectedComponent;
-            state.selectedPort.reset();
-            if (port && (!hit || port->distance < hit->distance - tolerance)) {
-              selectPlateCadPort(state, geometry, port->end);
-            } else if (hit && (hit->selection.region ? static_cast<bool>(deps.updateRegion) : static_cast<bool>(deps.updateLoad)) &&
+            const bool portFirst = port && (!hit || port->distance < hit->distance - tolerance);
+            // Editable footprints capture on press. Every other left press may still turn
+            // into an orbit, so commit its selection (including deselection) on click release.
+            if (!portFirst && hit &&
+                (hit->selection.region ? static_cast<bool>(deps.updateRegion) : static_cast<bool>(deps.updateLoad)) &&
                 beginViewportEditDrag(edit, *hit, sources, bodies, geometry.inputRevision)) {
+              state.selectedPort.reset();
               state.selectedBodyId.reset();
-              if (contextClick) edit.drag.reset();
-              else {
+              if (deps.selectComponent) deps.selectComponent(std::nullopt);
+              if (selectPress) {
                 edit.drag->screenStart = navigationPosition;
                 leftToolCapturedThisFrame = true;
-              }
-            } else {
-              edit = {};
-              if (owner.kind == PickOwnerKind::SourceBody && owner.index >= 0 &&
-                  static_cast<std::size_t>(owner.index) < bodies.size()) {
-                state.selectedBodyId = bodies[static_cast<std::size_t>(owner.index)].id;
-                state.bodyDraftRevision.reset();
+              } else edit.drag.reset();
+            } else if (contextClick || selectClick) {
+              std::optional<std::size_t> selectedComponent;
+              if (portFirst) {
+                selectPlateCadPort(state, geometry, port->end);
               } else {
-                state.selectedBodyId.reset();
-                if (owner.kind == PickOwnerKind::ImportedComponent && owner.index >= 0)
-                  selectedComponent = static_cast<std::size_t>(owner.index);
+                const auto owner = surface.hit ? cadPickOwner(cad, surface.surface, bodies) : Pick3dOwner{};
+                edit = {};
+                state.selectedPort.reset();
+                if (owner.kind == PickOwnerKind::SourceBody && owner.index >= 0 &&
+                    static_cast<std::size_t>(owner.index) < bodies.size()) {
+                  state.selectedBodyId = bodies[static_cast<std::size_t>(owner.index)].id;
+                  state.bodyDraftRevision.reset();
+                } else {
+                  state.selectedBodyId.reset();
+                  if (owner.kind == PickOwnerKind::ImportedComponent && owner.index >= 0)
+                    selectedComponent = static_cast<std::size_t>(owner.index);
+                }
               }
+              if (deps.selectComponent) deps.selectComponent(selectedComponent);
             }
-            if (deps.selectComponent) deps.selectComponent(selectedComponent);
             if (contextClick && (edit.selected || state.selectedBodyId)) {
               state.contextRevision = geometry.inputRevision;
               ImGui::OpenPopup("CAD object actions");

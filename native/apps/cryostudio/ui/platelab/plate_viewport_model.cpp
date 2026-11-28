@@ -105,11 +105,11 @@ PlateCanvasDragStep advancePlateCanvasDrag(PlateCanvasNavigation& navigation, in
   return step;
 }
 
-bool plateCanvasContextClick(const PlateCanvasNavigation& navigation,
+bool plateCanvasClick(const PlateCanvasNavigation& navigation, int button,
     const std::array<double, 2>& releasePosition, double thresholdPixels) {
-  constexpr int right = 1;
-  const auto& start = navigation.pressedAt[right];
-  return navigation.buttons[right] == PlateCanvasDrag::Orbit && !navigation.passedThreshold[right] &&
+  if (button < 0 || button >= 3) return false;
+  const auto& start = navigation.pressedAt[button];
+  return navigation.buttons[button] == PlateCanvasDrag::Orbit && !navigation.passedThreshold[button] &&
       std::hypot(releasePosition[0] - start[0], releasePosition[1] - start[1]) < thresholdPixels;
 }
 

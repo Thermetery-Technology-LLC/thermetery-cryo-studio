@@ -80,8 +80,8 @@ struct PlateCanvasDragStep {
   PlateCanvasDrag action{PlateCanvasDrag::None};
   std::array<double, 2> delta{};
 };
-/// A context click must begin on the canvas and stay under the orbit threshold through release.
-bool plateCanvasContextClick(const PlateCanvasNavigation& navigation,
+/// An orbit gesture is a click only if it stayed under the drag threshold through release.
+bool plateCanvasClick(const PlateCanvasNavigation& navigation, int button,
     const std::array<double, 2>& releasePosition, double thresholdPixels);
 /// Own screen-coordinate thresholding includes a fast press/release with no held-motion frame;
 /// ImGui's held-only maximum drag distance is deliberately not involved.

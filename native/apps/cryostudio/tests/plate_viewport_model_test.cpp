@@ -499,15 +499,26 @@ int main() {
     check(tool.action == PlateCanvasDrag::None && tool.delta == std::array<double, 2>{0, 0},
           "finishing a tool gesture consumes no camera displacement");
     beginPlateCanvasDrag(capture, 1, false, false, true, false, {100, 100});
-    check(!plateCanvasContextClick(capture, {100, 100}, 6), "outside press cannot open a context menu");
+    check(!plateCanvasClick(capture, 1, {100, 100}, 6), "outside press cannot open a context menu");
     const auto outside = advancePlateCanvasDrag(capture, 1, false, true, false, {140, 120}, 6);
     check(outside.action == PlateCanvasDrag::None && outside.delta == std::array<double, 2>{0, 0},
           "release-only movement from a press outside the canvas cannot rotate");
     beginPlateCanvasDrag(capture, 1, true, false, true, false, {100, 100});
-    check(plateCanvasContextClick(capture, {103, 102}, 6), "right click tolerates pointer jitter");
-    check(!plateCanvasContextClick(capture, {110, 100}, 6), "release-only orbit cannot open the context menu");
+    check(plateCanvasClick(capture, 1, {103, 102}, 6), "right click tolerates pointer jitter");
+    check(!plateCanvasClick(capture, 1, {110, 100}, 6), "release-only orbit cannot open the context menu");
     advancePlateCanvasDrag(capture, 1, true, false, false, {110, 100}, 6);
-    check(!plateCanvasContextClick(capture, {100, 100}, 6), "orbit returning to its start cannot open the menu");
+    check(!plateCanvasClick(capture, 1, {100, 100}, 6), "orbit returning to its start cannot open the menu");
+
+    beginPlateCanvasDrag(capture, 0, true, false, true, false, {100, 100});
+    check(plateCanvasClick(capture, 0, {103, 102}, 6), "a genuine blank click can deselect");
+    check(!plateCanvasClick(capture, 0, {106, 100}, 6),
+          "motion arriving only on release is an orbit and preserves selection");
+    advancePlateCanvasDrag(capture, 0, true, false, false, {125, 100}, 6);
+    check(!plateCanvasClick(capture, 0, {100, 100}, 6), "orbit back to the press point preserves selection");
+    beginPlateCanvasDrag(capture, 0, true, false, true, false, {100, 100});
+    advancePlateCanvasDrag(capture, 0, true, false, true, {100, 100}, 6);
+    check(!plateCanvasClick(capture, 0, {101, 100}, 6),
+          "a direct footprint manipulation cannot be committed again as a selection click");
   }
 
   {
