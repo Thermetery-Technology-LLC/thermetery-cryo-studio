@@ -1,0 +1,1973 @@
+release: cutting 0.12.0-e17-e18-preview.1 from 0782eeb (0782eeb6d05950fed911365a9015b4ba398acc2e)
+release: clean clone -> C:\Users\ADMINI~1.COP\AppData\Local\Temp\cryo-release-0782eeb\src
+release: filling CoolProp submodule from the local checkout (pin ba21c74, offline)
+release: configure (dev-w64devkit-full)
+release: build (all targets)
+[1/963] Building C object CMakeFiles/volk.dir/third_party/volk/volk.c.obj
+[2/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/CoolPropTools.cpp.obj
+[3/963] Building CXX object libs/core/CMakeFiles/cryo_core.dir/src/warnings_registry.cpp.obj
+[4/963] Building CXX object libs/core/CMakeFiles/cryo_core.dir/src/discretization_json.cpp.obj
+[5/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Ice.cpp.obj
+[6/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/CPstrings.cpp.obj
+[7/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Helmholtz.cpp.obj
+[8/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/MatrixMath.cpp.obj
+[9/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Configuration.cpp.obj
+[10/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/CPfilepaths.cpp.obj
+[11/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/DataStructures.cpp.obj
+[12/963] Building CXX object libs/core/CMakeFiles/cryo_core.dir/src/design_file.cpp.obj
+[13/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/CoolProp.cpp.obj
+[14/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Cubics/GeneralizedCubic.cpp.obj
+[15/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/ODEIntegrators.cpp.obj
+[16/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/CPnumerics.cpp.obj
+[17/963] Building CXX object libs/core/CMakeFiles/cryo_core.dir/src/json_adapters.cpp.obj
+[18/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/HumidAirProp.cpp.obj
+[19/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/AbstractState.cpp.obj
+[20/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Cubics/UNIFAC.cpp.obj
+[21/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Helmholtz/HelmholtzEOSBackend.cpp.obj
+[22/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Solvers.cpp.obj
+[23/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Cubics/CubicBackend.cpp.obj
+[24/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Helmholtz/Fluids/Ancillaries.cpp.obj
+[25/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Cubics/UNIFACLibrary.cpp.obj
+[26/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/PolyMath.cpp.obj
+[27/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Cubics/VTPRBackend.cpp.obj
+[28/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Cubics/CubicsLibrary.cpp.obj
+[29/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/IF97/IF97Backend.cpp.obj
+[30/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Helmholtz/PhaseEnvelopeRoutines.cpp.obj
+[31/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Helmholtz/MixtureDerivatives.cpp.obj
+[32/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Helmholtz/FlashRoutines.cpp.obj
+[33/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Helmholtz/ReducingFunctions.cpp.obj
+[34/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Incompressible/IncompressibleBackend.cpp.obj
+[35/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Incompressible/IncompressibleFluid.cpp.obj
+[36/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/REFPROP/REFPROPBackend.cpp.obj
+[37/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Helmholtz/Fluids/FluidLibrary.cpp.obj
+[38/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Helmholtz/TransportRoutines.cpp.obj
+[39/963] Linking CXX static library libs\core\libcryo_core.a
+[40/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/PCSAFT/PCSAFTFluid.cpp.obj
+[41/963] Linking C static library libvolk.a
+[42/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Incompressible/IncompressibleLibrary.cpp.obj
+[43/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Helmholtz/MixtureParameters.cpp.obj
+[44/963] Building CXX object libs/props/CMakeFiles/cryo_coolant.dir/src/coolant_fluids.cpp.obj
+[45/963] Linking CXX static library libs\props\libcryo_coolant.a
+[46/963] Building CXX object libs/props/CMakeFiles/cryo_props.dir/src/props_cache.cpp.obj
+[47/963] Building CXX object libs/props/CMakeFiles/cryo_props.dir/src/sat_table.cpp.obj
+[48/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Helmholtz/VLERoutines.cpp.obj
+[49/963] Building CXX object libs/conduction/CMakeFiles/cryo_conduction.dir/src/adaptive_gpu.cpp.obj
+[50/963] Building CXX object libs/props/CMakeFiles/cryo_props.dir/src/fluid_tables.cpp.obj
+[51/963] Building CXX object libs/props/CMakeFiles/cryo_props.dir/src/coolprop_backend.cpp.obj
+[52/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Helmholtz/HelmholtzEOSMixtureBackend.cpp.obj
+[53/963] Building CXX object libs/props/CMakeFiles/cryo_props.dir/src/coolant_table.cpp.obj
+[54/963] Building CXX object libs/conduction/CMakeFiles/cryo_conduction.dir/src/adaptive_mesh.cpp.obj
+[55/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/REFPROP/REFPROPMixtureBackend.cpp.obj
+[56/963] Building CXX object libs/conduction/CMakeFiles/cryo_conduction.dir/src/adaptive_transient.cpp.obj
+[57/963] Building CXX object libs/conduction/CMakeFiles/cryo_conduction.dir/src/faces.cpp.obj
+[58/963] Building CXX object libs/conduction/CMakeFiles/cryo_conduction.dir/src/adaptive_diffusion.cpp.obj
+[59/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Tabular/BicubicBackend.cpp.obj
+[60/963] Building CXX object libs/conduction/CMakeFiles/cryo_conduction.dir/src/mg_hierarchy.cpp.obj
+[61/963] Building CXX object libs/cycle/CMakeFiles/cryo_cycle.dir/src/constants.cpp.obj
+[62/963] Building CXX object libs/conduction/CMakeFiles/cryo_conduction.dir/src/assemble.cpp.obj
+[63/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Tabular/TTSEBackend.cpp.obj
+[64/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/PCSAFT/PCSAFTLibrary.cpp.obj
+[65/963] Building CXX object libs/cycle/CMakeFiles/cryo_cycle.dir/src/hx.cpp.obj
+[66/963] Building CXX object libs/cycle/CMakeFiles/cryo_cycle.dir/src/captube.cpp.obj
+[67/963] Building CXX object libs/cycle/CMakeFiles/cryo_cycle.dir/src/lineLoss.cpp.obj
+[68/963] Building CXX object libs/cycle/CMakeFiles/cryo_cycle.dir/src/compressor.cpp.obj
+[69/963] Building CXX object libs/conduction/CMakeFiles/cryo_vma_impl.dir/src/vk/vma_impl.cpp.obj
+[70/963] Linking CXX static library libs\conduction\libcryo_vma_impl.a
+[71/963] Building CXX object libs/cycle/CMakeFiles/cryo_cycle.dir/src/solverUtils.cpp.obj
+[72/963] Building CXX object libs/conduction/CMakeFiles/cryo_conduction.dir/src/cg_cpu.cpp.obj
+[73/963] Building CXX object libs/conduction/CMakeFiles/cryo_conduction.dir/src/solve.cpp.obj
+[74/963] Building CXX object libs/conduction/CMakeFiles/cryo_conduction.dir/src/vk/csr_gpu.cpp.obj
+[75/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/PCSAFT/PCSAFTBackend.cpp.obj
+[76/963] Building CXX object libs/cycle/CMakeFiles/cryo_cycle.dir/src/lineSegments.cpp.obj
+[77/963] Building CXX object libs/cycle/CMakeFiles/cryo_cycle.dir/src/resultAnalysis.cpp.obj
+[78/963] Building CXX object libs/cycle/CMakeFiles/cryo_cycle.dir/src/charge.cpp.obj
+[79/963] Building CXX object libs/conduction/CMakeFiles/cryo_conduction.dir/src/vk/context.cpp.obj
+[80/963] Building CXX object libs/cycle/CMakeFiles/cryo_cycle.dir/src/loopModel.cpp.obj
+[81/963] Building CXX object libs/cycle/CMakeFiles/cryo_cycle.dir/src/warnings.cpp.obj
+[82/963] Building CXX object libs/cycle/CMakeFiles/cryo_cycle.dir/src/env.cpp.obj
+[83/963] Building CXX object libs/cycle/CMakeFiles/cryo_cycle.dir/src/seed.cpp.obj
+[84/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/context.c.obj
+[85/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/init.c.obj
+[86/963] Building CXX object libs/conduction/CMakeFiles/cryo_conduction.dir/src/vk/cg_gpu.cpp.obj
+[87/963] Building CXX object libs/cycle/CMakeFiles/cryo_cycle.dir/src/wolf_pate.cpp.obj
+[88/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/platform.c.obj
+[89/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/input.c.obj
+[90/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/monitor.c.obj
+[91/963] Building CXX object libs/cycle/CMakeFiles/cryo_cycle.dir/src/report.cpp.obj
+[92/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/vulkan.c.obj
+[93/963] Building CXX object libs/cycle/CMakeFiles/cryo_cycle.dir/src/cycle.cpp.obj
+[94/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/window.c.obj
+[95/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/null_init.c.obj
+[96/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/osmesa_context.c.obj
+[97/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/egl_context.c.obj
+[98/963] Building CXX object libs/cycle/CMakeFiles/cryo_cycle.dir/src/singleStage.cpp.obj
+[99/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/null_monitor.c.obj
+[100/963] Building CXX object libs/cycle/CMakeFiles/cryo_cycle.dir/src/cascade.cpp.obj
+[101/963] Linking CXX static library libs\conduction\libcryo_conduction.a
+[102/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/null_window.c.obj
+[103/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/null_joystick.c.obj
+[104/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/win32_module.c.obj
+[105/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/win32_time.c.obj
+[106/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/win32_thread.c.obj
+[107/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/win32_init.c.obj
+[108/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/win32_monitor.c.obj
+[109/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/win32_joystick.c.obj
+[110/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/wgl_context.c.obj
+[111/963] Building C object third_party/glfw/src/CMakeFiles/glfw.dir/win32_window.c.obj
+[112/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/sample.cpp.obj
+[113/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/geodesic.cpp.obj
+[114/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/correlations.cpp.obj
+[115/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/satTable.cpp.obj
+[116/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/stl.cpp.obj
+[117/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/wallFlux.cpp.obj
+[118/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/jetChf.cpp.obj
+[119/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/march.cpp.obj
+[120/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/label.cpp.obj
+[121/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/hField.cpp.obj
+[122/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/voxelize.cpp.obj
+[123/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/flowSplit.cpp.obj
+[124/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/singlePhase/liquidTable.cpp.obj
+[125/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/warnings.cpp.obj
+[126/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/singlePhase/march.cpp.obj
+[127/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/singlePhase/hField.cpp.obj
+[128/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/supercritical/jackson.cpp.obj
+[129/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/singlePhase/flowSplit.cpp.obj
+[130/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/cold_plate_generator.cpp.obj
+[131/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/thin_features.cpp.obj
+[132/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/singlePhase/warnings.cpp.obj
+[133/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/supercritical/march.cpp.obj
+[134/963] Building CXX object CMakeFiles/coolprop.dir/third_party/CoolProp/src/Backends/Tabular/TabularBackends.cpp.obj
+[135/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/singlePhase/duct.cpp.obj
+[136/963] Linking CXX static library libcoolprop.a
+[137/963] Linking CXX static library libs\props\libcryo_props.a
+[138/963] Linking CXX static library libs\cycle\libcryo_cycle.a
+[139/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/supercritical/hField.cpp.obj
+[140/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/supercritical/scTable.cpp.obj
+[141/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/level.cpp.obj
+[142/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/supercritical/warnings.cpp.obj
+[143/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/bath_fluids.cpp.obj
+[144/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/supercritical/flowSplit.cpp.obj
+[145/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/couple.cpp.obj
+[146/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/bath_ipa_props.cpp.obj
+[147/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/bath_sat_table.cpp.obj
+[148/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/adaptive_geometry.cpp.obj
+[149/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/singlePhase/couple.cpp.obj
+[150/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/adaptive_channels.cpp.obj
+[151/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/transient_frames.cpp.obj
+[152/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/flooded.cpp.obj
+[153/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/bath.cpp.obj
+[154/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/channels/supercritical/couple.cpp.obj
+[155/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/tec.cpp.obj
+[156/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/transient_pool_dynamics.cpp.obj
+[157/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/transient_profile_schedule.cpp.obj
+[158/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/transient_step.cpp.obj
+[159/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/solve_for.cpp.obj
+[160/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/contact_materials.cpp.obj
+[161/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/viz.cpp.obj
+[162/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/adaptive_pool.cpp.obj
+[163/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/presets.cpp.obj
+[164/963] Building CXX object CMakeFiles/imgui.dir/third_party/imgui/backends/imgui_impl_vulkan.cpp.obj
+[165/963] Building CXX object CMakeFiles/imgui.dir/third_party/imgui/backends/imgui_impl_glfw.cpp.obj
+[166/963] Linking C static library third_party\glfw\src\libglfw3.a
+[167/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/adaptive_rebind.cpp.obj
+[168/963] Building CXX object CMakeFiles/imgui.dir/third_party/imgui/imgui_tables.cpp.obj
+[169/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/design_lower.cpp.obj
+[170/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/adaptive_plate_transient.cpp.obj
+[171/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/simulate.cpp.obj
+[172/963] Building CXX object libs/coupled/CMakeFiles/cryo_coupled.dir/src/transient_pool.cpp.obj
+[173/963] Building CXX object CMakeFiles/imgui.dir/third_party/imgui/imgui_draw.cpp.obj
+[174/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/condenser_thermal.cpp.obj
+[175/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/graph_types.cpp.obj
+[176/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/adaptive_plate.cpp.obj
+[177/963] Building CXX object libs/coupled/CMakeFiles/cryo_coupled.dir/src/cycle_sink.cpp.obj
+[178/963] Building CXX object CMakeFiles/cryo_test_support.dir/tests/support/golden.cpp.obj
+[179/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/csv_format.cpp.obj
+[180/963] Building CXX object libs/plate/CMakeFiles/cryo_plate.dir/src/transient.cpp.obj
+[181/963] Linking CXX static library libs\plate\libcryo_plate.a
+[182/963] Building CXX object CMakeFiles/imgui.dir/third_party/imgui/imgui_widgets.cpp.obj
+[183/963] Building CXX object libs/coupled/CMakeFiles/cryo_coupled.dir/src/plate_loop.cpp.obj
+[184/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/units.cpp.obj
+[185/963] Building CXX object libs/coupled/CMakeFiles/cryo_coupled.dir/src/coupled.cpp.obj
+[186/963] Building CXX object libs/coupled/CMakeFiles/cryo_coupled.dir/src/secondary_loop.cpp.obj
+[187/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/demos.cpp.obj
+[188/963] Building CXX object libs/coupled/CMakeFiles/cryo_coupled.dir/src/adaptive_station.cpp.obj
+[189/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/geometry_document.cpp.obj
+[190/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/plate_channel_context.cpp.obj
+[191/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/result_presentation.cpp.obj
+[192/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/ph_scale.cpp.obj
+[193/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/plate_material.cpp.obj
+[194/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/compile.cpp.obj
+[195/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/project_file_io.cpp.obj
+[196/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/builder_interaction.cpp.obj
+[197/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/builder_layout.cpp.obj
+[198/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/plate_geometry.cpp.obj
+[199/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/edit_history.cpp.obj
+[200/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/plate_document_patch.cpp.obj
+[201/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/plate_backend_contract.cpp.obj
+[202/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/body_material.cpp.obj
+[203/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/graph_io.cpp.obj
+[204/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/tubes/curves.cpp.obj
+[205/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/voxel_advisor.cpp.obj
+[206/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/tubes/routeMath.cpp.obj
+[207/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/plate_field_view.cpp.obj
+[208/963] Building CXX object CMakeFiles/imgui.dir/third_party/imgui/imgui.cpp.obj
+[209/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/tubes/resolveRoute.cpp.obj
+[210/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/tubes/defaultRoute.cpp.obj
+[211/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/tubes/deckHeights.cpp.obj
+[212/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/tubes/writeback.cpp.obj
+[213/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/workshop/temp_scale.cpp.obj
+[214/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/tubes/routeSync.cpp.obj
+[215/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/workshop_state.cpp.obj
+[216/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/plate_loop_config.cpp.obj
+[217/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/tubes/portPose.cpp.obj
+[218/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/run_record.cpp.obj
+[219/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/workshop/camera.cpp.obj
+[220/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/workshop/parts.cpp.obj
+[221/963] Linking CXX static library libimgui.a
+[222/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/tubes/collision.cpp.obj
+[223/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/tubes/deleteTube.cpp.obj
+[224/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/workshop/gizmo_transform.cpp.obj
+[225/963] Building CXX object CMakeFiles/fp_contract_canary_test.dir/tests/fp_contract_canary_test.cpp.obj
+[226/963] Linking CXX static library libcryo_test_support.a
+[227/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/workshop/hud_format.cpp.obj
+[228/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/loadmap.cpp.obj
+[229/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/workshop/primitives.cpp.obj
+[230/963] Building CXX object CMakeFiles/shader_fp_contract_test.dir/tests/shader_fp_contract_test.cpp.obj
+[231/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/workshop/pick.cpp.obj
+[232/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/workshop/scene.cpp.obj
+[233/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/workshop/workshop_live.cpp.obj
+[234/963] Building CXX object libs/props/CMakeFiles/props_library_ipa_test.dir/tests/library_ipa_test.cpp.obj
+[235/963] Building CXX object libs/props/CMakeFiles/inlet_quality_test.dir/tests/inlet_quality_test.cpp.obj
+[236/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/workshop/interaction.cpp.obj
+[237/963] Building CXX object libs/props/CMakeFiles/sat_interp_test.dir/tests/sat_interp_test.cpp.obj
+[238/963] Building CXX object libs/props/CMakeFiles/props_custom_table_test.dir/tests/custom_table_test.cpp.obj
+[239/963] Building CXX object CMakeFiles/warnings_registry_test.dir/tests/warnings_registry_test.cpp.obj
+[240/963] Building CXX object libs/props/CMakeFiles/dome_smoke_test.dir/tests/dome_smoke_test.cpp.obj
+[241/963] Building CXX object libs/props/CMakeFiles/incomp_table_test.dir/tests/incomp_table_test.cpp.obj
+[242/963] Building CXX object libs/conduction/CMakeFiles/adaptive_mesh_test.dir/tests/adaptive_mesh_test.cpp.obj
+[243/963] Building CXX object CMakeFiles/golden_support_test.dir/tests/golden_support_test.cpp.obj
+[244/963] Building CXX object libs/conduction/CMakeFiles/adaptive_execution_test.dir/tests/adaptive_execution_test.cpp.obj
+[245/963] Building CXX object libs/props/CMakeFiles/props_parity_test.dir/tests/props_parity_test.cpp.obj
+[246/963] Building CXX object CMakeFiles/implot.dir/third_party/implot/implot.cpp.obj
+[247/963] Building CXX object CMakeFiles/design_roundtrip_test.dir/tests/design_roundtrip_test.cpp.obj
+[248/963] Building CXX object libs/conduction/CMakeFiles/conduction_anchor_test.dir/tests/conduction_anchor_test.cpp.obj
+[249/963] Building CXX object libs/conduction/CMakeFiles/adaptive_diffusion_test.dir/tests/adaptive_diffusion_test.cpp.obj
+[250/963] Building CXX object libs/conduction/CMakeFiles/conduction_perface_test.dir/tests/conduction_perface_test.cpp.obj
+[251/963] Building CXX object libs/conduction/CMakeFiles/adaptive_transient_test.dir/tests/adaptive_transient_test.cpp.obj
+[252/963] Building CXX object libs/conduction/CMakeFiles/thread_pool_test.dir/tests/thread_pool_test.cpp.obj
+[253/963] Building CXX object libs/conduction/CMakeFiles/conduction_workspace_test.dir/tests/conduction_workspace_test.cpp.obj
+[254/963] Building CXX object libs/conduction/CMakeFiles/cpu_threads_test.dir/tests/cpu_threads_test.cpp.obj
+[255/963] Building CXX object libs/conduction/CMakeFiles/conduction_determinism_test.dir/tests/conduction_determinism_test.cpp.obj
+[256/963] Building CXX object libs/conduction/CMakeFiles/conduction_assembly_cache_test.dir/tests/conduction_assembly_cache_test.cpp.obj
+[257/963] Building CXX object libs/conduction/CMakeFiles/conduction_mg_hierarchy_test.dir/tests/conduction_mg_hierarchy_test.cpp.obj
+[258/963] Building CXX object libs/conduction/CMakeFiles/conduction_transient_test.dir/tests/conduction_transient_test.cpp.obj
+[259/963] Building CXX object libs/conduction/CMakeFiles/conduction_golden_test.dir/tests/conduction_golden_test.cpp.obj
+[260/963] Building CXX object libs/conduction/CMakeFiles/gpu_adaptive_csr_test.dir/tests/gpu_adaptive_csr_test.cpp.obj
+[261/963] Building CXX object libs/conduction/CMakeFiles/gpu_cg_determinism_test.dir/tests/gpu_cg_determinism_test.cpp.obj
+[262/963] Building CXX object libs/conduction/CMakeFiles/gpu_cg_perface_test.dir/tests/gpu_cg_perface_test.cpp.obj
+[263/963] Building CXX object libs/app/CMakeFiles/cryo_app.dir/src/app_state.cpp.obj
+[264/963] Building CXX object libs/conduction/CMakeFiles/gpu_cg_parity_test.dir/tests/gpu_cg_parity_test.cpp.obj
+[265/963] Building CXX object libs/conduction/CMakeFiles/gpu_cg_cheb_test.dir/tests/gpu_cg_cheb_test.cpp.obj
+[266/963] Building CXX object libs/cycle/CMakeFiles/cycle_solver_utils_test.dir/tests/cycle_solver_utils_test.cpp.obj
+[267/963] Building CXX object libs/cycle/CMakeFiles/cycle_lineloss_test.dir/tests/cycle_lineloss_test.cpp.obj
+[268/963] Building CXX object libs/cycle/CMakeFiles/cycle_components_test.dir/tests/cycle_components_test.cpp.obj
+[269/963] Building CXX object libs/conduction/CMakeFiles/conduction_floodfill_test.dir/tests/conduction_floodfill_test.cpp.obj
+[270/963] Building CXX object libs/conduction/CMakeFiles/gpu_context_coexist_test.dir/tests/gpu_context_coexist_test.cpp.obj
+[271/963] Building CXX object libs/conduction/CMakeFiles/gpu_cg_mg_test.dir/tests/gpu_cg_mg_test.cpp.obj
+[272/963] Building CXX object libs/cycle/CMakeFiles/cycle_wolf_pate_applicability_test.dir/tests/cycle_wolf_pate_applicability_test.cpp.obj
+[273/963] Building CXX object libs/cycle/CMakeFiles/cycle_result_analysis_test.dir/tests/cycle_result_analysis_test.cpp.obj
+[274/963] Building CXX object libs/conduction/CMakeFiles/gpu_cg_perf_test.dir/tests/gpu_cg_perf_test.cpp.obj
+[275/963] Building CXX object libs/conduction/CMakeFiles/gpu_cg_chunk_test.dir/tests/gpu_cg_chunk_test.cpp.obj
+[276/963] Building CXX object libs/cycle/CMakeFiles/cycle_slhx_sweep_test.dir/tests/cycle_slhx_sweep_test.cpp.obj
+[277/963] Building CXX object libs/cycle/CMakeFiles/props_spot_test.dir/tests/props_spot_test.cpp.obj
+[278/963] Building CXX object libs/plate/CMakeFiles/plate_adaptive_rebind_test.dir/tests/adaptive_rebind_test.cpp.obj
+[279/963] Building CXX object libs/cycle/CMakeFiles/cycle_flooded_test.dir/tests/cycle_flooded_test.cpp.obj
+[280/963] Building CXX object libs/cycle/CMakeFiles/cycle_golden_test.dir/tests/cycle_golden_test.cpp.obj
+[281/963] Building CXX object libs/cycle/CMakeFiles/cycle_seed_test.dir/tests/cycle_seed_test.cpp.obj
+[282/963] Building CXX object libs/plate/CMakeFiles/plate_adaptive_transient_test.dir/tests/adaptive_plate_transient_test.cpp.obj
+[283/963] Building CXX object libs/plate/CMakeFiles/plate_adaptive_publication_test.dir/tests/adaptive_publication_test.cpp.obj
+[284/963] Building CXX object libs/plate/CMakeFiles/plate_stl_test.dir/tests/stl_test.cpp.obj
+[285/963] Building CXX object libs/plate/CMakeFiles/plate_adaptive_pool_test.dir/tests/adaptive_pool_test.cpp.obj
+[286/963] Building CXX object libs/plate/CMakeFiles/plate_adaptive_geometry_test.dir/tests/adaptive_geometry_test.cpp.obj
+[287/963] Building CXX object libs/plate/CMakeFiles/plate_voxelize_test.dir/tests/voxelize_test.cpp.obj
+[288/963] Building CXX object libs/plate/CMakeFiles/plate_geodesic_test.dir/tests/geodesic_test.cpp.obj
+[289/963] Building CXX object libs/plate/CMakeFiles/plate_satTable_test.dir/tests/satTable_test.cpp.obj
+[290/963] Building CXX object libs/plate/CMakeFiles/plate_wallFlux_test.dir/tests/wallFlux_test.cpp.obj
+[291/963] Building CXX object libs/plate/CMakeFiles/plate_correlations_test.dir/tests/correlations_test.cpp.obj
+[292/963] Building CXX object libs/plate/CMakeFiles/plate_label_test.dir/tests/label_test.cpp.obj
+[293/963] Building CXX object libs/plate/CMakeFiles/plate_jet_chf_test.dir/tests/jet_chf_test.cpp.obj
+[294/963] Building CXX object libs/plate/CMakeFiles/plate_adaptive_channels_test.dir/tests/adaptive_channels_test.cpp.obj
+[295/963] Building CXX object libs/plate/CMakeFiles/plate_march_test.dir/tests/march_test.cpp.obj
+[296/963] Building CXX object libs/plate/CMakeFiles/plate_viz_test.dir/tests/viz_test.cpp.obj
+[297/963] Building CXX object libs/plate/CMakeFiles/plate_hField_test.dir/tests/hField_test.cpp.obj
+[298/963] Building CXX object libs/plate/CMakeFiles/plate_flowSplit_test.dir/tests/flowSplit_test.cpp.obj
+[299/963] Building CXX object libs/plate/CMakeFiles/plate_robin_test.dir/tests/robin_test.cpp.obj
+[300/963] Building CXX object libs/plate/CMakeFiles/plate_presets_test.dir/tests/presets_test.cpp.obj
+[301/963] Building CXX object libs/plate/CMakeFiles/plate_system_test.dir/tests/system_test.cpp.obj
+[302/963] Building CXX object libs/plate/CMakeFiles/plate_couple_invariants_test.dir/tests/couple_invariants_test.cpp.obj
+[303/963] Building CXX object libs/plate/CMakeFiles/plate_e2e_design_test.dir/tests/e2e_design_test.cpp.obj
+[304/963] Building CXX object libs/plate/CMakeFiles/plate_level_test.dir/tests/level_test.cpp.obj
+[305/963] Building CXX object libs/plate/CMakeFiles/plate_couple_test.dir/tests/couple_test.cpp.obj
+[306/963] Building CXX object libs/plate/CMakeFiles/plate_flooded_golden_test.dir/tests/flooded_golden_test.cpp.obj
+[307/963] Building CXX object libs/plate/CMakeFiles/plate_design_lower_coolant_test.dir/tests/design_lower_coolant_test.cpp.obj
+[308/963] Building CXX object libs/plate/CMakeFiles/plate_transient_helpers_test.dir/tests/transient_helpers_test.cpp.obj
+[309/963] Building CXX object libs/plate/CMakeFiles/plate_flooded_test.dir/tests/flooded_test.cpp.obj
+[310/963] Building CXX object libs/plate/CMakeFiles/plate_supercritical_unit_test.dir/tests/supercritical_unit_test.cpp.obj
+[311/963] Building CXX object libs/plate/CMakeFiles/plate_ihs_test.dir/tests/ihs_test.cpp.obj
+[312/963] Building CXX object libs/plate/CMakeFiles/plate_jet_seam_test.dir/tests/jet_seam_test.cpp.obj
+[313/963] Building CXX object libs/plate/CMakeFiles/plate_solvefor_test.dir/tests/solvefor_test.cpp.obj
+[314/963] Building CXX object libs/plate/CMakeFiles/plate_source_body_test.dir/tests/source_body_test.cpp.obj
+[315/963] Building CXX object libs/plate/CMakeFiles/plate_discretization_test.dir/tests/discretization_test.cpp.obj
+[316/963] Building CXX object libs/plate/CMakeFiles/plate_singlephase_unit_test.dir/tests/singlephase_unit_test.cpp.obj
+[317/963] Building CXX object libs/plate/CMakeFiles/plate_heat_region_test.dir/tests/heat_region_test.cpp.obj
+[318/963] Building CXX object libs/plate/CMakeFiles/plate_duct_test.dir/tests/duct_test.cpp.obj
+[319/963] Building CXX object libs/plate/CMakeFiles/plate_transient_test.dir/tests/transient_test.cpp.obj
+[320/963] Building CXX object libs/plate/CMakeFiles/plate_load_face_gpu_parity_test.dir/tests/load_face_gpu_parity_test.cpp.obj
+[321/963] Building CXX object libs/plate/CMakeFiles/plate_adaptive_plate_test.dir/tests/adaptive_plate_test.cpp.obj
+[322/963] Building CXX object libs/plate/CMakeFiles/plate_e1_coolprop_test.dir/tests/e1_coolprop_test.cpp.obj
+[323/963] Building CXX object libs/plate/CMakeFiles/plate_couple_gpu_parity_test.dir/tests/couple_gpu_parity_test.cpp.obj
+[324/963] Building CXX object libs/plate/CMakeFiles/plate_bath_golden_test.dir/tests/bath_golden_test.cpp.obj
+[325/963] Building CXX object libs/plate/CMakeFiles/plate_component_body_test.dir/tests/component_body_test.cpp.obj
+[326/963] Linking CXX static library libs\coupled\libcryo_coupled.a
+[327/963] Building CXX object libs/plate/CMakeFiles/plate_flooded_coolprop_test.dir/tests/flooded_coolprop_test.cpp.obj
+[328/963] Building CXX object libs/plate/CMakeFiles/plate_bath_unit_test.dir/tests/bath_unit_test.cpp.obj
+[329/963] Building CXX object libs/plate/CMakeFiles/plate_supercritical_golden_test.dir/tests/supercritical_golden_test.cpp.obj
+[330/963] Building CXX object libs/plate/CMakeFiles/plate_singlephase_golden_test.dir/tests/singlephase_golden_test.cpp.obj
+[331/963] Building CXX object libs/plate/CMakeFiles/plate_load_face_test.dir/tests/load_face_test.cpp.obj
+[332/963] Building CXX object libs/plate/CMakeFiles/plate_thin_features_test.dir/tests/thin_features_test.cpp.obj
+[333/963] Building CXX object libs/plate/CMakeFiles/plate_contact_materials_test.dir/tests/contact_materials_test.cpp.obj
+[334/963] Building CXX object libs/plate/CMakeFiles/plate_tec_golden_test.dir/tests/tec_golden_test.cpp.obj
+[335/963] Building CXX object libs/coupled/CMakeFiles/coupled_adaptive_test.dir/tests/adaptive_coupled_test.cpp.obj
+[336/963] Linking CXX static library libs\app\libcryo_app.a
+[337/963] Building CXX object libs/plate/CMakeFiles/plate_cold_plate_generator_test.dir/tests/cold_plate_generator_test.cpp.obj
+[338/963] Building CXX object libs/plate/CMakeFiles/plate_tec_unit_test.dir/tests/tec_unit_test.cpp.obj
+[339/963] Building CXX object libs/coupled/CMakeFiles/coupled_adaptive_station_test.dir/tests/adaptive_station_test.cpp.obj
+[340/963] Building CXX object libs/coupled/CMakeFiles/coupled_stage1_cancel_test.dir/tests/stage1_cancel_test.cpp.obj
+[341/963] Building CXX object libs/app/CMakeFiles/app_condenser_thermal_test.dir/tests/condenser_thermal_test.cpp.obj
+[342/963] Building CXX object libs/app/CMakeFiles/app_units_test.dir/tests/units_test.cpp.obj
+[343/963] Building CXX object libs/app/CMakeFiles/app_csv_format_test.dir/tests/csv_format_test.cpp.obj
+[344/963] Building CXX object libs/coupled/CMakeFiles/coupled_golden_test.dir/tests/coupled_golden_test.cpp.obj
+[345/963] Building CXX object libs/coupled/CMakeFiles/coupled_parallel_test.dir/tests/coupled_parallel_test.cpp.obj
+[346/963] Building CXX object libs/app/CMakeFiles/app_engine_coordinator_test.dir/tests/engine_coordinator_test.cpp.obj
+[347/963] Building CXX object libs/coupled/CMakeFiles/coupled_plate_loop_split_test.dir/tests/plate_loop_split_test.cpp.obj
+[348/963] Building CXX object libs/app/CMakeFiles/app_demos_test.dir/tests/demos_test.cpp.obj
+[349/963] Building CXX object libs/app/CMakeFiles/app_compile_test.dir/tests/compile_test.cpp.obj
+[350/963] Building CXX object libs/coupled/CMakeFiles/coupled_plate_loop_test.dir/tests/plate_loop_test.cpp.obj
+[351/963] Building CXX object libs/coupled/CMakeFiles/coupled_coupled_test.dir/tests/coupled_test.cpp.obj
+[352/963] Building CXX object libs/app/CMakeFiles/app_project_file_io_test.dir/tests/project_file_io_test.cpp.obj
+[353/963] Building CXX object libs/app/CMakeFiles/app_document_revision_test.dir/tests/document_revision_test.cpp.obj
+[354/963] Building CXX object libs/app/CMakeFiles/app_graph_io_test.dir/tests/graph_io_test.cpp.obj
+[355/963] Building CXX object libs/app/CMakeFiles/app_result_presentation_test.dir/tests/result_presentation_test.cpp.obj
+[356/963] Building CXX object libs/coupled/CMakeFiles/coupled_secondary_loop_test.dir/tests/secondary_loop_test.cpp.obj
+[357/963] Building CXX object libs/app/CMakeFiles/app_ph_scale_test.dir/tests/ph_scale_test.cpp.obj
+[358/963] Building CXX object libs/app/CMakeFiles/app_plate_channel_context_test.dir/tests/plate_channel_context_test.cpp.obj
+[359/963] Building CXX object libs/app/CMakeFiles/app_plate_backend_contract_test.dir/tests/plate_backend_contract_test.cpp.obj
+[360/963] Building CXX object libs/app/CMakeFiles/app_builder_layout_test.dir/tests/builder_layout_test.cpp.obj
+[361/963] Building CXX object libs/app/CMakeFiles/app_plate_material_test.dir/tests/plate_material_test.cpp.obj
+[362/963] Building CXX object libs/app/CMakeFiles/app_geometry_document_test.dir/tests/geometry_document_test.cpp.obj
+[363/963] Building CXX object libs/app/CMakeFiles/app_builder_interaction_test.dir/tests/builder_interaction_test.cpp.obj
+[364/963] Building CXX object libs/app/CMakeFiles/app_run_record_test.dir/tests/run_record_test.cpp.obj
+[365/963] Building CXX object libs/app/CMakeFiles/app_plate_field_view_test.dir/tests/plate_field_view_test.cpp.obj
+[366/963] Building CXX object libs/app/CMakeFiles/app_plate_geometry_test.dir/tests/plate_geometry_test.cpp.obj
+[367/963] Building CXX object libs/app/CMakeFiles/app_vec_math_test.dir/tests/vec_math_test.cpp.obj
+[368/963] Building CXX object libs/app/CMakeFiles/app_edit_history_test.dir/tests/edit_history_test.cpp.obj
+[369/963] Building CXX object libs/app/CMakeFiles/app_cold_plate_state_test.dir/tests/cold_plate_state_test.cpp.obj
+[370/963] Building CXX object libs/app/CMakeFiles/app_voxel_advisor_test.dir/tests/voxel_advisor_test.cpp.obj
+[371/963] Building CXX object libs/app/CMakeFiles/app_curves_test.dir/tests/curves_test.cpp.obj
+[372/963] Building CXX object libs/app/CMakeFiles/app_plate_loop_config_test.dir/tests/plate_loop_config_test.cpp.obj
+[373/963] Building CXX object libs/app/CMakeFiles/app_body_material_test.dir/tests/body_material_test.cpp.obj
+[374/963] Building CXX object libs/app/CMakeFiles/app_resolveRoute_test.dir/tests/resolveRoute_test.cpp.obj
+[375/963] Building CXX object libs/app/CMakeFiles/app_routeMath_test.dir/tests/routeMath_test.cpp.obj
+[376/963] Building CXX object libs/app/CMakeFiles/app_defaultRoute_test.dir/tests/defaultRoute_test.cpp.obj
+[377/963] Building CXX object libs/app/CMakeFiles/app_routeSync_test.dir/tests/routeSync_test.cpp.obj
+[378/963] Building CXX object libs/app/CMakeFiles/app_secondary_loop_config_test.dir/tests/secondary_loop_config_test.cpp.obj
+[379/963] Building CXX object libs/app/CMakeFiles/app_portPose_test.dir/tests/portPose_test.cpp.obj
+[380/963] Building CXX object libs/app/CMakeFiles/app_gauges_test.dir/tests/gauges_test.cpp.obj
+[381/963] Building CXX object libs/app/CMakeFiles/app_deleteTube_test.dir/tests/deleteTube_test.cpp.obj
+[382/963] Building CXX object libs/app/CMakeFiles/app_deckHeights_test.dir/tests/deckHeights_test.cpp.obj
+[383/963] Building CXX object libs/app/CMakeFiles/app_writeback_test.dir/tests/writeback_test.cpp.obj
+[384/963] Building CXX object libs/app/CMakeFiles/app_parts_test.dir/tests/parts_test.cpp.obj
+[385/963] Building CXX object libs/app/CMakeFiles/app_temp_scale_test.dir/tests/temp_scale_test.cpp.obj
+[386/963] Building CXX object libs/app/CMakeFiles/app_loadmap_test.dir/tests/loadmap_test.cpp.obj
+[387/963] Building CXX object libs/app/CMakeFiles/app_collision_test.dir/tests/collision_test.cpp.obj
+[388/963] Building CXX object libs/app/CMakeFiles/app_workshop_state_test.dir/tests/workshop_state_test.cpp.obj
+[389/963] Building CXX object libs/app/CMakeFiles/app_camera_test.dir/tests/camera_test.cpp.obj
+[390/963] Building CXX object libs/app/CMakeFiles/app_primitives_test.dir/tests/primitives_test.cpp.obj
+[391/963] Building CXX object apps/smoke/CMakeFiles/cryo_smoke.dir/main.cpp.obj
+[392/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/build_info.cpp.obj
+[393/963] Building CXX object libs/app/CMakeFiles/app_gizmo_transform_test.dir/tests/gizmo_transform_test.cpp.obj
+[394/963] Building CXX object libs/app/CMakeFiles/app_pick_test.dir/tests/pick_test.cpp.obj
+[395/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/main.cpp.obj
+[396/963] Building CXX object libs/app/CMakeFiles/app_scene_test.dir/tests/scene_test.cpp.obj
+[397/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/crash_handler.cpp.obj
+[398/963] Building CXX object libs/app/CMakeFiles/app_hud_format_test.dir/tests/hud_format_test.cpp.obj
+[399/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/headless_dispatch.cpp.obj
+[400/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/cli_options.cpp.obj
+[401/963] Building CXX object libs/app/CMakeFiles/app_interaction_test.dir/tests/interaction_test.cpp.obj
+[402/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/headless_app_source.cpp.obj
+[403/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/headless_runner.cpp.obj
+[404/963] Building CXX object libs/app/CMakeFiles/app_workshop_live_test.dir/tests/workshop_live_test.cpp.obj
+[405/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/credits.cpp.obj
+[406/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/builder_layout_cli.cpp.obj
+[407/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/png_write.cpp.obj
+[408/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/plate_import.cpp.obj
+[409/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/export_stamp.cpp.obj
+[410/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/export_field_vtk.cpp.obj
+[411/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/legacy_plate_cli.cpp.obj
+[412/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/export_write.cpp.obj
+[413/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/export_tables.cpp.obj
+[414/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/run_fingerprint.cpp.obj
+[415/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/run_history_session.cpp.obj
+[416/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/transient_pool_context.cpp.obj
+[417/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/slhx_check_cli.cpp.obj
+[418/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/cycle_cli.cpp.obj
+[419/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/plate_visualization.cpp.obj
+[420/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/field_texture.cpp.obj
+[421/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/plate_surface_scene.cpp.obj
+[422/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/gpu_window.cpp.obj
+[423/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/plate_preview_benchmark.cpp.obj
+[424/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/document_session.cpp.obj
+[425/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/submission_fingerprint.cpp.obj
+[426/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/plate_e2e_cli.cpp.obj
+[427/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/plate_cli_json.cpp.obj
+[428/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/render3d.cpp.obj
+[429/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/win32_dialog.cpp.obj
+[430/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/top_bar.cpp.obj
+[431/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/save_roundtrip_cli.cpp.obj
+[432/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/export_menu_model.cpp.obj
+[433/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/run_history_panel.cpp.obj
+[434/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/status_bar.cpp.obj
+[435/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/results_view.cpp.obj
+[436/963] Building CXX object libs/app/CMakeFiles/app_app_state_test.dir/tests/app_state_test.cpp.obj
+[437/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/builder/part_icons.cpp.obj
+[438/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/coolant_table_cli.cpp.obj
+[439/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/ph_diagram.cpp.obj
+[440/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/number_field_model.cpp.obj
+[441/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/sweep_panel.cpp.obj
+[442/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/transient_cli.cpp.obj
+[443/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/builder/builder_palette.cpp.obj
+[444/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/run_history_panel_model.cpp.obj
+[445/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/builder/builder_canvas.cpp.obj
+[446/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/builder/builder_view_model.cpp.obj
+[447/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/sweep_panel_model.cpp.obj
+[448/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/plate_panel_widgets.cpp.obj
+[449/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/builder/inspector.cpp.obj
+[450/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/solver_thread.cpp.obj
+[451/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/ruler_model.cpp.obj
+[452/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/geometry_panel.cpp.obj
+[453/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/results_panel.cpp.obj
+[454/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/ruler_overlay.cpp.obj
+[455/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/viewport_edit_model.cpp.obj
+[456/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/controls_panel.cpp.obj
+[457/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/viewport_image_draw.cpp.obj
+[458/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/plate_viewport_model.cpp.obj
+[459/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/plate_lab_view_model.cpp.obj
+[460/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/slice_heightfield.cpp.obj
+[461/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/cad_plan.cpp.obj
+[462/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/results_panel_model.cpp.obj
+[463/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/streamlines.cpp.obj
+[464/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/transient/tj_chart_model.cpp.obj
+[465/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/plate_panel_model.cpp.obj
+[466/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/loadmap_editor.cpp.obj
+[467/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/ui_font.cpp.obj
+[468/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/plate_viewport.cpp.obj
+[469/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/transient/transient_results_model.cpp.obj
+[470/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/port_placement_model.cpp.obj
+[471/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/transient/transient_results.cpp.obj
+[472/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/transient/profile_editor.cpp.obj
+[473/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/transient/transient_panel.cpp.obj
+[474/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/transient/transient_scrubber.cpp.obj
+[475/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/workshop/workshop_panel_widgets.cpp.obj
+[476/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/transient/tj_chart.cpp.obj
+[477/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/transient/transient_view_model.cpp.obj
+[478/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/vk_buffers.cpp.obj
+[479/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/transient/transient_view.cpp.obj
+[480/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/view_registry.cpp.obj
+[481/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/workshop_command.cpp.obj
+[482/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/window_frame_renderer.cpp.obj
+[483/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/workshop/tube_inspector.cpp.obj
+[484/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/help_links.cpp.obj
+[485/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/workshop/tube_inspector_model.cpp.obj
+[486/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/generated/font_data.cpp.obj
+[487/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/workshop/workshop_view.cpp.obj
+[488/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/workshop_renderer.cpp.obj
+[489/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/window_view_transition.cpp.obj
+[490/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/window_staging.cpp.obj
+[491/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/window_startup.cpp.obj
+[492/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/sweep_cli.cpp.obj
+[493/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/pick3d_model.cpp.obj
+[494/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/sweep_runner.cpp.obj
+[495/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/window_async_controller.cpp.obj
+[496/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/loop_panel.cpp.obj
+[497/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_headless_dispatch_test.dir/headless_dispatch.cpp.obj
+[498/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_headless_dispatch_test.dir/tests/headless_dispatch_test.cpp.obj
+[499/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_cli_options_test.dir/tests/cli_options_test.cpp.obj
+[500/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_cli_options_test.dir/cli_options.cpp.obj
+[501/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/workshop_cli.cpp.obj
+[502/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_headless_app_source_test.dir/tests/headless_app_source_test.cpp.obj
+[503/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_plate_visualization_test.dir/tests/plate_visualization_test.cpp.obj
+[504/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/coolant_fluid_editor_model.cpp.obj
+[505/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_plate_visualization_test.dir/plate_visualization.cpp.obj
+[506/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/region_editor_model.cpp.obj
+[507/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_headless_app_source_test.dir/headless_app_source.cpp.obj
+[508/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_viewport_image_draw_test.dir/ui/platelab/viewport_image_draw.cpp.obj
+[509/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_slice_heightfield_test.dir/tests/slice_heightfield_test.cpp.obj
+[510/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_slice_heightfield_test.dir/ui/platelab/slice_heightfield.cpp.obj
+[511/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_viewport_image_draw_test.dir/tests/viewport_image_draw_test.cpp.obj
+[512/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_plate_viewport_model_test.dir/ui/platelab/plate_viewport_model.cpp.obj
+[513/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/ui/platelab/loop_panel_model.cpp.obj
+[514/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_streamlines_test.dir/tests/streamlines_test.cpp.obj
+[515/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_streamlines_test.dir/ui/platelab/streamlines.cpp.obj
+[516/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_slice_heightfield_test.dir/render3d.cpp.obj
+[517/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_slice_heightfield_test.dir/ui/platelab/plate_viewport_model.cpp.obj
+[518/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_plate_viewport_model_test.dir/tests/plate_viewport_model_test.cpp.obj
+[519/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_e16_benchmark.dir/tests/e16_benchmark.cpp.obj
+[520/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_plate_surface_scene_test.dir/plate_surface_scene.cpp.obj
+[521/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_plate_surface_scene_test.dir/ui/platelab/slice_heightfield.cpp.obj
+[522/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_plate_surface_scene_test.dir/tests/plate_surface_scene_test.cpp.obj
+[523/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_e16_benchmark.dir/plate_cli_json.cpp.obj
+[524/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_ruler_model_test.dir/tests/ruler_model_test.cpp.obj
+[525/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_slice_streamlines_parity_test.dir/ui/platelab/streamlines.cpp.obj
+[526/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_ruler_model_test.dir/ui/platelab/ruler_model.cpp.obj
+[527/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_plate_surface_scene_test.dir/render3d.cpp.obj
+[528/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/window_app.cpp.obj
+[529/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_render3d_test.dir/ui/platelab/cad_plan.cpp.obj
+[530/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_plate_surface_scene_test.dir/ui/platelab/plate_viewport_model.cpp.obj
+[531/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_render3d_test.dir/tests/render3d_test.cpp.obj
+[532/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_viewport_edit_model_test.dir/tests/viewport_edit_model_test.cpp.obj
+[533/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_slice_streamlines_parity_test.dir/ui/platelab/plate_viewport_model.cpp.obj
+[534/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_render3d_test.dir/render3d.cpp.obj
+[535/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_viewport_edit_model_test.dir/ui/platelab/viewport_edit_model.cpp.obj
+[536/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_number_field_model_test.dir/ui/platelab/number_field_model.cpp.obj
+[537/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_pick3d_model_test.dir/ui/platelab/pick3d_model.cpp.obj
+[538/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_number_field_model_test.dir/tests/number_field_model_test.cpp.obj
+[539/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_plate_import_test.dir/export_write.cpp.obj
+[540/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_pick3d_model_test.dir/ui/platelab/cad_plan.cpp.obj
+[541/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_pick3d_model_test.dir/tests/pick3d_model_test.cpp.obj
+[542/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_slice_streamlines_parity_test.dir/tests/slice_streamlines_parity_test.cpp.obj
+[543/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_plate_import_test.dir/plate_import.cpp.obj
+[544/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_region_editor_model_test.dir/ui/platelab/cad_plan.cpp.obj
+[545/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_region_editor_model_test.dir/ui/platelab/pick3d_model.cpp.obj
+[546/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_pick3d_model_test.dir/render3d.cpp.obj
+[547/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_region_editor_model_test.dir/render3d.cpp.obj
+[548/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_port_placement_model_test.dir/ui/platelab/pick3d_model.cpp.obj
+[549/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_port_placement_model_test.dir/ui/platelab/cad_plan.cpp.obj
+[550/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_port_placement_model_test.dir/ui/platelab/port_placement_model.cpp.obj
+[551/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_region_editor_model_test.dir/ui/platelab/region_editor_model.cpp.obj
+[552/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_port_placement_model_test.dir/render3d.cpp.obj
+[553/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_port_placement_model_test.dir/tests/port_placement_model_test.cpp.obj
+[554/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_loop_panel_model_test.dir/ui/platelab/number_field_model.cpp.obj
+[555/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_plate_import_test.dir/tests/plate_import_test.cpp.obj
+[556/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_region_editor_model_test.dir/ui/platelab/results_panel_model.cpp.obj
+[557/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_port_placement_model_test.dir/ui/platelab/region_editor_model.cpp.obj
+[558/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_region_editor_model_test.dir/tests/region_editor_model_test.cpp.obj
+[559/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_region_editor_model_test.dir/ui/platelab/plate_panel_model.cpp.obj
+[560/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_plate_panel_model_test.dir/ui/platelab/plate_panel_model.cpp.obj
+[561/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_coolant_fluid_editor_model_test.dir/tests/coolant_fluid_editor_model_test.cpp.obj
+[562/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_loop_panel_model_test.dir/ui/platelab/results_panel_model.cpp.obj
+[563/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_coolant_fluid_editor_model_test.dir/ui/platelab/coolant_fluid_editor_model.cpp.obj
+[564/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_results_panel_model_test.dir/ui/platelab/results_panel_model.cpp.obj
+[565/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_loop_panel_model_test.dir/ui/platelab/plate_panel_model.cpp.obj
+[566/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_loop_panel_model_test.dir/ui/platelab/loop_panel_model.cpp.obj
+[567/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_design_presets_test.dir/tests/design_presets_test.cpp.obj
+[568/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_loop_panel_model_test.dir/tests/loop_panel_model_test.cpp.obj
+[569/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_tj_chart_model_test.dir/tests/tj_chart_model_test.cpp.obj
+[570/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_tj_chart_model_test.dir/ui/transient/tj_chart_model.cpp.obj
+[571/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_plate_lab_view_model_test.dir/tests/plate_lab_view_model_test.cpp.obj
+[572/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_workshop_view_state_test.dir/tests/workshop_view_state_test.cpp.obj
+[573/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_results_panel_model_test.dir/ui/platelab/plate_panel_model.cpp.obj
+[574/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_plate_panel_model_test.dir/tests/plate_panel_model_test.cpp.obj
+[575/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_results_panel_model_test.dir/tests/results_panel_model_test.cpp.obj
+[576/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_run_policy_test.dir/tests/window_run_policy_test.cpp.obj
+[577/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_transient_results_model_test.dir/tests/transient_results_model_test.cpp.obj
+[578/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_plate_lab_view_model_test.dir/ui/platelab/plate_lab_view_model.cpp.obj
+[579/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_transient_view_model_test.dir/tests/transient_view_model_test.cpp.obj
+[580/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_transient_view_model_test.dir/ui/transient/transient_view_model.cpp.obj
+[581/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_transient_results_model_test.dir/ui/transient/transient_results_model.cpp.obj
+[582/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_async_controller_test.dir/build_info.cpp.obj
+[583/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_builder_view_model_test.dir/tests/builder_view_model_test.cpp.obj
+[584/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_builder_view_model_test.dir/ui/builder/builder_view_model.cpp.obj
+[585/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_async_controller_test.dir/export_stamp.cpp.obj
+[586/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_runner_test.dir/build_info.cpp.obj
+[587/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_tube_inspector_model_test.dir/ui/workshop/tube_inspector_model.cpp.obj
+[588/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_tube_inspector_model_test.dir/tests/tube_inspector_model_test.cpp.obj
+[589/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_runner_test.dir/export_stamp.cpp.obj
+[590/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_async_controller_test.dir/sweep_runner.cpp.obj
+[591/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_view_transition_test.dir/tests/window_view_transition_test.cpp.obj
+[592/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_async_controller_test.dir/window_async_controller.cpp.obj
+[593/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_frame_renderer_test.dir/tests/window_frame_renderer_test.cpp.obj
+[594/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_cli_test.dir/tests/sweep_cli_test.cpp.obj
+[595/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_async_controller_test.dir/submission_fingerprint.cpp.obj
+[596/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_view_transition_test.dir/ui/view_registry.cpp.obj
+[597/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_view_transition_test.dir/window_view_transition.cpp.obj
+[598/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_runner_test.dir/tests/sweep_runner_test.cpp.obj
+[599/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_runner_test.dir/sweep_runner.cpp.obj
+[600/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_startup_test.dir/window_startup.cpp.obj
+[601/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_document_session_test.dir/window_startup.cpp.obj
+[602/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_document_session_test.dir/export_write.cpp.obj
+[603/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_async_controller_test.dir/tests/window_async_controller_test.cpp.obj
+[604/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_document_session_test.dir/plate_import.cpp.obj
+[605/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_async_controller_test.dir/plate_cli_json.cpp.obj
+[606/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_session_test.dir/build_info.cpp.obj
+[607/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_session_test.dir/run_history_session.cpp.obj
+[608/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_startup_test.dir/tests/window_startup_test.cpp.obj
+[609/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_session_test.dir/export_stamp.cpp.obj
+[610/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_session_test.dir/tests/run_history_session_test.cpp.obj
+[611/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_runner_test.dir/plate_cli_json.cpp.obj
+[612/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_session_test.dir/sweep_runner.cpp.obj
+[613/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_panel_model_test.dir/run_history_session.cpp.obj
+[614/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_session_test.dir/window_async_controller.cpp.obj
+[615/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_document_session_test.dir/document_session.cpp.obj
+[616/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_session_test.dir/submission_fingerprint.cpp.obj
+[617/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_panel_model_test.dir/tests/run_history_panel_model_test.cpp.obj
+[618/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_panel_model_test.dir/ui/run_history_panel_model.cpp.obj
+[619/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_panel_model_test.dir/build_info.cpp.obj
+[620/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_panel_model_test.dir/run_fingerprint.cpp.obj
+[621/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_document_session_test.dir/tests/document_session_test.cpp.obj
+[622/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_panel_model_test.dir/export_stamp.cpp.obj
+[623/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_panel_model_test.dir/ui/transient/tj_chart_model.cpp.obj
+[624/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_session_test.dir/document_session.cpp.obj
+[625/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_panel_model_test.dir/sweep_runner.cpp.obj
+[626/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_session_test.dir/plate_cli_json.cpp.obj
+[627/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_panel_model_test.dir/window_async_controller.cpp.obj
+[628/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_panel_model_test.dir/run_history_session.cpp.obj
+[629/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_panel_model_test.dir/tests/sweep_panel_model_test.cpp.obj
+[630/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_panel_model_test.dir/ui/run_history_panel_model.cpp.obj
+[631/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_panel_model_test.dir/build_info.cpp.obj
+[632/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_panel_model_test.dir/ui/sweep_panel_model.cpp.obj
+[633/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_panel_model_test.dir/submission_fingerprint.cpp.obj
+[634/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_panel_model_test.dir/run_fingerprint.cpp.obj
+[635/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_panel_model_test.dir/document_session.cpp.obj
+[636/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_panel_model_test.dir/export_stamp.cpp.obj
+[637/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_staging_test.dir/window_staging.cpp.obj
+[638/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_staging_test.dir/export_write.cpp.obj
+[639/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_staging_test.dir/window_startup.cpp.obj
+[640/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_panel_model_test.dir/plate_cli_json.cpp.obj
+[641/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_panel_model_test.dir/sweep_runner.cpp.obj
+[642/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_panel_model_test.dir/window_async_controller.cpp.obj
+[643/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_staging_test.dir/plate_import.cpp.obj
+[644/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_stamp_test.dir/build_info.cpp.obj
+[645/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_panel_model_test.dir/submission_fingerprint.cpp.obj
+[646/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_stamp_test.dir/export_stamp.cpp.obj
+[647/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_stamp_test.dir/run_fingerprint.cpp.obj
+[648/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_panel_model_test.dir/document_session.cpp.obj
+[649/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_help_docs_test.dir/build_info.cpp.obj
+[650/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_staging_test.dir/tests/window_staging_test.cpp.obj
+[651/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_help_docs_test.dir/win32_dialog.cpp.obj
+[652/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_panel_model_test.dir/plate_cli_json.cpp.obj
+[653/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_help_docs_test.dir/tests/help_docs_test.cpp.obj
+[654/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_help_docs_test.dir/ui/help_links.cpp.obj
+[655/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_stamp_test.dir/submission_fingerprint.cpp.obj
+[656/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_fingerprint_test.dir/build_info.cpp.obj
+[657/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_fingerprint_test.dir/run_fingerprint.cpp.obj
+[658/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_fingerprint_test.dir/export_stamp.cpp.obj
+[659/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_plate_cli_json_test.dir/tests/plate_cli_json_test.cpp.obj
+[660/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_plate_cli_json_test.dir/plate_cli_json.cpp.obj
+[661/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_stamp_test.dir/tests/export_stamp_test.cpp.obj
+[662/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_controls_panel_wiring_test.dir/tests/controls_panel_wiring_test.cpp.obj
+[663/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_tables_test.dir/build_info.cpp.obj
+[664/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_stamp_test.dir/plate_cli_json.cpp.obj
+[665/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_tables_test.dir/export_stamp.cpp.obj
+[666/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_fingerprint_test.dir/tests/run_fingerprint_test.cpp.obj
+[667/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_fingerprint_test.dir/sweep_runner.cpp.obj
+[668/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_fingerprint_test.dir/window_async_controller.cpp.obj
+[669/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_tables_test.dir/run_fingerprint.cpp.obj
+[670/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_tables_test.dir/export_tables.cpp.obj
+[671/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_fingerprint_test.dir/submission_fingerprint.cpp.obj
+[672/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_field_vtk_test.dir/build_info.cpp.obj
+[673/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_field_vtk_test.dir/export_field_vtk.cpp.obj
+[674/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_tables_test.dir/ui/export_menu_model.cpp.obj
+[675/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_write_test.dir/tests/export_write_test.cpp.obj
+[676/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_field_vtk_test.dir/export_stamp.cpp.obj
+[677/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_file_dialog_test.dir/tests/file_dialog_test.cpp.obj
+[678/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_field_vtk_test.dir/tests/export_field_vtk_test.cpp.obj
+[679/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_tables_test.dir/submission_fingerprint.cpp.obj
+[680/963] Building CXX object CMakeFiles/implot.dir/third_party/implot/implot_items.cpp.obj
+[681/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_png_write_test.dir/png_write.cpp.obj
+[682/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_write_test.dir/export_write.cpp.obj
+[683/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_png_write_test.dir/tests/png_write_test.cpp.obj
+[684/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_file_dialog_test.dir/win32_dialog.cpp.obj
+[685/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_tables_test.dir/tests/export_tables_test.cpp.obj
+[686/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_tables_test.dir/ui/platelab/results_panel_model.cpp.obj
+[687/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_fingerprint_test.dir/plate_cli_json.cpp.obj
+[688/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_e16_defaults_test.dir/crash_handler.cpp.obj
+[689/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_e16_defaults_test.dir/transient_pool_context.cpp.obj
+[690/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_tables_test.dir/ui/platelab/plate_panel_model.cpp.obj
+[691/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_coolant_preview_test.dir/crash_handler.cpp.obj
+[692/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_coolant_preview_test.dir/transient_pool_context.cpp.obj
+[693/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_coolant_preview_test.dir/ui/platelab/number_field_model.cpp.obj
+[694/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_tables_test.dir/plate_cli_json.cpp.obj
+[695/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_e16_defaults_test.dir/tests/e16_defaults_test.cpp.obj
+[696/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_coolant_preview_test.dir/tests/coolant_preview_test.cpp.obj
+[697/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_design_lower_bath_test.dir/tests/design_lower_bath_test.cpp.obj
+[698/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_coolant_preview_test.dir/ui/platelab/plate_lab_view_model.cpp.obj
+[699/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_design_lower_bath_test.dir/plate_cli_json.cpp.obj
+[700/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_design_lower_jet_test.dir/plate_cli_json.cpp.obj
+[701/963] Linking CXX static library libimplot.a
+[702/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_e16_defaults_test.dir/solver_thread.cpp.obj
+[703/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_solver_thread_test.dir/crash_handler.cpp.obj
+[704/963] Linking CXX executable fp_contract_canary_test.exe
+[705/963] Linking CXX executable shader_fp_contract_test.exe
+[706/963] Linking CXX executable design_roundtrip_test.exe
+[707/963] Linking CXX executable golden_support_test.exe
+[708/963] Linking CXX executable warnings_registry_test.exe
+[709/963] glslang cg_cheb_dot1.comp -> cg_cheb_dot1.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/cg_cheb_dot1.comp
+[710/963] glslang cg_cheb_step.comp -> cg_cheb_step.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/cg_cheb_step.comp
+[711/963] glslang cg_cheb_init.comp -> cg_cheb_init.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/cg_cheb_init.comp
+[712/963] glslang cg_dot1_pq.comp -> cg_dot1_pq.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/cg_dot1_pq.comp
+[713/963] glslang cg_dot2.comp -> cg_dot2.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/cg_dot2.comp
+[714/963] glslang cg_init_residual.comp -> cg_init_residual.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/cg_init_residual.comp
+[715/963] glslang cg_init_residual_gf.comp -> cg_init_residual_gf.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/cg_init_residual_gf.comp
+[716/963] glslang cg_precond_dot1.comp -> cg_precond_dot1.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/cg_precond_dot1.comp
+[717/963] glslang cg_scalar.comp -> cg_scalar.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/cg_scalar.comp
+[718/963] glslang cg_stencil.comp -> cg_stencil.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/cg_stencil.comp
+[719/963] glslang cg_stencil_gf.comp -> cg_stencil_gf.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/cg_stencil_gf.comp
+[720/963] glslang cg_true_residual.comp -> cg_true_residual.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/cg_true_residual.comp
+[721/963] glslang cg_true_residual_gf.comp -> cg_true_residual_gf.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/cg_true_residual_gf.comp
+[722/963] glslang cg_update_p.comp -> cg_update_p.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/cg_update_p.comp
+[723/963] glslang cg_update_xr.comp -> cg_update_xr.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/cg_update_xr.comp
+[724/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_coolant_preview_test.dir/ui/platelab/results_panel_model.cpp.obj
+[725/963] glslang csr_matvec.comp -> csr_matvec.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/csr_matvec.comp
+[726/963] glslang mg_cheb_init_w.comp -> mg_cheb_init_w.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/mg_cheb_init_w.comp
+[727/963] glslang csr_scalar.comp -> csr_scalar.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/csr_scalar.comp
+[728/963] glslang mg_cheb_step0.comp -> mg_cheb_step0.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/mg_cheb_step0.comp
+[729/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_solver_thread_test.dir/transient_pool_context.cpp.obj
+[730/963] glslang mg_cheb_step_w.comp -> mg_cheb_step_w.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/mg_cheb_step_w.comp
+[731/963] glslang mg_diag_restrict.comp -> mg_diag_restrict.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/mg_diag_restrict.comp
+[732/963] glslang mg_prolong_add0.comp -> mg_prolong_add0.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/mg_prolong_add0.comp
+[733/963] glslang mg_prolong_add_w.comp -> mg_prolong_add_w.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/mg_prolong_add_w.comp
+[734/963] glslang mg_residual0.comp -> mg_residual0.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/mg_residual0.comp
+[735/963] glslang mg_residual_w.comp -> mg_residual_w.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/mg_residual_w.comp
+[736/963] glslang mg_restrict.comp -> mg_restrict.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/mg_restrict.comp
+[737/963] glslang workshop_lambert.vert -> workshop_lambert.vert.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/workshop_lambert.vert
+[738/963] glslang workshop_lambert.frag -> workshop_lambert.frag.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/workshop_lambert.frag
+[739/963] glslang smoke.comp -> smoke.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/shaders/smoke.comp
+[740/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_design_lower_jet_test.dir/tests/design_lower_jet_test.cpp.obj
+[741/963] Linking CXX executable libs\props\props_library_ipa_test.exe
+[742/963] Linking CXX executable libs\props\sat_interp_test.exe
+[743/963] Linking CXX executable libs\props\props_custom_table_test.exe
+[744/963] Linking CXX executable libs\conduction\adaptive_mesh_test.exe
+[745/963] Linking CXX executable libs\conduction\adaptive_diffusion_test.exe
+[746/963] Linking CXX executable libs\props\inlet_quality_test.exe
+[747/963] Linking CXX executable libs\props\dome_smoke_test.exe
+[748/963] Linking CXX executable libs\props\props_parity_test.exe
+[749/963] Linking CXX executable libs\props\incomp_table_test.exe
+[750/963] Linking CXX executable libs\conduction\adaptive_transient_test.exe
+[751/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_coolant_preview_test.dir/solver_thread.cpp.obj
+[752/963] Linking CXX executable libs\conduction\adaptive_execution_test.exe
+[753/963] Linking CXX executable libs\conduction\conduction_anchor_test.exe
+[754/963] Linking CXX executable libs\conduction\thread_pool_test.exe
+[755/963] Linking CXX executable libs\conduction\conduction_perface_test.exe
+[756/963] Linking CXX executable libs\conduction\conduction_workspace_test.exe
+[757/963] Linking CXX executable libs\conduction\cpu_threads_test.exe
+[758/963] Linking CXX executable libs\conduction\conduction_determinism_test.exe
+[759/963] Linking CXX executable libs\conduction\conduction_assembly_cache_test.exe
+[760/963] Linking CXX executable libs\conduction\conduction_floodfill_test.exe
+[761/963] Linking CXX executable libs\conduction\conduction_mg_hierarchy_test.exe
+[762/963] Linking CXX executable libs\conduction\conduction_golden_test.exe
+[763/963] Linking CXX executable libs\conduction\conduction_transient_test.exe
+[764/963] Linking CXX executable libs\conduction\gpu_adaptive_csr_test.exe
+[765/963] Linking CXX executable libs\conduction\gpu_cg_parity_test.exe
+[766/963] Linking CXX executable libs\conduction\gpu_cg_perface_test.exe
+[767/963] Linking CXX executable libs\cycle\cycle_solver_utils_test.exe
+[768/963] Linking CXX executable libs\conduction\gpu_cg_determinism_test.exe
+[769/963] Linking CXX executable libs\conduction\gpu_cg_cheb_test.exe
+[770/963] Linking CXX executable libs\conduction\gpu_cg_mg_test.exe
+[771/963] Linking CXX executable libs\cycle\cycle_lineloss_test.exe
+[772/963] Linking CXX executable libs\cycle\cycle_components_test.exe
+[773/963] Linking CXX executable libs\conduction\gpu_context_coexist_test.exe
+[774/963] Linking CXX executable libs\conduction\gpu_cg_perf_test.exe
+[775/963] Linking CXX executable libs\conduction\gpu_cg_chunk_test.exe
+[776/963] Linking CXX executable libs\cycle\cycle_result_analysis_test.exe
+[777/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_coolant_preview_test.dir/ui/platelab/plate_panel_model.cpp.obj
+[778/963] Linking CXX executable libs\cycle\cycle_wolf_pate_applicability_test.exe
+[779/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_coolant_preview_test.dir/ui/platelab/loop_panel_model.cpp.obj
+[780/963] Linking CXX executable libs\plate\plate_adaptive_publication_test.exe
+[781/963] Linking CXX executable libs\plate\plate_adaptive_rebind_test.exe
+[782/963] Linking CXX executable libs\plate\plate_adaptive_pool_test.exe
+[783/963] Linking CXX executable libs\cycle\props_spot_test.exe
+[784/963] Linking CXX executable libs\cycle\cycle_slhx_sweep_test.exe
+[785/963] Linking CXX executable libs\cycle\cycle_golden_test.exe
+[786/963] Linking CXX executable libs\cycle\cycle_flooded_test.exe
+[787/963] Linking CXX executable libs\cycle\cycle_seed_test.exe
+[788/963] Linking CXX executable libs\plate\plate_adaptive_transient_test.exe
+[789/963] Linking CXX executable libs\plate\plate_stl_test.exe
+[790/963] Linking CXX executable libs\plate\plate_adaptive_geometry_test.exe
+[791/963] Linking CXX executable libs\plate\plate_voxelize_test.exe
+[792/963] Linking CXX executable libs\plate\plate_adaptive_channels_test.exe
+[793/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_solver_thread_test.dir/tests/solver_thread_test.cpp.obj
+[794/963] Linking CXX executable libs\plate\plate_geodesic_test.exe
+[795/963] Linking CXX executable libs\plate\plate_label_test.exe
+[796/963] Linking CXX executable libs\plate\plate_satTable_test.exe
+[797/963] Linking CXX executable libs\plate\plate_correlations_test.exe
+[798/963] Linking CXX executable libs\plate\plate_jet_chf_test.exe
+[799/963] Linking CXX executable libs\plate\plate_wallFlux_test.exe
+[800/963] Linking CXX executable libs\plate\plate_march_test.exe
+[801/963] Linking CXX executable libs\plate\plate_hField_test.exe
+[802/963] Linking CXX executable libs\plate\plate_flowSplit_test.exe
+[803/963] Linking CXX executable libs\plate\plate_couple_test.exe
+[804/963] Linking CXX executable libs\plate\plate_design_lower_coolant_test.exe
+[805/963] Linking CXX executable libs\plate\plate_viz_test.exe
+[806/963] Linking CXX executable libs\plate\plate_couple_invariants_test.exe
+[807/963] Linking CXX executable libs\plate\plate_system_test.exe
+[808/963] Linking CXX executable libs\plate\plate_presets_test.exe
+[809/963] Linking CXX executable libs\plate\plate_e2e_design_test.exe
+[810/963] Linking CXX executable libs\plate\plate_robin_test.exe
+[811/963] Linking CXX executable libs\plate\plate_flooded_golden_test.exe
+[812/963] Linking CXX executable libs\plate\plate_level_test.exe
+[813/963] Linking CXX executable libs\plate\plate_flooded_test.exe
+[814/963] Linking CXX executable libs\plate\plate_jet_seam_test.exe
+[815/963] Linking CXX executable libs\plate\plate_supercritical_unit_test.exe
+[816/963] Linking CXX executable libs\plate\plate_singlephase_unit_test.exe
+[817/963] Linking CXX executable libs\plate\plate_solvefor_test.exe
+[818/963] Linking CXX executable libs\plate\plate_transient_helpers_test.exe
+[819/963] Linking CXX executable libs\plate\plate_ihs_test.exe
+[820/963] Linking CXX executable libs\plate\plate_transient_test.exe
+[821/963] Linking CXX executable libs\plate\plate_source_body_test.exe
+[822/963] Linking CXX executable libs\plate\plate_discretization_test.exe
+[823/963] Linking CXX executable libs\plate\plate_adaptive_plate_test.exe
+[824/963] Linking CXX executable libs\plate\plate_component_body_test.exe
+[825/963] Linking CXX executable libs\plate\plate_duct_test.exe
+[826/963] Linking CXX executable libs\plate\plate_heat_region_test.exe
+[827/963] Linking CXX executable libs\plate\plate_load_face_test.exe
+[828/963] Linking CXX executable libs\plate\plate_thin_features_test.exe
+[829/963] Linking CXX executable libs\plate\plate_cold_plate_generator_test.exe
+[830/963] Linking CXX executable libs\plate\plate_couple_gpu_parity_test.exe
+[831/963] Linking CXX executable libs\plate\plate_load_face_gpu_parity_test.exe
+[832/963] Linking CXX executable libs\plate\plate_contact_materials_test.exe
+[833/963] Linking CXX executable libs\plate\plate_tec_unit_test.exe
+[834/963] Linking CXX executable libs\plate\plate_tec_golden_test.exe
+[835/963] Linking CXX executable libs\plate\plate_bath_unit_test.exe
+[836/963] Linking CXX executable libs\plate\plate_e1_coolprop_test.exe
+[837/963] Linking CXX executable libs\coupled\coupled_adaptive_station_test.exe
+[838/963] Linking CXX executable libs\plate\plate_flooded_coolprop_test.exe
+[839/963] Linking CXX executable libs\plate\plate_bath_golden_test.exe
+[840/963] Linking CXX executable libs\plate\plate_singlephase_golden_test.exe
+[841/963] Linking CXX executable libs\plate\plate_supercritical_golden_test.exe
+[842/963] Linking CXX executable libs\coupled\coupled_stage1_cancel_test.exe
+[843/963] Linking CXX executable libs\coupled\coupled_plate_loop_split_test.exe
+[844/963] Linking CXX executable libs\coupled\coupled_adaptive_test.exe
+[845/963] Linking CXX executable libs\app\app_condenser_thermal_test.exe
+[846/963] Linking CXX executable libs\app\app_units_test.exe
+[847/963] Linking CXX executable libs\app\app_csv_format_test.exe
+[848/963] Linking CXX executable libs\app\app_demos_test.exe
+[849/963] Linking CXX executable libs\coupled\coupled_coupled_test.exe
+[850/963] Linking CXX executable libs\coupled\coupled_golden_test.exe
+[851/963] Linking CXX executable libs\coupled\coupled_plate_loop_test.exe
+[852/963] Linking CXX executable libs\coupled\coupled_parallel_test.exe
+[853/963] Linking CXX executable libs\app\app_compile_test.exe
+[854/963] Linking CXX executable libs\app\app_engine_coordinator_test.exe
+[855/963] Linking CXX executable libs\app\app_graph_io_test.exe
+[856/963] Linking CXX executable libs\coupled\coupled_secondary_loop_test.exe
+[857/963] Linking CXX executable libs\app\app_app_state_test.exe
+[858/963] Linking CXX executable libs\app\app_geometry_document_test.exe
+[859/963] Linking CXX executable libs\app\app_document_revision_test.exe
+[860/963] Linking CXX executable libs\app\app_result_presentation_test.exe
+[861/963] Linking CXX executable libs\app\app_plate_channel_context_test.exe
+[862/963] Linking CXX executable libs\app\app_ph_scale_test.exe
+[863/963] Linking CXX executable libs\app\app_project_file_io_test.exe
+[864/963] Linking CXX executable libs\app\app_builder_layout_test.exe
+[865/963] Linking CXX executable libs\app\app_edit_history_test.exe
+[866/963] Linking CXX executable libs\app\app_run_record_test.exe
+[867/963] Linking CXX executable libs\app\app_cold_plate_state_test.exe
+[868/963] Linking CXX executable libs\app\app_plate_backend_contract_test.exe
+[869/963] Linking CXX executable libs\app\app_plate_field_view_test.exe
+[870/963] Linking CXX executable libs\app\app_plate_material_test.exe
+[871/963] Linking CXX executable libs\app\app_plate_geometry_test.exe
+[872/963] Linking CXX executable libs\app\app_builder_interaction_test.exe
+[873/963] Linking CXX executable libs\app\app_plate_loop_config_test.exe
+[874/963] Linking CXX executable libs\app\app_voxel_advisor_test.exe
+[875/963] Linking CXX executable libs\app\app_body_material_test.exe
+[876/963] Linking CXX executable libs\app\app_vec_math_test.exe
+[877/963] Linking CXX executable libs\app\app_loadmap_test.exe
+[878/963] Linking CXX executable libs\app\app_secondary_loop_config_test.exe
+[879/963] Linking CXX executable libs\app\app_curves_test.exe
+[880/963] Linking CXX executable libs\app\app_routeMath_test.exe
+[881/963] Linking CXX executable libs\app\app_resolveRoute_test.exe
+[882/963] Building CXX object apps/cryoparity/CMakeFiles/cryoparity.dir/main.cpp.obj
+[883/963] Linking CXX executable libs\app\app_routeSync_test.exe
+[884/963] Linking CXX executable libs\app\app_workshop_state_test.exe
+[885/963] Linking CXX executable libs\app\app_defaultRoute_test.exe
+[886/963] Linking CXX executable libs\app\app_writeback_test.exe
+[887/963] Linking CXX executable libs\app\app_collision_test.exe
+[888/963] Linking CXX executable libs\app\app_deckHeights_test.exe
+[889/963] Linking CXX executable libs\app\app_portPose_test.exe
+[890/963] Linking CXX executable libs\app\app_gauges_test.exe
+[891/963] Linking CXX executable libs\app\app_parts_test.exe
+[892/963] Linking CXX executable libs\app\app_deleteTube_test.exe
+[893/963] Linking CXX executable libs\app\app_primitives_test.exe
+[894/963] Linking CXX executable libs\app\app_temp_scale_test.exe
+[895/963] Linking CXX executable apps\smoke\cryo_smoke.exe
+[896/963] Linking CXX executable libs\app\app_scene_test.exe
+[897/963] Linking CXX executable libs\app\app_camera_test.exe
+[898/963] Linking CXX executable libs\app\app_pick_test.exe
+[899/963] Linking CXX executable apps\cryostudio\cryostudio_headless_dispatch_test.exe
+[900/963] Linking CXX executable apps\cryostudio\cryostudio_cli_options_test.exe
+[901/963] Linking CXX executable libs\app\app_gizmo_transform_test.exe
+[902/963] Linking CXX executable apps\cryostudio\cryostudio_plate_visualization_test.exe
+[903/963] Linking CXX executable libs\app\app_hud_format_test.exe
+[904/963] Linking CXX executable apps\cryostudio\cryostudio_plate_viewport_model_test.exe
+[905/963] Linking CXX executable libs\app\app_workshop_live_test.exe
+[906/963] Linking CXX executable apps\cryostudio\cryostudio_streamlines_test.exe
+[907/963] Linking CXX executable apps\cryostudio\cryostudio_slice_heightfield_test.exe
+[908/963] Linking CXX executable libs\app\app_interaction_test.exe
+[909/963] Linking CXX executable apps\cryostudio\cryostudio_viewport_image_draw_test.exe
+[910/963] Linking CXX executable apps\cryostudio\cryostudio_plate_surface_scene_test.exe
+[911/963] Linking CXX executable apps\cryostudio\cryostudio_e16_benchmark.exe
+[912/963] Linking CXX executable apps\cryostudio\cryostudio_ruler_model_test.exe
+[913/963] Linking CXX executable apps\cryostudio\cryostudio_render3d_test.exe
+[914/963] Linking CXX executable apps\cryostudio\cryostudio_viewport_edit_model_test.exe
+[915/963] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_solver_thread_test.dir/solver_thread.cpp.obj
+[916/963] Linking CXX executable apps\cryostudio\cryostudio_headless_app_source_test.exe
+[917/963] Linking CXX executable apps\cryostudio\cryostudio_slice_streamlines_parity_test.exe
+[918/963] Linking CXX executable apps\cryostudio\cryostudio_number_field_model_test.exe
+[919/963] Linking CXX executable apps\cryostudio\cryostudio_pick3d_model_test.exe
+[920/963] Linking CXX executable apps\cryostudio\cryostudio_plate_import_test.exe
+[921/963] Linking CXX executable apps\cryostudio\cryostudio_loop_panel_model_test.exe
+[922/963] Linking CXX executable apps\cryostudio\cryostudio_region_editor_model_test.exe
+[923/963] Linking CXX executable apps\cryostudio\cryostudio_port_placement_model_test.exe
+[924/963] Linking CXX executable apps\cryostudio\cryostudio_plate_panel_model_test.exe
+[925/963] Linking CXX executable apps\cryostudio\cryostudio_workshop_view_state_test.exe
+[926/963] Linking CXX executable apps\cryostudio\cryostudio_coolant_fluid_editor_model_test.exe
+[927/963] Linking CXX executable apps\cryostudio\cryostudio_results_panel_model_test.exe
+[928/963] Linking CXX executable apps\cryostudio\cryostudio_window_run_policy_test.exe
+[929/963] Linking CXX executable apps\cryostudio\cryostudio_transient_results_model_test.exe
+[930/963] Linking CXX executable apps\cryostudio\cryostudio.exe
+[931/963] Linking CXX executable apps\cryostudio\cryostudio_plate_lab_view_model_test.exe
+[932/963] Linking CXX executable apps\cryostudio\cryostudio_design_presets_test.exe
+[933/963] Linking CXX executable apps\cryostudio\cryostudio_tube_inspector_model_test.exe
+[934/963] Linking CXX executable apps\cryostudio\cryostudio_tj_chart_model_test.exe
+[935/963] Linking CXX executable apps\cryostudio\cryostudio_transient_view_model_test.exe
+[936/963] Linking CXX executable apps\cryostudio\cryostudio_window_frame_renderer_test.exe
+[937/963] Linking CXX executable apps\cryostudio\cryostudio_sweep_cli_test.exe
+[938/963] Linking CXX executable apps\cryostudio\cryostudio_window_view_transition_test.exe
+[939/963] Linking CXX executable apps\cryostudio\cryostudio_builder_view_model_test.exe
+[940/963] Linking CXX executable apps\cryostudio\cryostudio_window_async_controller_test.exe
+[941/963] Linking CXX executable apps\cryostudio\cryostudio_sweep_runner_test.exe
+[942/963] Linking CXX executable apps\cryostudio\cryostudio_window_startup_test.exe
+[943/963] Linking CXX executable apps\cryostudio\cryostudio_plate_cli_json_test.exe
+[944/963] Linking CXX executable apps\cryostudio\cryostudio_document_session_test.exe
+[945/963] Linking CXX executable apps\cryostudio\cryostudio_run_history_session_test.exe
+[946/963] Linking CXX executable apps\cryostudio\cryostudio_run_history_panel_model_test.exe
+[947/963] Linking CXX executable apps\cryostudio\cryostudio_help_docs_test.exe
+[948/963] Linking CXX executable apps\cryostudio\cryostudio_export_field_vtk_test.exe
+[949/963] Linking CXX executable apps\cryostudio\cryostudio_window_staging_test.exe
+[950/963] Linking CXX executable apps\cryostudio\cryostudio_export_stamp_test.exe
+[951/963] Linking CXX executable apps\cryostudio\cryostudio_controls_panel_wiring_test.exe
+[952/963] Linking CXX executable apps\cryostudio\cryostudio_sweep_panel_model_test.exe
+[953/963] Linking CXX executable apps\cryostudio\cryostudio_png_write_test.exe
+[954/963] Linking CXX executable apps\cryostudio\cryostudio_file_dialog_test.exe
+[955/963] Linking CXX executable apps\cryostudio\cryostudio_export_tables_test.exe
+[956/963] Linking CXX executable apps\cryostudio\cryostudio_run_fingerprint_test.exe
+[957/963] Linking CXX executable apps\cryostudio\cryostudio_export_write_test.exe
+[958/963] Linking CXX executable apps\cryostudio\cryostudio_design_lower_jet_test.exe
+[959/963] Linking CXX executable apps\cryostudio\cryostudio_design_lower_bath_test.exe
+[960/963] Linking CXX executable apps\cryoparity\cryoparity.exe
+[961/963] Linking CXX executable apps\cryostudio\cryostudio_e16_defaults_test.exe
+[962/963] Linking CXX executable apps\cryostudio\cryostudio_solver_thread_test.exe
+[963/963] Linking CXX executable apps\cryostudio\cryostudio_coolant_preview_test.exe
+release: ctest (FULL battery, gpu labels included)
+Test project C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full
+        Start   1: spirv_current::smoke.comp
+  1/306 Test   #1: spirv_current::smoke.comp ..........................   Passed    0.01 sec
+        Start   2: spirv_current::cg_stencil.comp
+  2/306 Test   #2: spirv_current::cg_stencil.comp .....................   Passed    0.01 sec
+        Start   3: spirv_current::cg_init_residual.comp
+  3/306 Test   #3: spirv_current::cg_init_residual.comp ...............   Passed    0.01 sec
+        Start   4: spirv_current::cg_precond_dot1.comp
+  4/306 Test   #4: spirv_current::cg_precond_dot1.comp ................   Passed    0.01 sec
+        Start   5: spirv_current::cg_dot1_pq.comp
+  5/306 Test   #5: spirv_current::cg_dot1_pq.comp .....................   Passed    0.01 sec
+        Start   6: spirv_current::cg_dot2.comp
+  6/306 Test   #6: spirv_current::cg_dot2.comp ........................   Passed    0.01 sec
+        Start   7: spirv_current::cg_scalar.comp
+  7/306 Test   #7: spirv_current::cg_scalar.comp ......................   Passed    0.01 sec
+        Start   8: spirv_current::csr_matvec.comp
+  8/306 Test   #8: spirv_current::csr_matvec.comp .....................   Passed    0.01 sec
+        Start   9: spirv_current::csr_scalar.comp
+  9/306 Test   #9: spirv_current::csr_scalar.comp .....................   Passed    0.01 sec
+        Start  10: spirv_current::cg_update_xr.comp
+ 10/306 Test  #10: spirv_current::cg_update_xr.comp ...................   Passed    0.01 sec
+        Start  11: spirv_current::cg_update_p.comp
+ 11/306 Test  #11: spirv_current::cg_update_p.comp ....................   Passed    0.01 sec
+        Start  12: spirv_current::cg_true_residual.comp
+ 12/306 Test  #12: spirv_current::cg_true_residual.comp ...............   Passed    0.01 sec
+        Start  13: spirv_current::cg_stencil_gf.comp
+ 13/306 Test  #13: spirv_current::cg_stencil_gf.comp ..................   Passed    0.01 sec
+        Start  14: spirv_current::cg_init_residual_gf.comp
+ 14/306 Test  #14: spirv_current::cg_init_residual_gf.comp ............   Passed    0.01 sec
+        Start  15: spirv_current::cg_true_residual_gf.comp
+ 15/306 Test  #15: spirv_current::cg_true_residual_gf.comp ............   Passed    0.01 sec
+        Start  16: spirv_current::cg_cheb_init.comp
+ 16/306 Test  #16: spirv_current::cg_cheb_init.comp ...................   Passed    0.01 sec
+        Start  17: spirv_current::cg_cheb_step.comp
+ 17/306 Test  #17: spirv_current::cg_cheb_step.comp ...................   Passed    0.01 sec
+        Start  18: spirv_current::cg_cheb_dot1.comp
+ 18/306 Test  #18: spirv_current::cg_cheb_dot1.comp ...................   Passed    0.01 sec
+        Start  19: spirv_current::mg_residual0.comp
+ 19/306 Test  #19: spirv_current::mg_residual0.comp ...................   Passed    0.01 sec
+        Start  20: spirv_current::mg_cheb_step0.comp
+ 20/306 Test  #20: spirv_current::mg_cheb_step0.comp ..................   Passed    0.01 sec
+        Start  21: spirv_current::mg_cheb_init_w.comp
+ 21/306 Test  #21: spirv_current::mg_cheb_init_w.comp .................   Passed    0.01 sec
+        Start  22: spirv_current::mg_cheb_step_w.comp
+ 22/306 Test  #22: spirv_current::mg_cheb_step_w.comp .................   Passed    0.01 sec
+        Start  23: spirv_current::mg_residual_w.comp
+ 23/306 Test  #23: spirv_current::mg_residual_w.comp ..................   Passed    0.01 sec
+        Start  24: spirv_current::mg_restrict.comp
+ 24/306 Test  #24: spirv_current::mg_restrict.comp ....................   Passed    0.01 sec
+        Start  25: spirv_current::mg_prolong_add_w.comp
+ 25/306 Test  #25: spirv_current::mg_prolong_add_w.comp ...............   Passed    0.01 sec
+        Start  26: spirv_current::mg_prolong_add0.comp
+ 26/306 Test  #26: spirv_current::mg_prolong_add0.comp ................   Passed    0.01 sec
+        Start  27: spirv_current::mg_diag_restrict.comp
+ 27/306 Test  #27: spirv_current::mg_diag_restrict.comp ...............   Passed    0.01 sec
+        Start  28: spirv_current::workshop_lambert.vert
+ 28/306 Test  #28: spirv_current::workshop_lambert.vert ...............   Passed    0.01 sec
+        Start  29: spirv_current::workshop_lambert.frag
+ 29/306 Test  #29: spirv_current::workshop_lambert.frag ...............   Passed    0.01 sec
+        Start  30: shader::fp_contract
+ 30/306 Test  #30: shader::fp_contract ................................   Passed    0.01 sec
+        Start  31: canary::fp_contract
+ 31/306 Test  #31: canary::fp_contract ................................   Passed    0.00 sec
+        Start  32: cpu::design_roundtrip_test
+ 32/306 Test  #32: cpu::design_roundtrip_test .........................   Passed    0.01 sec
+        Start  33: cpu::golden_support_test
+ 33/306 Test  #33: cpu::golden_support_test ...........................   Passed    0.02 sec
+        Start  34: cpu::warnings_registry_test
+ 34/306 Test  #34: cpu::warnings_registry_test ........................   Passed    0.51 sec
+        Start  35: props::custom_table
+ 35/306 Test  #35: props::custom_table ................................   Passed    0.24 sec
+        Start  36: props::library_ipa
+ 36/306 Test  #36: props::library_ipa .................................   Passed    0.00 sec
+        Start  37: props::props_parity
+ 37/306 Test  #37: props::props_parity ................................   Passed    0.33 sec
+        Start  38: props::sat_interp
+ 38/306 Test  #38: props::sat_interp ..................................   Passed    0.00 sec
+        Start  39: props::inlet_quality
+ 39/306 Test  #39: props::inlet_quality ...............................   Passed    0.09 sec
+        Start  40: props::dome_smoke
+ 40/306 Test  #40: props::dome_smoke ..................................   Passed    0.16 sec
+        Start  41: props::incomp_table
+ 41/306 Test  #41: props::incomp_table ................................   Passed    0.09 sec
+        Start  42: cpu::adaptive_mesh
+ 42/306 Test  #42: cpu::adaptive_mesh .................................   Passed    0.02 sec
+        Start  43: cpu::adaptive_diffusion
+ 43/306 Test  #43: cpu::adaptive_diffusion ............................   Passed    0.02 sec
+        Start  44: cpu::adaptive_transient
+ 44/306 Test  #44: cpu::adaptive_transient ............................   Passed    0.12 sec
+        Start  45: cpu::adaptive_execution
+ 45/306 Test  #45: cpu::adaptive_execution ............................   Passed    0.01 sec
+        Start  46: cpu::conduction_anchor
+ 46/306 Test  #46: cpu::conduction_anchor .............................   Passed    0.01 sec
+        Start  47: cpu::conduction_perface
+ 47/306 Test  #47: cpu::conduction_perface ............................   Passed    0.17 sec
+        Start  48: cpu::thread_pool
+ 48/306 Test  #48: cpu::thread_pool ...................................   Passed    0.13 sec
+        Start  49: cpu::conduction_workspace
+ 49/306 Test  #49: cpu::conduction_workspace ..........................   Passed    0.07 sec
+        Start  50: cpu::thread_budget
+ 50/306 Test  #50: cpu::thread_budget .................................   Passed    0.01 sec
+        Start  51: cpu::thread_budget_environment
+ 51/306 Test  #51: cpu::thread_budget_environment .....................   Passed    0.00 sec
+        Start  52: cpu::conduction_determinism
+ 52/306 Test  #52: cpu::conduction_determinism ........................   Passed    2.91 sec
+        Start  53: cpu::conduction_assembly_cache
+ 53/306 Test  #53: cpu::conduction_assembly_cache .....................   Passed    0.02 sec
+        Start  54: cpu::conduction_floodfill
+ 54/306 Test  #54: cpu::conduction_floodfill ..........................   Passed    0.23 sec
+        Start  55: cpu::conduction_mg_hierarchy
+ 55/306 Test  #55: cpu::conduction_mg_hierarchy .......................   Passed    0.01 sec
+        Start  56: cpu::conduction_golden
+ 56/306 Test  #56: cpu::conduction_golden .............................   Passed    0.05 sec
+        Start  57: cpu::conduction_transient
+ 57/306 Test  #57: cpu::conduction_transient ..........................   Passed    0.01 sec
+        Start  58: cpu::conduction_grep_guard
+ 58/306 Test  #58: cpu::conduction_grep_guard .........................   Passed    0.02 sec
+        Start  59: gpu::adaptive_csr
+ 59/306 Test  #59: gpu::adaptive_csr ..................................   Passed    1.29 sec
+        Start  60: gpu::cg_parity
+ 60/306 Test  #60: gpu::cg_parity .....................................   Passed    0.87 sec
+        Start  61: gpu::cg_perface
+ 61/306 Test  #61: gpu::cg_perface ....................................   Passed    0.55 sec
+        Start  62: gpu::cg_determinism
+ 62/306 Test  #62: gpu::cg_determinism ................................   Passed    1.08 sec
+        Start  63: gpu::cg_cheb
+ 63/306 Test  #63: gpu::cg_cheb .......................................   Passed    0.63 sec
+        Start  64: gpu::cg_mg
+ 64/306 Test  #64: gpu::cg_mg .........................................   Passed    3.23 sec
+        Start  65: gpu::cg_chunk
+ 65/306 Test  #65: gpu::cg_chunk ......................................   Passed    2.13 sec
+        Start  66: gpu::cg_perf
+ 66/306 Test  #66: gpu::cg_perf .......................................   Passed    0.64 sec
+        Start  67: gpu::context_coexist
+ 67/306 Test  #67: gpu::context_coexist ...............................   Passed    0.90 sec
+        Start  68: cycle::cycle_solver_utils
+ 68/306 Test  #68: cycle::cycle_solver_utils ..........................   Passed    0.01 sec
+        Start  69: cycle::cycle_lineloss
+ 69/306 Test  #69: cycle::cycle_lineloss ..............................   Passed    0.00 sec
+        Start  70: cycle::cycle_components
+ 70/306 Test  #70: cycle::cycle_components ............................   Passed    0.00 sec
+        Start  71: cycle::cycle_result_analysis
+ 71/306 Test  #71: cycle::cycle_result_analysis .......................   Passed    0.00 sec
+        Start  72: cycle::cycle_wolf_pate_applicability
+ 72/306 Test  #72: cycle::cycle_wolf_pate_applicability ...............   Passed    0.00 sec
+        Start  73: cycle::props_spot_test
+ 73/306 Test  #73: cycle::props_spot_test .............................   Passed    0.03 sec
+        Start  74: cycle::cycle_golden_test
+ 74/306 Test  #74: cycle::cycle_golden_test ...........................   Passed    0.74 sec
+        Start  75: cycle::cycle_flooded_test
+ 75/306 Test  #75: cycle::cycle_flooded_test ..........................   Passed    2.92 sec
+        Start  76: cycle::cycle_seed_test
+ 76/306 Test  #76: cycle::cycle_seed_test .............................   Passed    0.47 sec
+        Start  77: cycle::cycle_slhx_sweep_test
+ 77/306 Test  #77: cycle::cycle_slhx_sweep_test .......................   Passed    3.06 sec
+        Start  78: plate::adaptive_publication
+ 78/306 Test  #78: plate::adaptive_publication ........................   Passed    0.01 sec
+        Start  79: plate::adaptive_rebind
+ 79/306 Test  #79: plate::adaptive_rebind .............................   Passed    0.01 sec
+        Start  80: plate::adaptive_pool
+ 80/306 Test  #80: plate::adaptive_pool ...............................   Passed    0.71 sec
+        Start  81: plate::adaptive_transient
+ 81/306 Test  #81: plate::adaptive_transient ..........................   Passed    0.03 sec
+        Start  82: plate::stl
+ 82/306 Test  #82: plate::stl .........................................   Passed    0.01 sec
+        Start  83: plate::voxelize
+ 83/306 Test  #83: plate::voxelize ....................................   Passed    0.17 sec
+        Start  84: plate::adaptive_geometry
+ 84/306 Test  #84: plate::adaptive_geometry ...........................   Passed    1.76 sec
+        Start  85: plate::adaptive_channels
+ 85/306 Test  #85: plate::adaptive_channels ...........................   Passed    1.83 sec
+        Start  86: plate::label
+ 86/306 Test  #86: plate::label .......................................   Passed    0.03 sec
+        Start  87: plate::geodesic
+ 87/306 Test  #87: plate::geodesic ....................................   Passed    0.01 sec
+        Start  88: plate::satTable
+ 88/306 Test  #88: plate::satTable ....................................   Passed    0.00 sec
+        Start  89: plate::correlations
+ 89/306 Test  #89: plate::correlations ................................   Passed    0.01 sec
+        Start  90: plate::jet_chf
+ 90/306 Test  #90: plate::jet_chf .....................................   Passed    0.01 sec
+        Start  91: plate::wallFlux
+ 91/306 Test  #91: plate::wallFlux ....................................   Passed    0.01 sec
+        Start  92: plate::march
+ 92/306 Test  #92: plate::march .......................................   Passed    0.01 sec
+        Start  93: plate::hField
+ 93/306 Test  #93: plate::hField ......................................   Passed    0.00 sec
+        Start  94: plate::flowSplit
+ 94/306 Test  #94: plate::flowSplit ...................................   Passed    0.01 sec
+        Start  95: plate::couple
+ 95/306 Test  #95: plate::couple ......................................   Passed    6.31 sec
+        Start  96: plate::couple_invariants
+ 96/306 Test  #96: plate::couple_invariants ...........................   Passed    2.72 sec
+        Start  97: plate::system
+ 97/306 Test  #97: plate::system ......................................   Passed   23.16 sec
+        Start  98: plate::viz
+ 98/306 Test  #98: plate::viz .........................................   Passed    0.00 sec
+        Start  99: plate::e2e_design
+ 99/306 Test  #99: plate::e2e_design ..................................   Passed    0.04 sec
+        Start 100: plate::design_lower_coolant
+100/306 Test #100: plate::design_lower_coolant ........................   Passed    0.01 sec
+        Start 101: plate::presets
+101/306 Test #101: plate::presets .....................................   Passed    0.00 sec
+        Start 102: plate::robin
+102/306 Test #102: plate::robin .......................................   Passed    0.00 sec
+        Start 103: plate::flooded
+103/306 Test #103: plate::flooded .....................................   Passed    0.29 sec
+        Start 104: plate::flooded_golden
+104/306 Test #104: plate::flooded_golden ..............................   Passed    0.01 sec
+        Start 105: plate::level
+105/306 Test #105: plate::level .......................................   Passed    0.00 sec
+        Start 106: plate::jet_seam
+106/306 Test #106: plate::jet_seam ....................................   Passed    0.67 sec
+        Start 107: plate::singlephase_unit
+107/306 Test #107: plate::singlephase_unit ............................   Passed    2.24 sec
+        Start 108: plate::supercritical_unit
+108/306 Test #108: plate::supercritical_unit ..........................   Passed    0.25 sec
+        Start 109: plate::solvefor
+109/306 Test #109: plate::solvefor ....................................   Passed   28.87 sec
+        Start 110: plate::ihs
+110/306 Test #110: plate::ihs .........................................   Passed    0.02 sec
+        Start 111: plate::transient
+111/306 Test #111: plate::transient ...................................   Passed    1.74 sec
+        Start 112: plate::transient_helpers
+112/306 Test #112: plate::transient_helpers ...........................   Passed    0.01 sec
+        Start 113: plate::source_body
+113/306 Test #113: plate::source_body .................................   Passed    0.45 sec
+        Start 114: plate::component_body
+114/306 Test #114: plate::component_body ..............................   Passed    1.45 sec
+        Start 115: plate::discretization
+115/306 Test #115: plate::discretization ..............................   Passed    0.01 sec
+        Start 116: plate::adaptive_plate
+116/306 Test #116: plate::adaptive_plate ..............................   Passed    5.99 sec
+        Start 117: plate::heat_region
+117/306 Test #117: plate::heat_region .................................   Passed    0.41 sec
+        Start 118: plate::load_face
+118/306 Test #118: plate::load_face ...................................   Passed    5.32 sec
+        Start 119: plate::duct
+119/306 Test #119: plate::duct ........................................   Passed    0.03 sec
+        Start 120: plate::thin_features
+120/306 Test #120: plate::thin_features ...............................   Passed    0.96 sec
+        Start 121: plate::cold_plate_generator
+121/306 Test #121: plate::cold_plate_generator ........................   Passed    1.69 sec
+        Start 122: gpu::plate_component_body_parity
+122/306 Test #122: gpu::plate_component_body_parity ...................   Passed    0.68 sec
+        Start 123: gpu::plate_couple_parity
+123/306 Test #123: gpu::plate_couple_parity ...........................   Passed   17.59 sec
+        Start 124: gpu::plate_couple_cheb_parity
+124/306 Test #124: gpu::plate_couple_cheb_parity ......................   Passed   17.45 sec
+        Start 125: gpu::plate_load_face_parity
+125/306 Test #125: gpu::plate_load_face_parity ........................   Passed    1.01 sec
+        Start 126: plate::e1_coolprop
+126/306 Test #126: plate::e1_coolprop .................................   Passed    0.35 sec
+        Start 127: plate::flooded_coolprop
+127/306 Test #127: plate::flooded_coolprop ............................   Passed    0.94 sec
+        Start 128: plate::bath_golden_test
+128/306 Test #128: plate::bath_golden_test ............................   Passed    0.40 sec
+        Start 129: plate::singlephase_golden_test
+129/306 Test #129: plate::singlephase_golden_test .....................   Passed    0.12 sec
+        Start 130: plate::supercritical_golden_test
+130/306 Test #130: plate::supercritical_golden_test ...................   Passed    0.99 sec
+        Start 131: plate::bath_unit
+131/306 Test #131: plate::bath_unit ...................................   Passed    0.03 sec
+        Start 132: plate::tec_unit
+132/306 Test #132: plate::tec_unit ....................................   Passed    1.12 sec
+        Start 133: plate::tec_golden_test
+133/306 Test #133: plate::tec_golden_test .............................   Passed    0.04 sec
+        Start 134: plate::contact_materials
+134/306 Test #134: plate::contact_materials ...........................   Passed    0.01 sec
+        Start 135: plate::determinism_guard
+135/306 Test #135: plate::determinism_guard ...........................   Passed    0.05 sec
+        Start 136: coupled::adaptive_station
+136/306 Test #136: coupled::adaptive_station ..........................   Passed    0.11 sec
+        Start 137: coupled::adaptive
+137/306 Test #137: coupled::adaptive ..................................   Passed    1.79 sec
+        Start 138: coupled::coupled
+138/306 Test #138: coupled::coupled ...................................   Passed   51.12 sec
+        Start 139: coupled::coupled_golden
+139/306 Test #139: coupled::coupled_golden ............................   Passed   12.54 sec
+        Start 140: coupled::coupled_parallel
+140/306 Test #140: coupled::coupled_parallel ..........................   Passed   20.45 sec
+        Start 141: coupled::plate_loop
+141/306 Test #141: coupled::plate_loop ................................   Passed   10.55 sec
+        Start 142: coupled::secondary_loop
+142/306 Test #142: coupled::secondary_loop ............................   Passed    0.81 sec
+        Start 143: coupled::determinism_guard
+143/306 Test #143: coupled::determinism_guard .........................   Passed    0.02 sec
+        Start 144: coupled::stage1_cancel
+144/306 Test #144: coupled::stage1_cancel .............................   Passed    0.00 sec
+        Start 145: coupled::plate_loop_split
+145/306 Test #145: coupled::plate_loop_split ..........................   Passed    0.01 sec
+        Start 146: app::condenser_thermal
+146/306 Test #146: app::condenser_thermal .............................   Passed    0.00 sec
+        Start 147: app::units
+147/306 Test #147: app::units .........................................   Passed    0.00 sec
+        Start 148: app::csv_format
+148/306 Test #148: app::csv_format ....................................   Passed    0.00 sec
+        Start 149: app::demos
+149/306 Test #149: app::demos .........................................   Passed    0.00 sec
+        Start 150: app::compile
+150/306 Test #150: app::compile .......................................   Passed    0.01 sec
+        Start 151: app::graph_io
+151/306 Test #151: app::graph_io ......................................   Passed    0.01 sec
+        Start 152: app::engine_coordinator
+152/306 Test #152: app::engine_coordinator ............................   Passed    0.00 sec
+        Start 153: app::app_state
+153/306 Test #153: app::app_state .....................................   Passed    0.32 sec
+        Start 154: app::geometry_document
+154/306 Test #154: app::geometry_document .............................   Passed    0.08 sec
+        Start 155: app::document_revision
+155/306 Test #155: app::document_revision .............................   Passed    0.07 sec
+        Start 156: app::project_file_io
+156/306 Test #156: app::project_file_io ...............................   Passed    0.01 sec
+        Start 157: app::edit_history
+157/306 Test #157: app::edit_history ..................................   Passed    1.08 sec
+        Start 158: app::run_record
+158/306 Test #158: app::run_record ....................................   Passed    0.79 sec
+        Start 159: app::cold_plate_state
+159/306 Test #159: app::cold_plate_state ..............................   Passed    0.55 sec
+        Start 160: app::result_presentation
+160/306 Test #160: app::result_presentation ...........................   Passed    0.01 sec
+        Start 161: app::plate_channel_context
+161/306 Test #161: app::plate_channel_context .........................   Passed    0.01 sec
+        Start 162: app::ph_scale
+162/306 Test #162: app::ph_scale ......................................   Passed    0.00 sec
+        Start 163: app::builder_layout
+163/306 Test #163: app::builder_layout ................................   Passed    0.01 sec
+        Start 164: app::builder_interaction
+164/306 Test #164: app::builder_interaction ...........................   Passed    0.01 sec
+        Start 165: app::plate_material
+165/306 Test #165: app::plate_material ................................   Passed    0.00 sec
+        Start 166: app::plate_geometry
+166/306 Test #166: app::plate_geometry ................................   Passed    0.05 sec
+        Start 167: app::plate_field_view
+167/306 Test #167: app::plate_field_view ..............................   Passed    0.00 sec
+        Start 168: app::plate_backend_contract
+168/306 Test #168: app::plate_backend_contract ........................   Passed    0.00 sec
+        Start 169: app::loadmap
+169/306 Test #169: app::loadmap .......................................   Passed    0.01 sec
+        Start 170: app::voxel_advisor
+170/306 Test #170: app::voxel_advisor .................................   Passed    0.00 sec
+        Start 171: app::plate_loop_config
+171/306 Test #171: app::plate_loop_config .............................   Passed    0.00 sec
+        Start 172: app::body_material
+172/306 Test #172: app::body_material .................................   Passed    0.00 sec
+        Start 173: app::secondary_loop_config
+173/306 Test #173: app::secondary_loop_config .........................   Passed    0.01 sec
+        Start 174: app::vec_math
+174/306 Test #174: app::vec_math ......................................   Passed    0.00 sec
+        Start 175: app::workshop_state
+175/306 Test #175: app::workshop_state ................................   Passed    0.01 sec
+        Start 176: app::curves
+176/306 Test #176: app::curves ........................................   Passed    0.00 sec
+        Start 177: app::routeMath
+177/306 Test #177: app::routeMath .....................................   Passed    0.00 sec
+        Start 178: app::resolveRoute
+178/306 Test #178: app::resolveRoute ..................................   Passed    0.00 sec
+        Start 179: app::routeSync
+179/306 Test #179: app::routeSync .....................................   Passed    0.01 sec
+        Start 180: app::writeback
+180/306 Test #180: app::writeback .....................................   Passed    0.00 sec
+        Start 181: app::defaultRoute
+181/306 Test #181: app::defaultRoute ..................................   Passed    0.00 sec
+        Start 182: app::deckHeights
+182/306 Test #182: app::deckHeights ...................................   Passed    0.00 sec
+        Start 183: app::collision
+183/306 Test #183: app::collision .....................................   Passed    0.00 sec
+        Start 184: app::deleteTube
+184/306 Test #184: app::deleteTube ....................................   Passed    0.01 sec
+        Start 185: app::portPose
+185/306 Test #185: app::portPose ......................................   Passed    0.00 sec
+        Start 186: app::gauges
+186/306 Test #186: app::gauges ........................................   Passed    0.00 sec
+        Start 187: app::parts
+187/306 Test #187: app::parts .........................................   Passed    0.00 sec
+        Start 188: app::primitives
+188/306 Test #188: app::primitives ....................................   Passed    0.00 sec
+        Start 189: app::temp_scale
+189/306 Test #189: app::temp_scale ....................................   Passed    0.00 sec
+        Start 190: app::scene
+190/306 Test #190: app::scene .........................................   Passed    0.01 sec
+        Start 191: app::camera
+191/306 Test #191: app::camera ........................................   Passed    0.00 sec
+        Start 192: app::pick
+192/306 Test #192: app::pick ..........................................   Passed    0.01 sec
+        Start 193: app::interaction
+193/306 Test #193: app::interaction ...................................   Passed    0.01 sec
+        Start 194: app::gizmo_transform
+194/306 Test #194: app::gizmo_transform ...............................   Passed    0.00 sec
+        Start 195: app::hud_format
+195/306 Test #195: app::hud_format ....................................   Passed    0.00 sec
+        Start 196: app::workshop_live
+196/306 Test #196: app::workshop_live .................................   Passed    0.01 sec
+        Start 197: smoke::run
+197/306 Test #197: smoke::run .........................................   Passed    0.08 sec
+        Start 198: cryostudio::cli_options
+198/306 Test #198: cryostudio::cli_options ............................   Passed    0.01 sec
+        Start 199: cryostudio::headless_dispatch
+199/306 Test #199: cryostudio::headless_dispatch ......................   Passed    0.00 sec
+        Start 200: cryostudio::headless_dispatch_e2e
+200/306 Test #200: cryostudio::headless_dispatch_e2e ..................   Passed    0.03 sec
+        Start 201: cryostudio::headless_app_source
+201/306 Test #201: cryostudio::headless_app_source ....................   Passed    0.01 sec
+        Start 202: cryostudio::legacy_plate_cli
+202/306 Test #202: cryostudio::legacy_plate_cli .......................   Passed    0.43 sec
+        Start 203: cryostudio::plate_visualization
+203/306 Test #203: cryostudio::plate_visualization ....................   Passed    0.00 sec
+        Start 204: cryostudio::plate_viewport_model
+204/306 Test #204: cryostudio::plate_viewport_model ...................   Passed    0.00 sec
+        Start 205: cryostudio::viewport_image_draw
+205/306 Test #205: cryostudio::viewport_image_draw ....................   Passed    0.01 sec
+        Start 206: cryostudio::slice_heightfield
+206/306 Test #206: cryostudio::slice_heightfield ......................   Passed    0.01 sec
+        Start 207: cryostudio::streamlines
+207/306 Test #207: cryostudio::streamlines ............................   Passed    0.01 sec
+        Start 208: cryostudio::plate_surface_scene
+208/306 Test #208: cryostudio::plate_surface_scene ....................   Passed    0.01 sec
+        Start 209: gpu::plate_surface_renderer
+209/306 Test #209: gpu::plate_surface_renderer ........................   Passed    0.20 sec
+        Start 210: gpu::plate_preview_residency
+210/306 Test #210: gpu::plate_preview_residency .......................   Passed    1.28 sec
+        Start 211: cryostudio::slice_streamlines_parity
+211/306 Test #211: cryostudio::slice_streamlines_parity ...............   Passed    0.01 sec
+        Start 212: cryostudio::render3d
+212/306 Test #212: cryostudio::render3d ...............................   Passed    0.01 sec
+        Start 213: cryostudio::ruler_model
+213/306 Test #213: cryostudio::ruler_model ............................   Passed    0.00 sec
+        Start 214: cryostudio::viewport_edit_model
+214/306 Test #214: cryostudio::viewport_edit_model ....................   Passed    0.00 sec
+        Start 215: cryostudio::plate_import
+215/306 Test #215: cryostudio::plate_import ...........................   Passed    0.02 sec
+        Start 216: cryostudio::pick3d_model
+216/306 Test #216: cryostudio::pick3d_model ...........................   Passed    0.01 sec
+        Start 217: cryostudio::region_editor_model
+217/306 Test #217: cryostudio::region_editor_model ....................   Passed    0.10 sec
+        Start 218: cryostudio::port_placement_model
+218/306 Test #218: cryostudio::port_placement_model ...................   Passed    0.02 sec
+        Start 219: cryostudio::number_field_model
+219/306 Test #219: cryostudio::number_field_model .....................   Passed    0.00 sec
+        Start 220: cryostudio::plate_panel_model
+220/306 Test #220: cryostudio::plate_panel_model ......................   Passed    1.08 sec
+        Start 221: cryostudio::loop_panel_model
+221/306 Test #221: cryostudio::loop_panel_model .......................   Passed    0.01 sec
+        Start 222: cryostudio::coolant_fluid_editor_model
+222/306 Test #222: cryostudio::coolant_fluid_editor_model .............   Passed    0.01 sec
+        Start 223: cryostudio::results_panel_model
+223/306 Test #223: cryostudio::results_panel_model ....................   Passed    0.01 sec
+        Start 224: cryostudio::design_presets
+224/306 Test #224: cryostudio::design_presets .........................   Passed    0.07 sec
+        Start 225: cryostudio::plate_lab_view_model
+225/306 Test #225: cryostudio::plate_lab_view_model ...................   Passed    0.00 sec
+        Start 226: cryostudio::transient_view_model
+226/306 Test #226: cryostudio::transient_view_model ...................   Passed    0.03 sec
+        Start 227: cryostudio::transient_results_model
+227/306 Test #227: cryostudio::transient_results_model ................   Passed    0.01 sec
+        Start 228: cryostudio::tj_chart_model
+228/306 Test #228: cryostudio::tj_chart_model .........................   Passed    0.00 sec
+        Start 229: cryostudio::builder_view_model
+229/306 Test #229: cryostudio::builder_view_model .....................   Passed    0.01 sec
+        Start 230: cryostudio::workshop_view_state
+230/306 Test #230: cryostudio::workshop_view_state ....................   Passed    0.00 sec
+        Start 231: cryostudio::tube_inspector_model
+231/306 Test #231: cryostudio::tube_inspector_model ...................   Passed    0.00 sec
+        Start 232: cryostudio::window_run_policy
+232/306 Test #232: cryostudio::window_run_policy ......................   Passed    0.00 sec
+        Start 233: cryostudio::window_async_controller
+233/306 Test #233: cryostudio::window_async_controller ................   Passed    0.01 sec
+        Start 234: cryostudio::sweep_runner
+234/306 Test #234: cryostudio::sweep_runner ...........................   Passed    0.13 sec
+        Start 235: cryostudio::sweep_cli
+235/306 Test #235: cryostudio::sweep_cli ..............................   Passed    0.00 sec
+        Start 236: cryostudio::window_view_transition
+236/306 Test #236: cryostudio::window_view_transition .................   Passed    0.00 sec
+        Start 237: cryostudio::window_frame_renderer
+237/306 Test #237: cryostudio::window_frame_renderer ..................   Passed    0.00 sec
+        Start 238: cryostudio::window_startup
+238/306 Test #238: cryostudio::window_startup .........................   Passed    0.08 sec
+        Start 239: cryostudio::document_session
+239/306 Test #239: cryostudio::document_session .......................   Passed    3.98 sec
+        Start 240: cryostudio::run_history_session
+240/306 Test #240: cryostudio::run_history_session ....................   Passed    0.13 sec
+        Start 241: cryostudio::run_history_panel_model
+241/306 Test #241: cryostudio::run_history_panel_model ................   Passed    0.02 sec
+        Start 242: cryostudio::sweep_panel_model
+242/306 Test #242: cryostudio::sweep_panel_model ......................   Passed    0.02 sec
+        Start 243: cryostudio::window_staging
+243/306 Test #243: cryostudio::window_staging .........................   Passed    0.04 sec
+        Start 244: cryostudio::plate_cli_json
+244/306 Test #244: cryostudio::plate_cli_json .........................   Passed    0.52 sec
+        Start 245: cryostudio::export_stamp
+245/306 Test #245: cryostudio::export_stamp ...........................   Passed    0.14 sec
+        Start 246: cryostudio::help_docs
+246/306 Test #246: cryostudio::help_docs ..............................   Passed    0.11 sec
+        Start 247: cryostudio::controls_panel_wiring
+247/306 Test #247: cryostudio::controls_panel_wiring ..................   Passed    0.01 sec
+        Start 248: cryostudio::run_fingerprint
+248/306 Test #248: cryostudio::run_fingerprint ........................   Passed    0.01 sec
+        Start 249: cryostudio::export_tables
+249/306 Test #249: cryostudio::export_tables ..........................   Passed    0.01 sec
+        Start 250: cryostudio::export_field_vtk
+250/306 Test #250: cryostudio::export_field_vtk .......................   Passed    0.00 sec
+        Start 251: cryostudio::export_write
+251/306 Test #251: cryostudio::export_write ...........................   Passed    0.01 sec
+        Start 252: cryostudio::file_dialog
+252/306 Test #252: cryostudio::file_dialog ............................   Passed    0.01 sec
+        Start 253: cryostudio::png_write
+253/306 Test #253: cryostudio::png_write ..............................   Passed    0.01 sec
+        Start 254: cryostudio::design_lower_bath
+254/306 Test #254: cryostudio::design_lower_bath ......................   Passed    0.03 sec
+        Start 255: cryostudio::design_lower_jet
+255/306 Test #255: cryostudio::design_lower_jet .......................   Passed    0.07 sec
+        Start 256: cryostudio::determinism_guard
+256/306 Test #256: cryostudio::determinism_guard ......................   Passed    0.04 sec
+        Start 257: cryostudio::e16_defaults
+257/306 Test #257: cryostudio::e16_defaults ...........................   Passed  126.37 sec
+        Start 258: cryostudio::coolant_preview
+258/306 Test #258: cryostudio::coolant_preview ........................   Passed    1.11 sec
+        Start 259: cryostudio::solver_thread
+259/306 Test #259: cryostudio::solver_thread ..........................   Passed    6.72 sec
+        Start 260: cryostudio::credits
+260/306 Test #260: cryostudio::credits ................................   Passed    0.01 sec
+        Start 261: cryostudio::coolant_table_custom
+261/306 Test #261: cryostudio::coolant_table_custom ...................   Passed    0.01 sec
+        Start 262: cryostudio::coolant_table_ipa
+262/306 Test #262: cryostudio::coolant_table_ipa ......................   Passed    0.01 sec
+        Start 263: gpu::window_lifecycle
+263/306 Test #263: gpu::window_lifecycle ..............................   Passed    7.84 sec
+        Start 264: gpu::workshop_renderer
+264/306 Test #264: gpu::workshop_renderer .............................   Passed    0.30 sec
+        Start 265: cryostudio::save_roundtrip
+265/306 Test #265: cryostudio::save_roundtrip .........................   Passed    0.01 sec
+        Start 266: cryostudio::transient_cli
+266/306 Test #266: cryostudio::transient_cli ..........................   Passed    0.14 sec
+        Start 267: cryostudio::transient_cli_gpu
+267/306 Test #267: cryostudio::transient_cli_gpu ......................   Passed    0.73 sec
+        Start 268: cryostudio::transient_golden
+268/306 Test #268: cryostudio::transient_golden .......................   Passed    0.70 sec
+        Start 269: cryostudio::slhx_validation
+269/306 Test #269: cryostudio::slhx_validation ........................   Passed    0.03 sec
+        Start 270: cryostudio::layout_demo1
+270/306 Test #270: cryostudio::layout_demo1 ...........................   Passed    0.01 sec
+        Start 271: cryostudio::layout_demo2
+271/306 Test #271: cryostudio::layout_demo2 ...........................   Passed    0.01 sec
+        Start 272: cryostudio::workshop_demo1_default
+272/306 Test #272: cryostudio::workshop_demo1_default .................   Passed    0.02 sec
+        Start 273: cryostudio::workshop_demo1_top
+273/306 Test #273: cryostudio::workshop_demo1_top .....................   Passed    0.02 sec
+        Start 274: cryostudio::workshop_demo2_default
+274/306 Test #274: cryostudio::workshop_demo2_default .................   Passed    0.05 sec
+        Start 275: cryostudio::workshop_demo2_top
+275/306 Test #275: cryostudio::workshop_demo2_top .....................   Passed    0.05 sec
+        Start 276: cryostudio::workshop_e2e
+276/306 Test #276: cryostudio::workshop_e2e ...........................   Passed    0.09 sec
+        Start 277: gpu::workshop_bmp
+277/306 Test #277: gpu::workshop_bmp ..................................   Passed    0.31 sec
+        Start 278: cryostudio::plate_e2e_import
+278/306 Test #278: cryostudio::plate_e2e_import .......................   Passed    0.87 sec
+        Start 279: cryostudio::plate_e2e_thin
+279/306 Test #279: cryostudio::plate_e2e_thin .........................   Passed    0.08 sec
+        Start 280: cryostudio::plate_e2e_generator_mesh
+280/306 Test #280: cryostudio::plate_e2e_generator_mesh ...............   Passed    0.11 sec
+        Start 281: cryostudio::plate_e2e_generator
+281/306 Test #281: cryostudio::plate_e2e_generator ....................   Passed    2.90 sec
+        Start 282: cryostudio::sweep_plate_e0
+282/306 Test #282: cryostudio::sweep_plate_e0 .........................   Passed    3.12 sec
+        Start 283: cryostudio::component_authoring_input
+283/306 Test #283: cryostudio::component_authoring_input ..............   Passed    0.05 sec
+        Start 284: cryostudio::component_authoring_e2e
+284/306 Test #284: cryostudio::component_authoring_e2e ................   Passed    2.17 sec
+        Start 285: cryostudio::component_no_plate_refusal
+285/306 Test #285: cryostudio::component_no_plate_refusal .............   Passed    0.01 sec
+        Start 286: cryostudio::component_no_plate_refusal_transient
+286/306 Test #286: cryostudio::component_no_plate_refusal_transient ...   Passed    0.01 sec
+        Start 287: cryostudio::legacy_plate_cli_e1
+287/306 Test #287: cryostudio::legacy_plate_cli_e1 ....................   Passed    0.59 sec
+        Start 288: cryostudio::cycle_demo1
+288/306 Test #288: cryostudio::cycle_demo1 ............................   Passed    0.08 sec
+        Start 289: cryostudio::cycle_demo2
+289/306 Test #289: cryostudio::cycle_demo2 ............................   Passed    0.13 sec
+        Start 290: cryostudio::sweep_cycle_demo1
+290/306 Test #290: cryostudio::sweep_cycle_demo1 ......................   Passed    1.12 sec
+        Start 291: cryostudio::workshop_route_cycle
+291/306 Test #291: cryostudio::workshop_route_cycle ...................   Passed    0.68 sec
+        Start 292: cryostudio::plate_e2e_ui
+292/306 Test #292: cryostudio::plate_e2e_ui ...........................   Passed    1.07 sec
+        Start 293: cryostudio::export_e2e_plate
+293/306 Test #293: cryostudio::export_e2e_plate .......................   Passed    0.77 sec
+        Start 294: cryostudio::export_e2e_cycle
+294/306 Test #294: cryostudio::export_e2e_cycle .......................   Passed    0.16 sec
+        Start 295: cryostudio::plate_e2e_flooded
+295/306 Test #295: cryostudio::plate_e2e_flooded ......................   Passed    0.46 sec
+        Start 296: cryostudio::plate_e2e_loop_parallel
+296/306 Test #296: cryostudio::plate_e2e_loop_parallel ................   Passed    5.44 sec
+        Start 297: cryostudio::plate_e2e_loop_series
+297/306 Test #297: cryostudio::plate_e2e_loop_series ..................   Passed    0.20 sec
+        Start 298: cryostudio::plate_e2e_loop_secondary_setpoint
+298/306 Test #298: cryostudio::plate_e2e_loop_secondary_setpoint ......   Passed    0.25 sec
+        Start 299: cryostudio::plate_e2e_loop_secondary_ua
+299/306 Test #299: cryostudio::plate_e2e_loop_secondary_ua ............   Passed    0.36 sec
+        Start 300: cryostudio::plate_e2e_loop_secondary_cycle
+300/306 Test #300: cryostudio::plate_e2e_loop_secondary_cycle .........   Passed    0.92 sec
+        Start 301: cryostudio::plate_e2e_loop_secondary_curve
+301/306 Test #301: cryostudio::plate_e2e_loop_secondary_curve .........   Passed   13.15 sec
+        Start 302: cryostudio::plate_e2e_coolant_meg30
+302/306 Test #302: cryostudio::plate_e2e_coolant_meg30 ................   Passed    0.41 sec
+        Start 303: cryostudio::plate_e2e_coolant_ceiling
+303/306 Test #303: cryostudio::plate_e2e_coolant_ceiling ..............   Passed    0.50 sec
+        Start 304: cryostudio::coolant_table_meg30
+304/306 Test #304: cryostudio::coolant_table_meg30 ....................   Passed    0.01 sec
+        Start 305: gpu::plate_async_gpu
+305/306 Test #305: gpu::plate_async_gpu ...............................   Passed    0.75 sec
+        Start 306: cryoparity::smoke
+306/306 Test #306: cryoparity::smoke ..................................   Passed    1.90 sec
+
+100% tests passed, 0 tests failed out of 306
+
+Label Time Summary:
+adaptive       = 129.07 sec*proc (10 tests)
+app            = 192.34 sec*proc (157 tests)
+coolprop       = 268.01 sec*proc (46 tests)
+coupled        =  97.40 sec*proc (10 tests)
+cpu            = 353.23 sec*proc (216 tests)
+cycle          =   0.03 sec*proc (1 test)
+determinism    =   0.12 sec*proc (5 tests)
+golden         =  15.24 sec*proc (5 tests)
+gpu            =  59.48 sec*proc (20 tests)
+plate          = 131.84 sec*proc (62 tests)
+props          =   0.25 sec*proc (2 tests)
+shader         =   0.27 sec*proc (30 tests)
+smoke          =   0.08 sec*proc (1 test)
+
+Total Test time (real) = 444.66 sec
+release: gpu gates (run-gpu-gates.ps1)
+[gpu-gates] running: ctest -L gpu  (build=C:\Users\ADMINI~1.COP\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full)
+UpdateCTestConfiguration  from :C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/DartConfiguration.tcl
+Test project C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 59
+      Start  59: gpu::adaptive_csr
+
+59: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\libs\conduction\gpu_adaptive_csr_test.exe
+59: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/libs/conduction
+59: Environment variables:
+59:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/../validation
+59: Test timeout computed to be: 10000000
+59: device=NVIDIA GeForce RTX 5080 iterations=80 residual=5.03979e-11 maxError=4.55653e-11
+ 1/20 Test  #59: gpu::adaptive_csr ..................   Passed    0.49 sec
+test 60
+      Start  60: gpu::cg_parity
+
+60: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_parity_test.exe
+60: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/libs/conduction
+60: Environment variables:
+60:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/../validation
+60: Test timeout computed to be: 10000000
+60: [gpu] device=NVIDIA GeForce RTX 5080 (vendorID 0x10de, deviceID 0x2c02, timestamps yes)
+60: [gpu] column1D: worst |dT| = 5.571e-12 K (worst ulp 49); iterations cpu=20 gpu=20 (chunk-quantized, report-only)
+60: [gpu] slab: worst |dT| = 5.291e-08 K (worst ulp 930877); iterations cpu=99 gpu=40 (chunk-quantized, report-only)
+60: [gpu] isolatedIsland: worst |dT| = 0.000e+00 K (worst ulp 0); iterations cpu=1 gpu=10 (chunk-quantized, report-only)
+60: [gpu] plate-e0: GPU worst |dT| vs fixture = 3.312e-05 K, vs CPU = 2.832e-05 K (ulp 996272965)
+60: [gpu] plate-e0: Rjc gpu=0.0502174331 cpu=0.0502174331 fixture=0.0502174331
+60: [gpu] plate-e0: iterations cpu=220 gpu=100 (chunk-quantized, report-only); residual gpu(true)=1.410208e-09 cpu(recursive)=9.722040e-07
+ 2/20 Test  #60: gpu::cg_parity .....................   Passed    0.50 sec
+test 61
+      Start  61: gpu::cg_perface
+
+61: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_perface_test.exe
+61: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/libs/conduction
+61: Environment variables:
+61:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/../validation
+61: Test timeout computed to be: 10000000
+61: [gpu] device=NVIDIA GeForce RTX 5080 (vendorID 0x10de, deviceID 0x2c02, timestamps yes)
+61: [gpu] per-face: gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000 (degenerate c=0 -> cheb k=3 a=30)] [chunk=twotier f=10 p=50]
+ 3/20 Test  #61: gpu::cg_perface ....................   Passed    0.18 sec
+test 62
+      Start  62: gpu::cg_determinism
+
+62: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_determinism_test.exe
+62: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/libs/conduction
+62: Environment variables:
+62:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/../validation
+62: Test timeout computed to be: 10000000
+62: [gpu] device=NVIDIA GeForce RTX 5080 (vendorID 0x10de, deviceID 0x2c02, timestamps yes)
+62: [gpu] device=NVIDIA GeForce RTX 5080 (vendorID 0x10de, deviceID 0x2c02, timestamps yes)
+62: [gpu] determinism: iterations=150 (chunk-quantized), rerun + cross-process bit-compare done
+ 4/20 Test  #62: gpu::cg_determinism ................   Passed    0.33 sec
+test 63
+      Start  63: gpu::cg_cheb
+
+63: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_cheb_test.exe
+63: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/libs/conduction
+63: Environment variables:
+63:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/../validation
+63: Test timeout computed to be: 10000000
+63: [gpu] device=NVIDIA GeForce RTX 5080 (vendorID 0x10de, deviceID 0x2c02, timestamps yes)
+63: [gpu] cheb |dT|inf vs cpu = 1.381e-07 K
+63: [gpu] iterations: jacobi=300 cheb=150
+ 5/20 Test  #63: gpu::cg_cheb .......................   Passed    0.27 sec
+test 64
+      Start  64: gpu::cg_mg
+
+64: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_mg_test.exe
+64: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/libs/conduction
+64: Environment variables:
+64:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/../validation
+64: Test timeout computed to be: 10000000
+64: [gpu] device=NVIDIA GeForce RTX 5080 (vendorID 0x10de, deviceID 0x2c02, timestamps yes)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:nu=2,nu=3' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:bogus=1' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:l=0' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:nmin=63' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:nu=1.5' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:nu=2,' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:alphac=9999' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='MG' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+64: [gpu] mg describe: gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]
+64: [gpu] mg levels: c=2  n per level: 500000 -> 62500 -> 8125  precondDispatches/iter=23
+64: [gpu] mg |dT|inf vs cpu = 1.773e-07 K
+64: [gpu] child describe (mg:nmin=64 inherited): gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=64] [chunk=twotier f=10 p=50]
+64: [gpu] latch fuzz: 9 malformed CRYO_GPU_PRECOND strings all rejected loudly
+64: [gpu] iterations: cheb=150 mg=30 (chunk=50)
+64: [gpu] degenerate describe: gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000 (degenerate c=0 -> cheb k=3 a=30)] [chunk=twotier f=10 p=50]
+64: [gpu] degenerate |dT|inf vs cpu = 6.777e-09 K (iterations=30)
+64: [gpu] mg hierarchy cache: builds=3 over 4 solves (fresh, post-teardown hit, different topology, evicted re-solve)
+ 6/20 Test  #64: gpu::cg_mg .........................   Passed    2.28 sec
+test 65
+      Start  65: gpu::cg_chunk
+
+65: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_chunk_test.exe
+65: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/libs/conduction
+65: Environment variables:
+65:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/../validation
+65: Test timeout computed to be: 10000000
+65: [gpu] device=NVIDIA GeForce RTX 5080 (vendorID 0x10de, deviceID 0x2c02, timestamps yes)
+65: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+65: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:fine=1' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+65: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:fine=60' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+65: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:prefix=1001' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+65: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:fine=10,fine=10' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+65: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:bogus=1' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+65: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:fine=10,' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+65: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='TWOTIER' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+65: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='uniform ' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+65: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:fine=3' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+65: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:fine=20,prefix=100' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+65: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:prefix=20' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+65: [gpu] chunk: cold iterations twotier=150 (chunks 10,10,10,10,10,50,50) uniform=150 (chunks 50,50,50)
+65: [gpu] chunk: warm resume iterations twotier=0 (chunks ) uniform=0; rr0 warm=9.259e-13 vs cold=4.243e-01
+65: [gpu] chunk: perturbed resume twotier=10 iters (chunks 10, rr0=3.092e-07) uniform=50 iters
+65: [gpu] chunk: cap rig (tol 0, max 30) twotier=30 (chunks 10,10,10) uniform=50
+65: [gpu] chunk: 1e-10 cold=150 iters, warm-from-1e-8=0 iters (chunks )
+65: [gpu] chunk latch fuzz: 12 malformed CRYO_GPU_CHUNK strings all rejected loudly
+65: [gpu] child describe (uniform inherited): gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=uniform]
+ 7/20 Test  #65: gpu::cg_chunk ......................   Passed    1.36 sec
+test 66
+      Start  66: gpu::cg_perf
+
+66: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_perf_test.exe
+66: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/libs/conduction
+66: Environment variables:
+66:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/../validation
+66: Test timeout computed to be: 10000000
+66: [gpu] device=NVIDIA GeForce RTX 5080 (vendorID 0x10de, deviceID 0x2c02, timestamps yes)
+66: [gpu] perf: chunks ms: 1.848 (fine, excluded) 1.835 (fine, excluded) 1.839 (fine, excluded) 1.838 (fine, excluded) 1.834 (fine, excluded) 9.203 9.196 9.188 9.745 9.238
+66: [gpu] perf ms/iter=0.1863 (gate <= 2.0) @ 500000 cells; est. effective bandwidth 687.1 GB/s (256 B/cell/iter model) mgLevels=2
+ 8/20 Test  #66: gpu::cg_perf .......................   Passed    0.27 sec
+test 67
+      Start  67: gpu::context_coexist
+
+67: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\libs\conduction\gpu_context_coexist_test.exe
+67: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/libs/conduction
+67: Environment variables:
+67:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/../validation
+67: Test timeout computed to be: 10000000
+67: [gpu] device=NVIDIA GeForce RTX 5080 (vendorID 0x10de, deviceID 0x2c02, timestamps yes)
+67: ok:   CPU reference solve converged
+67: ok:   GPU solve (context creation) converged
+67: ok:   GPU solve did not silently fall back to CPU
+67: [gpu] coexist pass 0: worst |dT| vs CPU = 2.213e-09 K
+67: ok:   GPU field matches the CPU engine (<= 1e-6 K)
+67: ok:   volk global dispatch is bit-identical after the GPU solve
+67: ok:   the volk window device still responds through the untouched globals
+67: ok:   GPU solve (context reuse) converged
+67: ok:   GPU solve did not silently fall back to CPU
+67: [gpu] coexist pass 1: worst |dT| vs CPU = 2.213e-09 K
+67: ok:   GPU field matches the CPU engine (<= 1e-6 K)
+67: ok:   volk global dispatch is bit-identical after the GPU solve
+67: ok:   the volk window device still responds through the untouched globals
+67: ok:   Adaptive CSR GPU solves while volk window device remains alive
+67: ok:   CSR context creation and solve preserve every snapshotted volk dispatch
+67: ok:   volk window remains usable after CSR dispatch
+67: ok:   Adaptive CSR GPU solves while volk window device remains alive
+67: ok:   CSR context creation and solve preserve every snapshotted volk dispatch
+67: ok:   volk window remains usable after CSR dispatch
+67: ok:   volk global dispatch is bit-identical after backend destruction
+67: ok:   the volk window device still responds after backend destruction
+67: all coexistence checks passed
+ 9/20 Test  #67: gpu::context_coexist ...............   Passed    0.50 sec
+test 122
+      Start 122: gpu::plate_component_body_parity
+
+122: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\libs\plate\plate_component_body_test.exe "--gpu"
+122: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/libs/plate
+122: Environment variables:
+122:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/../validation
+122: Test timeout computed to be: 10000000
+122: component bottom GPU/CPU max field error 0 K
+122: component top GPU/CPU max field error 0 K
+122: component stepped GPU/CPU max field error 0 K
+10/20 Test #122: gpu::plate_component_body_parity ...   Passed    0.27 sec
+test 123
+      Start 123: gpu::plate_couple_parity
+
+123: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+123: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/libs/plate
+123: Environment variables:
+123:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/../validation
+123: Test timeout computed to be: 10000000
+123: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+123:   couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+123:   couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+123:   0.5mm-synthetic                  |dT|inf=7.225e-04 K  dutyRel=6.263e-06  mdotRel=1.382e-05  dPRel=4.239e-05  outer(gpu=12,cpu=12)  headroom=1.384x
+123: perf 0.5mm (230k cells): GPU 2.85 s, CPU 4.05 s (gate: GPU <=25s, GPU not slower)
+11/20 Test #123: gpu::plate_couple_parity ...........   Passed   17.11 sec
+test 124
+      Start 124: gpu::plate_couple_cheb_parity
+
+124: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+124: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/libs/plate
+124: Environment variables:
+124:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/../validation
+124:  CRYO_GPU_PRECOND=cheb
+124: Test timeout computed to be: 10000000
+124: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA GeForce RTX 5080 [precond=cheb k=3 a=30] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+124:   couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+124:   couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+124:   0.5mm-synthetic                  |dT|inf=5.514e-04 K  dutyRel=1.680e-06  mdotRel=1.095e-05  dPRel=3.024e-05  outer(gpu=12,cpu=12)  headroom=1.814x
+124: perf 0.5mm (230k cells): GPU 2.90 s, CPU 4.04 s (gate: GPU <=25s, GPU not slower)
+12/20 Test #124: gpu::plate_couple_cheb_parity ......   Passed   17.34 sec
+test 125
+      Start 125: gpu::plate_load_face_parity
+
+125: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\libs\plate\plate_load_face_gpu_parity_test.exe
+125: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/libs/plate
+125: Environment variables:
+125:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/../validation
+125: Test timeout computed to be: 10000000
+125: E14/M2 (x) +z FACE LOAD GPU-vs-CPU parity (gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50])
+125:   gates: |dT|inf <= 1e-03 K on the f32 field, Tmax/Rjc/TbaseAvg <= 1e-09 relative on the f64 scalars
+125: REALIZED 1.0mm(cheb)    |dT|inf = 0 K over 23200 finite cells — the published f32 field is BIT-IDENTICAL across backends (observed, not gated)
+125: REALIZED 1.0mm(cheb)    Tmax cpu 330.42546764327255  gpu 330.42546764326704  rel 1.668701e-14
+125: REALIZED 1.0mm(cheb)    Rjc  cpu 0.12364102516540328  gpu 0.12364102516540669  rel 2.761167e-14
+125: REALIZED 1.0mm(cheb)    TbaseAvg rel 2.100591e-15   iterations cpu=351 gpu=150   cells=28800 (mg=0)
+125: REALIZED 1.0mm(cheb)    placement row: rect/top cells=400 landedArea=0.00039999999999999996 fluxDensity=500000.00000000006 wettedArea=0.0051199999999999996
+125: REALIZED 0.5mm(mg)      |dT|inf = 0 K over 185600 finite cells — the published f32 field is BIT-IDENTICAL across backends (observed, not gated)
+125: REALIZED 0.5mm(mg)      Tmax cpu 330.43993792699462  gpu 330.43993792698865  rel 1.806246e-14
+125: REALIZED 0.5mm(mg)      Rjc  cpu 0.12417562957179996  gpu 0.12417562957180223  rel 1.821677e-14
+125: REALIZED 0.5mm(mg)      TbaseAvg rel 1.399933e-15   iterations cpu=721 gpu=50   cells=230400 (mg=1)
+125: REALIZED 0.5mm(mg)      placement row: rect/top cells=1600 landedArea=0.00039999999999999996 fluxDensity=500000.00000000006 wettedArea=0.0051199999999999996
+13/20 Test #125: gpu::plate_load_face_parity ........   Passed    0.61 sec
+test 209
+      Start 209: gpu::plate_surface_renderer
+
+209: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--surface-smoke"
+209: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/apps/cryostudio
+209: Test timeout computed to be: 10000000
+209: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+209: surface-smoke: PASS - camera frames=48, initial shaded=12279, submissions=61, scene uploads=5, geometry bytes=4752, UBO bytes=5856, readbacks=11, slot waits=13
+14/20 Test #209: gpu::plate_surface_renderer ........   Passed    0.19 sec
+test 210
+      Start 210: gpu::plate_preview_residency
+
+210: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--plate-preview-benchmark"
+210: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/apps/cryostudio
+210: Test timeout computed to be: 180
+210: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+210: sample triangles: 80; GPU geometry vertices: 240
+210: 1280 x 720: CPU raster median 17.184 ms (p95 17.272); GPU orbit mean 0.232 ms; orbit geometry uploads 0, image readbacks 0, uniform bytes/frame 96; checksum 129898
+210: 1920 x 1080: CPU raster median 38.001 ms (p95 38.323); GPU orbit mean 0.495 ms; orbit geometry uploads 0, image readbacks 0, uniform bytes/frame 96; checksum 294261
+15/20 Test #210: gpu::plate_preview_residency .......   Passed    1.30 sec
+test 263
+      Start 263: gpu::window_lifecycle
+
+263: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\tools\w64devkit\bin\cmake.exe "-DEXE=C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DOPEN_DESIGN=C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/../validation/designs/cpu-evap-import.design.json" "-DOPEN_MESH=C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/../validation/meshes/cpu-evap.stl" "-P" "C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/apps/cryostudio/window_lifecycle_e2e.cmake"
+263: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/apps/cryostudio
+263: Test timeout computed to be: 180
+16/20 Test #263: gpu::window_lifecycle ..............   Passed    7.81 sec
+test 264
+      Start 264: gpu::workshop_renderer
+
+264: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--ws-smoke"
+264: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/apps/cryostudio
+264: Test timeout computed to be: 10000000
+264: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+264: ws-smoke: 320x240, items=1, tris=12, shaded px=5393/76800, runs identical=1
+264: ws-smoke: PASS
+17/20 Test #264: gpu::workshop_renderer .............   Passed    0.30 sec
+test 267
+      Start 267: cryostudio::transient_cli_gpu
+
+267: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--open" "C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/../validation/designs/plate-e9-transient-gpu.design.json" "--plate-use-sample" "--run-transient" "--transient-duration" "5" "--transient-dtmax" "1" "--plate-backend" "gpu" "--dump-transient-json" "C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/apps/cryostudio/transient_cli_gpu_out.json"
+267: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/apps/cryostudio
+267: Test timeout computed to be: 10000000
+267: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+267: transient: ok=1 cancelled=0 steps=6 peakTj=274.541 K; byte-replay(threads 1 vs 4)=MATCH
+267: transient: CPU-vs-GPU |ΔTmax|=2.79e-05 K |ΔTbase|=2.06e-06 K (tol 0.001 K) = OK
+267: transient: GPU ring-vs-re-march byte-equality over 6 keyframes = MATCH
+267: transient: wrote C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/apps/cryostudio/transient_cli_gpu_out.json
+18/20 Test #267: cryostudio::transient_cli_gpu ......   Passed    0.38 sec
+test 277
+      Start 277: gpu::workshop_bmp
+
+277: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--load-demo" "r290-chiller-1kw" "--ws-image" "C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/apps/cryostudio/ws_tripwire.bmp"
+277: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/apps/cryostudio
+277: Test timeout computed to be: 10000000
+277: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+277: ws-image: wrote C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/apps/cryostudio/ws_tripwire.bmp (1280x720, 34 items; double-run identical)
+19/20 Test #277: gpu::workshop_bmp ..................   Passed    0.31 sec
+test 305
+      Start 305: gpu::plate_async_gpu
+
+305: Test command: C:\Users\Administrator.COPEGE\AppData\Local\Temp\cryo-release-0782eeb\src\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--open" "C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/../validation/designs/plate-e1-sample-r134a.design.json" "--plate-use-sample" "--run-plate" "--plate-async" "--plate-backend" "gpu"
+305: Working Directory: C:/Users/ADMINI~1.COP/AppData/Local/Temp/cryo-release-0782eeb/src/native/build/dev-w64devkit-full/apps/cryostudio
+305: Environment variables:
+305:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/AppData/Local/Temp/cryo-release-0782eeb/src/native/../validation
+305: Test timeout computed to be: 10000000
+305: [solver] plate conduction engine: gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000 (degenerate c=0 -> cheb k=3 a=30)] [chunk=twotier f=10 p=50]
+305: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+305: plate-e2e: run-plate ok=1 Tmax 280.48 K Rjc 0.0543 K/W 20 iters
+305: plate-e2e: async ok=1; matches sync=1
+20/20 Test #305: gpu::plate_async_gpu ...............   Passed    0.74 sec
+
+100% tests passed, 0 tests failed out of 20
+
+Label Time Summary:
+app         =  10.43 sec*proc (5 tests)
+coolprop    =   0.74 sec*proc (1 test)
+gpu         =  52.54 sec*proc (20 tests)
+plate       =  35.32 sec*proc (4 tests)
+
+Total Test time (real) =  52.56 sec
+[gpu-gates] status=pass passed=20 failed=0 skipped=0 - wrote C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\releases\cryostudio-0.12.0-e17-e18-preview.1-0782eeb\reports\gpu-0782eeb6.json
+release: cryoparity (cpu, --check-determinism)
+[cryoparity] determinism: OK (two ledgers byte-identical for sha=0782eeb6d05950fed911365a9015b4ba398acc2e backend=cpu)
+[cryoparity] sha=0782eeb6d05950fed911365a9015b4ba398acc2e backend=cpu conduction=cpu
+[cryoparity] ledger: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\releases\cryostudio-0.12.0-e17-e18-preview.1-0782eeb\reports\parity-0782eeb-cpu.json
+[cryoparity] summary: total=48 pass=7 fail=0 skip=41 delegated=41
+release: cryoparity (gpu, --check-determinism)
+[cryoparity] determinism: OK (two ledgers byte-identical for sha=0782eeb6d05950fed911365a9015b4ba398acc2e backend=gpu)
+[cryoparity] sha=0782eeb6d05950fed911365a9015b4ba398acc2e backend=gpu conduction=gpu
+[cryoparity] ledger: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\releases\cryostudio-0.12.0-e17-e18-preview.1-0782eeb\reports\parity-0782eeb-gpu.json
+[cryoparity] summary: total=48 pass=7 fail=0 skip=41 delegated=41
+release: packaging cryostudio-0.12.0-e17-e18-preview.1-0782eeb
+release: aggregating third-party license texts -> THIRD-PARTY-NOTICES.txt
+generate-third-party-notices: OK — 16 components -> C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\releases\cryostudio-0.12.0-e17-e18-preview.1-0782eeb\THIRD-PARTY-NOTICES.txt
+release: copying docs\user -> docs
+release: deleting the temp clone (the baked SPIR-V default dies with it)
+release: portability smoke: packaged exe, GPU plate solve, async==sync byte gate
+powershell : [solver] plate conduction engine: gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200
+nmin=30000 (degenerate c=0 -> cheb k=3 a=30)] [chunk=twotier f=10 p=50]
+At line:8 char:1
++ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/native/re ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ([solver] plate ...tier f=10 p=50]:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+
+
+release: OK - C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\releases\cryostudio-0.12.0-e17-e18-preview.1-0782eeb.zip
+release: ledgers in C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\releases\cryostudio-0.12.0-e17-e18-preview.1-0782eeb\reports

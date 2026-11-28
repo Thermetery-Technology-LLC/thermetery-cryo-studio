@@ -19,23 +19,30 @@ The detailed scope and remaining acceptance work are in
 [the E18 ledger](e18-plate-authoring-status.md). Inclusion here is not a claim that all
 manual acceptance or external-validation rows are complete.
 
-## Qualification
+## Qualification and Windows package
 
-Windows x86-64 / GCC 16.1, full CoolProp/Vulkan build, RTX 5080 on NVIDIA 621.01:
-**305/305 native tests passed, no skips**. The mandatory GPU gate script separately
-passed **20/20, no skips**. Tested numerical code: `a2ebb58c`.
-See [the fix investigation](windows-release-blockers.md) and
-[the complete evidence](../evidence/windows-release-fixes/README.md).
+**Experimental preview only. The GitHub release remains a draft prerelease.**
 
-The three previously recorded Windows blockers are resolved:
+Clean packaged source: `0782eeb6d05950fed911365a9015b4ba398acc2e`, Windows x86-64,
+GCC 16.1 / w64devkit, CoolProp/Vulkan, RTX 5080 on NVIDIA 621.01.
 
-- Explicit precise preconditioner shader arithmetic restores the tested GPU repeatability.
-  Default MG and standalone Chebyshev now each check three byte-identical GPU solves.
-- Separate Windows byte-exact references cover the single-phase waterblock and generated
-  plate solution. The Linux references and all accuracy tolerances remain unchanged.
-- Unavailable GPU hardware is correctly reported as skipped rather than passed.
+- Full clean-build native suite: **306/306 passed, no skips**.
+- Mandatory GPU gates: **20/20 passed, no skips**.
+- CPU/GPU parity determinism: repeated ledgers byte-identical; 7 direct cases passed
+  and 41 delegated to the native gates in each ledger.
+- Portable EXE GPU smoke passed after the clean build directory was deleted.
 
-This draft is not a claim that all epic acceptance or release packaging gates are complete.
-No new portable package or release assets have been produced. Manual visual acceptance,
-fresh Linux/MSVC execution, the web battery and packaged-binary smoke were not run for
-this follow-up. The release remains unpublished.
+The clean release build exposed a recurrence after the initial partial GPU fix. The
+packaged correction qualifies all CG/MG floating destinations, including storage buffers
+and shared reductions, and checks the compiled SPIR-V arithmetic contract. Both coupled
+GPU modes passed five fresh-process checks with three identical solves each. Separate
+Windows exact references retain the Linux pins and all accuracy tolerances.
+See [the investigation](windows-release-blockers.md) and
+[the release evidence](../evidence/windows-release-fixes/README.md).
+
+Download `cryostudio-0.12.0-e17-e18-preview.1-0782eeb.zip`, extract the entire archive,
+and run `cryostudio.exe`. Keep the companion shaders and docs beside the EXE.
+SHA-256: `b2e4f0c64b17194b03d709bfb64a339f8f797d18886789eac65a56f26765227b`.
+
+This does not claim completion of all epic/manual acceptance, fresh Linux/MSVC execution
+or a new web battery. Nothing is marked stable or production.

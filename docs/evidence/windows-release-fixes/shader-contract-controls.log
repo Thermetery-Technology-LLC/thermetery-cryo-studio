@@ -1,0 +1,10 @@
+Checked NoContraction in 24 CG/MG shader binaries
+shader_fp_contract_test.exe : cg_cheb_dot1.comp.spv: arithmetic result 110 lacks NoContraction
+At line:5 char:1
++ & native/build/dev-w64devkit-full/shader_fp_contract_test.exe 'C:\Use ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (cg_cheb_dot1.co...s NoContraction:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+
+Invalid solver arithmetic contract: cg_cheb_dot1.comp.spv
+positive exit=0; old-binary negative-control exit=1

@@ -94,3 +94,19 @@ were byte-identical, and accuracy/performance gates passed. GPU 0.5 mm solves re
 about 2.9 seconds versus about 4 seconds on CPU. The complete clean release lane is being
 rerun on the correction before packaging. This is an experimental preview, never a stable
 or production release. The exact vendor instruction-level cause remains unproven.
+
+## Packaged experimental preview ? 2026-11-27
+
+The complete clean release lane passed on source `0782eeb6d05950fed911365a9015b4ba398acc2e`:
+306/306 native tests, no skips (444.66 seconds); mandatory GPU gates 20/20, no skips
+(52.56 seconds); CPU and GPU `cryoparity --check-determinism` each produced identical
+repeated ledgers (7 direct cases passed, 41 delegated to native gates, no failures).
+The build directory was deleted before the packaged EXE passed its GPU async/sync
+byte-equality smoke. The EXE is Windows x86-64 and carries app version
+`0.12.0-e17-e18-preview.1`.
+
+Package: `cryostudio-0.12.0-e17-e18-preview.1-0782eeb.zip` (9,340,017 bytes).
+SHA-256: `b2e4f0c64b17194b03d709bfb64a339f8f797d18886789eac65a56f26765227b`.
+It contains `cryostudio.exe`, companion shaders, user guides, licenses, build manifest and
+qualification reports. Extract the whole ZIP and run the EXE from the extracted folder.
+The release stays an **experimental draft prerelease**, not stable or production.

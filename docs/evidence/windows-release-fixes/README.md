@@ -23,3 +23,16 @@ Final qualification on code commit `a2ebb58c`:
   no machine-wide policy changed.
 
 The later commit adds documentation/evidence only; the tested numerical source is unchanged.
+
+## Clean-release follow-up
+
+The initial partially qualified shaders failed a later clean build (`preview-release-build.log`).
+`release-strict-probe.log` records five fresh-process passes per GPU mode after applying the
+complete arithmetic contract; `shader-contract-controls.log` records the compiled-binary
+check passing the fix and rejecting the old shaders.
+
+`preview-release-final.log` is the complete successful clean release lane for `0782eeb6`.
+The adjacent `gpu-0782eeb6.json` and `parity-0782eeb-{cpu,gpu}.json` are the package's ledgers.
+The final package passed 306 native tests, 20 GPU gates, both parity determinism runs and the
+packaged EXE GPU smoke after deletion of the build clone. The PowerShell log's stderr wrapper
+around the solver device announcement is informational; the release script exited 0.
