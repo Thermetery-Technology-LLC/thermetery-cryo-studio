@@ -593,9 +593,11 @@ PlateResultsView presentPlateResults(
   // solver constant. Mirror of resultsPanelModel.ts solveForPresentation.
   if (result->solveForResult.has_value()) {
     const cryo::SolveForResult& sfr = *result->solveForResult;
+    const bool coupled = sfr.loop.has_value() ||
+                         (result->provenance && result->provenance->coupledEngineVersion.has_value());
     PlateSolveForView sv;
     sv.rows.push_back(row(
-        "Allowable power",
+        coupled ? "Allowable power" : "Plate-only power",
         sfr.allowablePower.has_value() ? fmt(*sfr.allowablePower, 0) + " W" : kEmDash,
         sfr.converged ? PlateResultTone::Default : PlateResultTone::Warning));
     sv.rows.push_back(row(
@@ -609,10 +611,7 @@ PlateResultsView presentPlateResults(
                             *sfr.bindingConstraint == "junction" ? PlateResultTone::Default
                                                                  : PlateResultTone::Warning));
     }
-    // D-V5-5: coupled loop readout — present-IFF the COUPLED module produced this result (the cycle
-    // was re-solved at each candidate load, so the pool state IS the cycle's cold-loop state at the
-    // allowable). Pool pressure in bar, pool temperature in °C, and the cycle residual in the
-    // cycle-results exponential style. Byte-mirrored with resultsPanelModel.ts; labels manifest-pinned.
+    // A coupled solve reports its pool and residual here when it returned finite readouts.
     // MINOR-1 (v0.5 review): surface loop.cycleConverged — on the infeasible-at-zero edge the finish()
     // forward-solve re-solves the cycle at an INFEASIBLE load, so the loop block carries a diverged
     // Newton iterate whose poolPressure/poolTemp are NOT a real operating point. Suppress the pool rows
@@ -645,16 +644,15 @@ PlateResultsView presentPlateResults(
                     ? std::string("Not converged: the allowable power is a lower bound.")
                     : std::string("Not converged: solved at the input powers.");
     }
-    // D-V5-5: the advisory is COUPLED-only now — gated on the loop block (present-IFF the coupled
-    // module ran, which supersedes the 0.4.2 plate-local "verify loop capacity" caveat by actually
-    // re-solving the cycle at each candidate). The loop-binding case adds the honest "no sub-critical
-    // operating point" line. Both literals are manifest-pinned; mirror of resultsPanelModel.ts.
     if (sfr.loop.has_value()) {
-      std::string advisory =
+      sv.advisory =
           "Allowable incorporates loop capacity — the cycle was re-solved at each candidate load.";
       if (sfr.bindingConstraint.has_value() && *sfr.bindingConstraint == "loop")
-        advisory += " Loop capacity binds: the cycle has no sub-critical operating point above this load.";
-      sv.advisory = std::move(advisory);
+        sv.advisory += " Loop capacity binds: the cycle has no sub-critical operating point above this load.";
+    } else if (coupled) {
+      sv.advisory = "The coupled solve reported no refrigeration operating point.";
+    } else {
+      sv.advisory = "Cooling follows the plate boundary conditions. This solve did not check refrigeration capacity.";
     }
     view.solveFor = std::move(sv);
   }

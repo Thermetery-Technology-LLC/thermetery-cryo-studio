@@ -32,6 +32,8 @@ Choose **Place load** for a surface or **Place region** for a source body. Set p
 
 ## 4. Couple the plate to a cycle
 
+**Plate-only power** is the die load that reaches the junction target under the supplied cooling conditions. A coolant temperature taken from a previous cycle run stays fixed during that calculation. A cycle-coupled flooded-pool search also checks refrigeration capacity and reports the limiting constraint.
+
 1. Choose **File** → **Examples** → **R290 chiller, 1 kW cold plate**. In **Builder**, choose **Run cycle**.
 2. In **Plate Lab** → **Geometry**, choose **Use sample plate**. In **Channels**, tick **enable**, select **Two-phase (boiling refrigerant)** and set **Inlet state source** to **From cycle**. Choose **Auto-propose ports**.
 3. Choose **Run plate**. In **Plate results**, compare **vs loop Q_evap** and **Mixed exit SH** with the cycle.

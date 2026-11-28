@@ -418,7 +418,8 @@ int main() {
     result.sourceBodies.reset();
   }
 
-  // E5γ solve-for-power presentation (mirror of resultsPanelModel.test.ts).
+  const std::string plateOnlyAdvisory =
+      "Cooling follows the plate boundary conditions. This solve did not check refrigeration capacity.";
   result = readyResult();
   readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
   check(!std::get<PlateResultsReadyView>(readyVariant).solveFor.has_value(),
@@ -434,7 +435,7 @@ int main() {
     result.solveForResult = sfr;
     readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
     const PlateSolveForView& view = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
-    check(view.rows.size() == 5 && view.rows[0].label == "Allowable power" &&
+    check(view.rows.size() == 5 && view.rows[0].label == "Plate-only power" &&
               view.rows[0].value == "247 W" && view.rows[0].tone == PlateResultTone::Default &&
               view.rows[1].label == "Achieved junction" &&
               view.rows[1].value == "1.9 " + kDegree + "C" &&
@@ -442,8 +443,8 @@ int main() {
               view.rows[3].label == "Solves" && view.rows[3].value == "3" &&
               view.rows[4].label == "Convergence" && view.rows[4].value == "converged" &&
               view.rows[4].chip && view.rows[4].tone == PlateResultTone::Ok &&
-              !view.note.has_value(),
-          "converged affine solve rows: allowable power, achieved junction, method, solves, chip");
+              !view.note.has_value() && view.advisory == plateOnlyAdvisory,
+          "a converged standalone solve labels the wattage and explains the unchecked refrigeration capacity");
   }
   {
     cryo::SolveForResult sfr;
@@ -455,7 +456,8 @@ int main() {
     result.solveForResult = sfr;
     readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
     const PlateSolveForView& view = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
-    check(view.rows[0].value == "1,000,000 W" && view.rows[0].tone == PlateResultTone::Warning &&
+    check(view.rows[0].label == "Plate-only power" && view.advisory == plateOnlyAdvisory &&
+              view.rows[0].value == "1,000,000 W" && view.rows[0].tone == PlateResultTone::Warning &&
               view.rows[1].value == kEmDash && view.rows[2].value == "bisection" &&
               view.rows[4].tone == PlateResultTone::Warning &&
               view.note == std::optional<std::string>(
@@ -471,15 +473,22 @@ int main() {
     result.solveForResult = sfr;  // allowablePower + achievedJunctionTemp absent (degenerate)
     readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
     const PlateSolveForView& view = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
-    check(view.rows[0].value == kEmDash &&
+    check(view.rows[0].label == "Plate-only power" && view.rows[0].value == kEmDash &&
+              view.advisory == plateOnlyAdvisory &&
               view.note == std::optional<std::string>("Not converged: solved at the input powers."),
           "degenerate not-converged: no allowable power, solved-at-input-powers note");
+
+    auto incompleteCoupled = result;
+    incompleteCoupled.provenance.emplace().coupledEngineVersion = cryo::COUPLED_ENGINE_VERSION;
+    const auto coupledVariant = cryostudio::ui::presentPlateResults(&incompleteCoupled, false, nullptr);
+    const auto& coupled = *std::get<PlateResultsReadyView>(coupledVariant).solveFor;
+    check(coupled.rows.size() == 5 && coupled.rows[0].label == "Allowable power" &&
+              coupled.rows[0].value == kEmDash && coupled.note == view.note &&
+              coupled.advisory == "The coupled solve reported no refrigeration operating point.",
+          "a stamped coupled solve without a loop readout preserves nonconvergence and reports its missing operating point");
   }
   {
-    // D-V5-5: a plate-local pool solve-for (no loop block) shows the binding-constraint row (warning
-    // tone) but NO advisory. v0.5 REPLACED the 0.4.2 plate-local advisory with a COUPLED-only one
-    // gated on the loop block, so it no longer keys on provenance.poolFromCycle. Mirror of
-    // resultsPanelModel.test.ts.
+    // A local boiling limit can bind even when the input pool conditions came from a prior cycle.
     cryo::SolveForResult sfr;
     sfr.label = "die";
     sfr.method = "bisection";
@@ -500,18 +509,14 @@ int main() {
                 view.rows[2].value == "critical heat flux" &&
                 view.rows[2].tone == PlateResultTone::Warning,
             "plate-local CHF-binding: binding-constraint row (warning tone), no loop rows");
-      check(!view.advisory.has_value(),
-            "plate-local pool solve-for: no advisory (v0.5 advisory is coupled-only)");
+      check(view.rows[0].label == "Plate-only power" && view.advisory == plateOnlyAdvisory,
+            "pool source provenance cannot turn a plate-only solve into a cycle capacity check");
     }
     provenance.channelCycleContext = savedCtx;
     provenance.poolFromCycle = false;
   }
   {
-    // 0.4.2 review MAJOR-1 END-TO-END: provenance built by the REAL app-state run path
-    // (beginRunPlate → finishRunPlate) for a flooded-from-cycle solve. v0.5 REPLACED the plate-local
-    // advisory with a COUPLED-only one gated on the loop block, so this PLATE-LOCAL result (no loop
-    // block) shows no advisory even though the app-state provenance carries poolFromCycle (mirror of
-    // the plateSlice.test.ts store-level test).
+    // Follow a plate-local result through the app's flooded-from-cycle provenance path.
     cryo::app::AppState s;
     auto mesh = std::make_shared<cryo::TriangleMesh>();
     mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
@@ -547,8 +552,8 @@ int main() {
     const auto e2eVariant = cryostudio::ui::presentPlateResults(
         s.plate.result.get(), false, &*s.plate.resultPresentationProvenance);
     const PlateSolveForView& e2eView = *std::get<PlateResultsReadyView>(e2eVariant).solveFor;
-    check(!e2eView.advisory.has_value(),
-          "e2e: a plate-local result shows no advisory (v0.5 advisory is coupled-only)");
+    check(e2eView.rows[0].label == "Plate-only power" && e2eView.advisory == plateOnlyAdvisory,
+          "a saved result without a loop readout retains its plate-only scope");
   }
   {
     // D-V5-5: a COUPLED result carries the `loop` readout block. The presenter adds the Pool
@@ -576,7 +581,7 @@ int main() {
     const PlateSolveForView& lv = *std::get<PlateResultsReadyView>(loopVariant).solveFor;
     // Row order: allowable, achieved, BINDING, Pool pressure, Pool temperature, Cycle residual,
     // method, solves, convergence.
-    check(lv.rows.size() == 9 && lv.rows[2].label == "Binding constraint" &&
+    check(lv.rows.size() == 9 && lv.rows[0].label == "Allowable power" && lv.rows[2].label == "Binding constraint" &&
               lv.rows[2].value == "loop capacity" && lv.rows[2].tone == PlateResultTone::Warning,
           "loop-binding coupled: 'loop capacity' binding row with warning tone");
     check(lv.rows[3].label == "Pool pressure" && lv.rows[3].value == "5 bar" &&
@@ -585,10 +590,9 @@ int main() {
               lv.rows[5].label == "Cycle residual" && lv.rows[5].value == "1.00e-8",
           "coupled loop rows: pool pressure (bar), pool temperature (°C), cycle residual (exponential)");
     check(lv.advisory ==
-              std::optional<std::string>(
-                  "Allowable incorporates loop capacity " + kEmDash +
+              "Allowable incorporates loop capacity " + kEmDash +
                   " the cycle was re-solved at each candidate load. Loop capacity binds: the cycle "
-                  "has no sub-critical operating point above this load."),
+                  "has no sub-critical operating point above this load.",
           "loop-binding coupled: base advisory + loop-binds sentence");
     // A junction/chf coupled result (loop block present, binding not 'loop') keeps the loop rows but
     // shows only the BASE advisory.
@@ -599,8 +603,8 @@ int main() {
     check(cv.rows.size() == 9 && cv.rows[2].value == "critical heat flux" &&
               cv.rows[3].label == "Pool pressure" &&
               cv.advisory ==
-                  std::optional<std::string>("Allowable incorporates loop capacity " + kEmDash +
-                                             " the cycle was re-solved at each candidate load."),
+                  "Allowable incorporates loop capacity " + kEmDash +
+                      " the cycle was re-solved at each candidate load.",
           "plate-bound coupled: loop rows present, base advisory only (no loop-binds sentence)");
   }
   {
