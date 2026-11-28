@@ -1,5 +1,8 @@
 # Windows release blocker investigation
 
+**Clean-release follow-up:** the initial GPU fix below was incomplete. A later clean
+release build reproduced MG repeat drift. See the follow-up at the end of this record.
+
 ## Scope and policy
 
 Source baseline: `e1de999e`, release PR #173. Windows x86-64, GCC 16.1/w64devkit,
@@ -69,3 +72,25 @@ passes; absent GPUs are no longer reported as successful executions. The three r
 Windows blockers are resolved. This does not close unrelated epic acceptance rows.
 No Linux execution, MSVC execution, fresh web battery, manual visual acceptance or portable
 release package is claimed by this change. The release remains unpublished.
+
+## Clean-release follow-up ? 2026-11-27
+
+Building the version-stamped preview from clean commit `650b880f` passed 304/305 tests;
+`gpu::plate_couple_parity` again failed both repeated-field byte checks. The earlier
+passing runs were real but were not sufficient evidence of a complete repair. No
+package was uploaded from that failed lane.
+
+The partial fix left unqualified floating arithmetic in shader outputs and shared
+reductions. The correction makes all floating-point destinations in the CG/MG shaders
+precise, including storage-buffer members and shared arrays. The new CPU-only
+`shader::fp_contract` gate parses every committed CG/MG SPIR-V module and requires
+`NoContraction` on every floating binary arithmetic result. It passes the corrected
+binaries and rejects the preceding partial binaries (first failure: cg_cheb_dot1).
+No numerical tolerance, solver default, workgroup shape or iteration budget changes.
+
+Using the **same clean release executables**, an isolated corrected shader directory
+passed five fresh-process invocations of each coupled GPU mode: all 30 repeated solves
+were byte-identical, and accuracy/performance gates passed. GPU 0.5 mm solves remained
+about 2.9 seconds versus about 4 seconds on CPU. The complete clean release lane is being
+rerun on the correction before packaging. This is an experimental preview, never a stable
+or production release. The exact vendor instruction-level cause remains unproven.

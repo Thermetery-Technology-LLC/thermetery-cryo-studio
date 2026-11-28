@@ -183,6 +183,16 @@ cryo_compile_shader(workshop_lambert.vert)
 cryo_compile_shader(workshop_lambert.frag)
 cryo_finalize_shaders()
 
+if(CRYO_BUILD_TESTS)
+  add_executable(shader_fp_contract_test tests/shader_fp_contract_test.cpp)
+  target_compile_definitions(shader_fp_contract_test PRIVATE
+    "CRYO_SHADER_CONTRACT_DIR=\"${CMAKE_SOURCE_DIR}/shaders/compiled\"")
+  cryo_target_warnings(shader_fp_contract_test)
+  cryo_fp_strict(shader_fp_contract_test)
+  add_test(NAME "shader::fp_contract" COMMAND shader_fp_contract_test)
+  set_tests_properties("shader::fp_contract" PROPERTIES LABELS "shader;determinism")
+endif()
+
 # ============================================================================================
 # apps
 # ============================================================================================

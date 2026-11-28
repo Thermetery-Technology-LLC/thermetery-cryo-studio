@@ -4,16 +4,18 @@
 // 256-tree). The sibling of cg_true_residual.comp, recorded only when the arena carries GF.
 // Consumed by cg_dot2 (mode 0). Fixed dispatch 1024×256. See CG_KERNELS.md.
 #extension GL_ARB_gpu_shader_fp64 : require
+// All floating-point destinations, including SSBO/shared values, are precise.
+// shader::fp_contract verifies NoContraction on the compiled arithmetic.
 
 layout(local_size_x = 256) in;
 const uint LS = 256u;
 
-layout(std430, binding = 0) readonly buffer XBuf { double X[]; };
-layout(std430, binding = 6) readonly buffer BBuf { double B[]; };
+layout(std430, binding = 0) readonly buffer XBuf { precise double X[]; };
+layout(std430, binding = 6) readonly buffer BBuf { precise double B[]; };
 layout(std430, binding = 7) readonly buffer NbBuf { int NB[]; };
-layout(std430, binding = 8) writeonly buffer PartBuf { double PART[]; };
-layout(std430, binding = 21) readonly buffer GfBuf { double GF[]; };
-layout(std430, binding = 22) readonly buffer DiagTrueBuf { double DIAGT[]; };
+layout(std430, binding = 8) writeonly buffer PartBuf { precise double PART[]; };
+layout(std430, binding = 21) readonly buffer GfBuf { precise double GF[]; };
+layout(std430, binding = 22) readonly buffer DiagTrueBuf { precise double DIAGT[]; };
 
 layout(push_constant) uniform PC {
     uint n;
@@ -22,21 +24,21 @@ layout(push_constant) uniform PC {
     uint dstB;
 } pc;
 
-shared double sdata[LS];
+shared precise double sdata[LS];
 
 void main() {
     uint tid = gl_LocalInvocationID.x;
     uint gsize = gl_NumWorkGroups.x * LS;
 
-    double acc = 0.0lf;
+    precise double acc = 0.0lf;
     for (uint i = gl_GlobalInvocationID.x; i < pc.n; i += gsize) {
-        double ax = DIAGT[i] * X[i];
+        precise double ax = DIAGT[i] * X[i];
         uint base = 6u * i;
         for (uint k = 0u; k < 6u; k++) {
             int nb = NB[base + k];
             if (nb >= 0) ax -= GF[base + k] * X[uint(nb)];
         }
-        double rt = B[i] - ax;
+        precise double rt = B[i] - ax;
         acc += rt * rt;
     }
     sdata[tid] = acc;

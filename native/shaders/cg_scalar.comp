@@ -5,10 +5,12 @@
 //   mode 2: SCAL[1] = SCAL[0]                             (pure rotate — init sequencing)
 // Dispatch: 1×1×1 workgroup, and only lane 0 writes. See CG_KERNELS.md.
 #extension GL_ARB_gpu_shader_fp64 : require
+// All floating-point destinations, including SSBO/shared values, are precise.
+// shader::fp_contract verifies NoContraction on the compiled arithmetic.
 
 layout(local_size_x = 1) in;
 
-layout(std430, binding = 9) buffer ScalBuf { double SCAL[]; };
+layout(std430, binding = 9) buffer ScalBuf { precise double SCAL[]; };
 
 layout(push_constant) uniform PC {
     uint n;
@@ -19,10 +21,10 @@ layout(push_constant) uniform PC {
 
 void main() {
     if (pc.mode == 0u) {
-        double pq = SCAL[2];
+        precise double pq = SCAL[2];
         SCAL[3] = (pq == 0.0lf) ? 0.0lf : SCAL[0] / pq;
     } else if (pc.mode == 1u) {
-        double rzOld = SCAL[1];
+        precise double rzOld = SCAL[1];
         SCAL[4] = (rzOld == 0.0lf) ? 0.0lf : SCAL[0] / rzOld;
         SCAL[1] = SCAL[0];
     } else if (pc.mode == 2u) {

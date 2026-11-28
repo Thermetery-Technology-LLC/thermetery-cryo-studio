@@ -26,12 +26,14 @@ Twenty-one f64 compute kernels implementing preconditioned CG on the voxel-condu
    decisions inside a chunk). *(R3: two chunk shapes exist per arena — one coarse, one fine —
    each recorded once and resubmitted unchanged; the invariant binds both.)*
 
-5. **Preconditioner arithmetic is explicitly qualified.** Keep `precise` on the Chebyshev
-   init/step/reduction chain and MG smoothing/residual accumulators. Fixed source order
-   alone does not constrain contraction or reassociation in SPIR-V; C++ compiler flags do
-   not apply to GLSL. Regenerate the committed binaries when editing these shaders.
-   Both coupled parity registrations (default MG and standalone Chebyshev) require three
-   byte-identical same-device solves. See [the Windows investigation](../../docs/design/windows-release-blockers.md).
+5. **Solver arithmetic is explicitly qualified end-to-end.** Keep `precise` on all
+   floating-point destinations in the CG/MG shaders, including SSBO members and shared
+   reduction arrays. Qualifying only selected local accumulators left arithmetic
+   unconstrained and failed a later clean release run. `shader::fp_contract` inspects the
+   committed SPIR-V and requires `NoContraction` on every floating binary arithmetic result.
+   The gate rejects the earlier partially qualified binaries. C++ flags do not apply to
+   GLSL; regenerate committed binaries on shader changes. Both coupled parity modes
+   require three byte-identical same-device solves.
 
 ## Descriptor set (one layout, one set for the whole solve; std430 SSBOs)
 

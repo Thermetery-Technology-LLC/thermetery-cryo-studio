@@ -19,11 +19,13 @@
 // per-thread and ordered. Fixed dispatch 1024×256, grid-stride.
 // See docs/design/gpu-multigrid-preconditioner.md §5.
 #extension GL_ARB_gpu_shader_fp64 : require
+// All floating-point destinations, including SSBO/shared values, are precise.
+// shader::fp_contract verifies NoContraction on the compiled arithmetic.
 
 layout(local_size_x = 256) in;
 
-layout(std430, binding = 11) writeonly buffer MgRBuf { double MG_R[]; };
-layout(std430, binding = 14) readonly buffer MgSBuf { double MG_S[]; };
+layout(std430, binding = 11) writeonly buffer MgRBuf { precise double MG_R[]; };
+layout(std430, binding = 14) readonly buffer MgSBuf { precise double MG_S[]; };
 layout(std430, binding = 18) readonly buffer MgChildBuf { int MG_CHILD[]; };
 
 layout(push_constant) uniform PC {
@@ -42,7 +44,7 @@ void main() {
     for (uint I = gl_GlobalInvocationID.x; I < pc.n; I += gsize) {
         uint o = pc.offCoarse + I;
         uint base = 8u * o;
-        double s = 0.0lf;
+        precise double s = 0.0lf;
         // Ascending slot order (di + 2·dj + 4·dk): fixed, and observable in the f64 sum.
         for (uint slot = 0u; slot < 8u; slot++) {
             int c = MG_CHILD[base + slot];

@@ -4,14 +4,16 @@
 // single material + uniform voxel size by fdm.ts assembly). Fixed dispatch 1024×256,
 // grid-stride; deterministic (elementwise, no reductions). See CG_KERNELS.md.
 #extension GL_ARB_gpu_shader_fp64 : require
+// All floating-point destinations, including SSBO/shared values, are precise.
+// shader::fp_contract verifies NoContraction on the compiled arithmetic.
 
 layout(local_size_x = 256) in;
 
-layout(std430, binding = 3) readonly buffer PBuf { double P[]; };
-layout(std430, binding = 4) writeonly buffer QBuf { double Q[]; };
-layout(std430, binding = 5) readonly buffer DiagBuf { double DIAG[]; };
+layout(std430, binding = 3) readonly buffer PBuf { precise double P[]; };
+layout(std430, binding = 4) writeonly buffer QBuf { precise double Q[]; };
+layout(std430, binding = 5) readonly buffer DiagBuf { precise double DIAG[]; };
 layout(std430, binding = 7) readonly buffer NbBuf { int NB[]; };
-layout(std430, binding = 9) readonly buffer ScalBuf { double SCAL[]; };
+layout(std430, binding = 9) readonly buffer ScalBuf { precise double SCAL[]; };
 
 layout(push_constant) uniform PC {
     uint n;
@@ -22,9 +24,9 @@ layout(push_constant) uniform PC {
 
 void main() {
     uint gsize = gl_NumWorkGroups.x * 256u;
-    double G = SCAL[6];
+    precise double G = SCAL[6];
     for (uint i = gl_GlobalInvocationID.x; i < pc.n; i += gsize) {
-        double acc = DIAG[i] * P[i];
+        precise double acc = DIAG[i] * P[i];
         uint base = 6u * i;
         // Fixed neighbor order (−x,+x,−y,+y,−z,+z): the accumulation order is part of the
         // determinism contract (float addition order is observable).

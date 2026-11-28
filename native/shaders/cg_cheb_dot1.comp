@@ -6,15 +6,17 @@
 // Fixed dispatch 1024×256; two shared arrays tree-reduced in one pass. NO atomics.
 // See CG_KERNELS.md (Chebyshev section).
 #extension GL_ARB_gpu_shader_fp64 : require
+// All floating-point destinations, including SSBO/shared values, are precise.
+// shader::fp_contract verifies NoContraction on the compiled arithmetic.
 // Keep preconditioner arithmetic ordered and non-contracted across invocations.
 // The host C++ FP flags do not constrain SPIR-V; precise is required here too.
 
 layout(local_size_x = 256) in;
 const uint LS = 256u;
 
-layout(std430, binding = 1) readonly buffer RBuf { double R[]; };
-layout(std430, binding = 2) readonly buffer ZBuf { double Z[]; };
-layout(std430, binding = 8) writeonly buffer PartBuf { double PART[]; };
+layout(std430, binding = 1) readonly buffer RBuf { precise double R[]; };
+layout(std430, binding = 2) readonly buffer ZBuf { precise double Z[]; };
+layout(std430, binding = 8) writeonly buffer PartBuf { precise double PART[]; };
 
 layout(push_constant) uniform PC {
     uint n;
@@ -23,8 +25,8 @@ layout(push_constant) uniform PC {
     uint dstB;
 } pc;
 
-shared double srz[LS];
-shared double srr[LS];
+shared precise double srz[LS];
+shared precise double srr[LS];
 
 void main() {
     uint tid = gl_LocalInvocationID.x;

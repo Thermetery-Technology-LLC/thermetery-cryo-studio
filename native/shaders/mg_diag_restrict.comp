@@ -24,14 +24,16 @@
 // slices. NO atomics. Fixed dispatch 1024×256, grid-stride.
 // See docs/design/gpu-multigrid-preconditioner.md §3 and §6.
 #extension GL_ARB_gpu_shader_fp64 : require
+// All floating-point destinations, including SSBO/shared values, are precise.
+// shader::fp_contract verifies NoContraction on the compiled arithmetic.
 
 layout(local_size_x = 256) in;
 
-layout(std430, binding = 5) readonly buffer DiagBuf { double DIAG[]; };
-layout(std430, binding = 9) readonly buffer ScalBuf { double SCAL[]; };
-layout(std430, binding = 15) buffer MgDiagBuf { double MG_DIAG[]; };
+layout(std430, binding = 5) readonly buffer DiagBuf { precise double DIAG[]; };
+layout(std430, binding = 9) readonly buffer ScalBuf { precise double SCAL[]; };
+layout(std430, binding = 15) buffer MgDiagBuf { precise double MG_DIAG[]; };
 layout(std430, binding = 18) readonly buffer MgChildBuf { int MG_CHILD[]; };
-layout(std430, binding = 20) readonly buffer MgIntmBuf { double MG_INTM[]; };
+layout(std430, binding = 20) readonly buffer MgIntmBuf { precise double MG_INTM[]; };
 
 layout(push_constant) uniform PC {
     uint n;
@@ -46,12 +48,12 @@ layout(push_constant) uniform PC {
 
 void main() {
     uint gsize = gl_NumWorkGroups.x * 256u;
-    double G = SCAL[6];
+    precise double G = SCAL[6];
     bool fineIsL0 = (pc.mode & 1u) != 0u;
     for (uint I = gl_GlobalInvocationID.x; I < pc.n; I += gsize) {
         uint o = pc.offCoarse + I;
         uint base = 8u * o;
-        double s = 0.0lf;
+        precise double s = 0.0lf;
         // Ascending slot order (di + 2·dj + 4·dk): fixed, and observable in the f64 sum.
         for (uint slot = 0u; slot < 8u; slot++) {
             int c = MG_CHILD[base + slot];
