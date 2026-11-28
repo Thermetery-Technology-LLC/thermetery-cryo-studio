@@ -997,12 +997,12 @@ void autosaveTick(ShellState& st) {
 // std::function over lambdas capturing &st; no per-frame allocation of note): keeps the wiring
 // beside the shell state it mutates and avoids any lifetime coupling to a persistent object.
 cryostudio::ui::ChromeActions makeChromeActions(
-    ShellState& st, std::optional<cryo::app::EngineJobKind>& pendingRun) {
+    ShellState& st, std::optional<cryostudio::ui::WorkspaceRunRequest>& pendingRun) {
   cryostudio::ui::ChromeActions actions;
 
   // Read newly blurred fields after every workspace has submitted its widgets for this frame.
-  actions.onRunCycle = [&pendingRun]() { pendingRun = cryo::app::EngineJobKind::Cycle; };
-  actions.onRunPlate = [&pendingRun]() { pendingRun = cryo::app::EngineJobKind::Plate; };
+  actions.onRunCycle = [&st, &pendingRun]() { pendingRun = {cryo::app::EngineJobKind::Cycle, st.app.view}; };
+  actions.onRunPlate = [&st, &pendingRun]() { pendingRun = {cryo::app::EngineJobKind::Plate, st.app.view}; };
   actions.onCancelPlate = [&st]() {
     const auto token = st.app.engineCoordinator.active;
     if (st.app.plate.running && token && token->kind == cryo::app::EngineJobKind::Plate) {
@@ -2778,7 +2778,7 @@ void buildUi(ShellState& st) {
       restoreDocumentHistory(ImGui::GetIO().KeyShift);
     } else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) restoreDocumentHistory(true);
   }
-  std::optional<cryo::app::EngineJobKind> pendingRun;
+  std::optional<cryostudio::ui::WorkspaceRunRequest> pendingRun;
   const cryostudio::ui::ChromeActions actions = makeChromeActions(st, pendingRun);
 
   // --- MainMenuBar: File, Edit, Simulate, View, Help (E17 1A.2 owns this order). ---
@@ -2876,6 +2876,10 @@ void buildUi(ShellState& st) {
     // not a display preference (the audit's discoverability finding: the old View-menu item
     // "Transient march (E9α)" sat beside the UI-scale toggle under an internal epic tag).
     if (ImGui::BeginMenu("Simulate")) {
+      const bool canRunCycle = !actions.documentBusy && !actions.solverBusy &&
+                               st.app.workerStatus() == cryo::app::WorkerStatus::Ready;
+      if (ImGui::MenuItem("Run cycle", nullptr, false, canRunCycle)) actions.onRunCycle();
+      ImGui::Separator();
       ImGui::MenuItem("Transient load\xE2\x80\xA6", nullptr, &st.transient.open);
       // E18 2E.6: the last of the fixed menu edits (1A.2, 1B.5, 1C.5, 1C.6, 1D.2, then 2E.6).
       ImGui::MenuItem("Sweep\xE2\x80\xA6", nullptr, &st.sweepWindow.open);
@@ -3062,11 +3066,12 @@ void buildUi(ShellState& st) {
     (void)commitDocumentEditFlushed(st);
     st.documentEditOpen = false;
   }
-  if (pendingRun && !st.session.busy() && !st.solver.busy()) {
-    if (*pendingRun == cryo::app::EngineJobKind::Plate) {
+  if (pendingRun && !st.session.busy() && !st.solver.busy() &&
+      st.app.workerStatus() == cryo::app::WorkerStatus::Ready) {
+    if (pendingRun->kind == cryo::app::EngineJobKind::Plate) {
       (void)startPlateRun(st);
     } else {
-      (void)startCycleRun(st, /*stay=*/false);
+      (void)startCycleRun(st, pendingRun->keepWorkspaceOnCycleCompletion());
     }
   }
   // E17 1A.4: after the commit, before this frame's save or replace acts.

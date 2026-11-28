@@ -62,7 +62,7 @@ To add a heat source in the canvas, choose **Place load** for a surface or **Pla
 1. Choose **File** > **Examples** > **R290 chiller, 1 kW cold plate**. Open **Builder** and choose **Run cycle**.
 2. Open **Plate Lab**, choose **Geometry** and click **Use sample plate**. Open **Channels**, tick **enable**, choose **Two-phase (boiling refrigerant)**, set **Inlet state source** to **From cycle** and click **Auto-propose ports**.
 3. Click **Run plate**, open **Plate results**, and compare **vs loop Q_evap** and **Mixed exit SH** with the cycle.
-4. Click **Apply duty + ΔP to loop**, return to **Builder** and choose **Run cycle** again. Leave **Link to Plate Lab** unchecked to keep the applied duty.
+4. Click **Apply duty + ΔP to loop**. From **Plate Lab**, choose **Simulate** > **Run cycle** to solve the cycle with the updated plate duty. The plate stays open. Open **Cycle results** to inspect the cycle when ready. Leave **Link to Plate Lab** unchecked to keep the applied duty.
 
 ## 5. Help and feedback
 

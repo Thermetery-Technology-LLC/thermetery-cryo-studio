@@ -15,6 +15,13 @@ struct ChromeState {
   double undoNoticeUntil{0.0};
 };
 
+struct WorkspaceRunRequest {
+  cryo::app::EngineJobKind kind;
+  cryo::app::AppView origin;
+
+  bool keepWorkspaceOnCycleCompletion() const { return origin == cryo::app::AppView::Platelab; }
+};
+
 struct ChromeActions {
   std::function<void()> onRunCycle;
   std::function<void()> onRunPlate;
