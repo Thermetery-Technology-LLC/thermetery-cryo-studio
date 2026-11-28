@@ -6,6 +6,8 @@
 // Fixed dispatch 1024×256; two shared arrays tree-reduced in one pass. NO atomics.
 // See CG_KERNELS.md (Chebyshev section).
 #extension GL_ARB_gpu_shader_fp64 : require
+// Keep preconditioner arithmetic ordered and non-contracted across invocations.
+// The host C++ FP flags do not constrain SPIR-V; precise is required here too.
 
 layout(local_size_x = 256) in;
 const uint LS = 256u;
@@ -28,10 +30,10 @@ void main() {
     uint tid = gl_LocalInvocationID.x;
     uint gsize = gl_NumWorkGroups.x * LS;
 
-    double accRz = 0.0lf;
-    double accRr = 0.0lf;
+    precise double accRz = 0.0lf;
+    precise double accRr = 0.0lf;
     for (uint i = gl_GlobalInvocationID.x; i < pc.n; i += gsize) {
-        double r = R[i];
+        precise double r = R[i];
         accRz += r * Z[i];
         accRr += r * r;
     }

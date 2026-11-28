@@ -53,7 +53,8 @@ void main() {
     bool firstStep = (pc.mode & 2u) != 0u;
     for (uint i = gl_GlobalInvocationID.x; i < pc.n; i += gsize) {
         double zin = toZ ? CHEB[i] : Z[i];
-        double acc = DIAG[i] * zin;
+        // Preserve the ordered stencil on every invocation (no contraction/reassociation).
+        precise double acc = DIAG[i] * zin;
         uint base = 6u * i;
         // Fixed neighbor order (−x,+x,−y,+y,−z,+z): the accumulation order is part of the
         // determinism contract (float addition order is observable).
@@ -63,7 +64,7 @@ void main() {
         }
         double rhat = (R[i] - acc) / DIAG[i];
         double zold = firstStep ? 0.0lf : (toZ ? Z[i] : CHEB[i]);
-        double znew = zin + c0 * (zin - zold) + c1 * rhat;
+        precise double znew = zin + c0 * (zin - zold) + c1 * rhat;
         if (toZ) {
             Z[i] = znew;
         } else {

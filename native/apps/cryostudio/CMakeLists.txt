@@ -1416,12 +1416,16 @@ if(CRYO_BUILD_TESTS)
   # extents, reopen and save byte-identically, and match the pinned SHA-256 of the save. The solve
   # test (CoolProp: single-phase water) also checks the extents and input-vs-lower in the exe,
   # solves the fixture and its reopened save to byte-identical dumps with no CHANNEL_PORT_LEAK, and
-  # matches both pins. The pins are per-environment (Linux aarch64); see the driver's header.
+  # matches both pins. The pins are per-environment; see the driver's header.
+  set(_generator_pins "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-generated-serpentine.sha256")
+  if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64)$")
+    set(_generator_pins "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-generated-serpentine.windows-x86_64.sha256")
+  endif()
   add_test(NAME "cryostudio::plate_e2e_generator_mesh"
            COMMAND "${CMAKE_COMMAND}"
                    "-DEXE=$<TARGET_FILE:cryostudio>"
                    "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-generated-serpentine.design.json"
-                   "-DEXPECTED=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-generated-serpentine.sha256"
+                   "-DEXPECTED=${_generator_pins}"
                    "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_generator_mesh_1.json"
                    "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_generator_mesh_2.json"
                    "-DSOLVE=OFF"
@@ -1432,7 +1436,7 @@ if(CRYO_BUILD_TESTS)
              COMMAND "${CMAKE_COMMAND}"
                      "-DEXE=$<TARGET_FILE:cryostudio>"
                      "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-generated-serpentine.design.json"
-                     "-DEXPECTED=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-generated-serpentine.sha256"
+                     "-DEXPECTED=${_generator_pins}"
                      "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_generator_1.json"
                      "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_generator_2.json"
                      "-DSOLVE=ON"

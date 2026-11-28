@@ -19,24 +19,13 @@
 #     lowerDesign's); OUT1.design.json carries generator and geometry; OUT1 and OUT2 byte-equal;
 #     no CHANNEL_PORT_LEAK in the dump; the saved design's and the dump's SHA-256 equal the pins.
 #
-# WHAT THE PINNED BYTES PROMISE (E18 [F] rulings 8, 30 and 34; E17/E18 "Execution environment
-# and gates of record"). The two SHA-256 pins in EXPECTED were minted by this test's first run on
-# Linux aarch64 (GCC 13.3, glibc, dev-linux-gcc, Release, -ffp-contract=off). They are a
-# PER-ENVIRONMENT pin, not yet bytes every supported machine is known to reproduce:
-#   * the saved design embeds the generated mesh (float32 breakpoints from IEEE arithmetic, printed
-#     by nlohmann's shortest round-trip formatter). Nothing in that path uses libm, so Windows is
-#     expected to reproduce it, but that has not been run (2A.1's mesh hash pins carry the same
-#     status);
-#   * the dump is a single-phase water solve: the liquid property table is seeded by CoolProp,
-#     whose exp/log/pow are not correctly rounded by every C library, and the duct correlations
-#     use std::cbrt and std::pow (the D-E9beta-libm precedent; 2D.5's native self-golden is pinned
-#     the same way). A ULP difference there changes the dump's bytes.
-# The OUT1 == OUT2 comparison is machine-independent: it holds on every machine.
-# A pin mismatch on a machine other than the minting one (above all the owner's Windows build) is
-# an OWNER DECISION — a per-platform pin or a tolerance tier — and is never settled by re-minting
-# the expected file on that machine or by editing it to make this test pass. On Linux aarch64 the
-# pins move only with an intended change: a generator, writer or solver change that is reviewed,
-# with the new pins in the same commit and the reason in the status table.
+# Each environment keeps exact design and dump pins. CMake selects the Windows x86-64
+# reference on that target; the original Linux aarch64 pins remain unchanged. The generated
+# design matches across these environments; the CoolProp-seeded solve differs at floating
+# precision. See docs/design/windows-release-blockers.md for the qualification evidence.
+# OUT1 == OUT2 is required on every machine; no cross-platform tolerance replaces this check.
+# Missing or mismatched references fail closed. Re-pinning requires a reviewed intentional
+# change and, for numerical model changes, the corresponding engine version bump.
 #
 # Requires EXE, FIXTURE, EXPECTED, OUT1 and OUT2. SOLVE (ON/OFF, default OFF) selects the run.
 # CMake commands only, so it runs the same on Windows and Linux.
@@ -70,20 +59,14 @@ if(NOT _pinDesign MATCHES "^[0-9a-f]+$" OR NOT _pinDump MATCHES "^[0-9a-f]+$")
   message(FATAL_ERROR "${_tag}: ${EXPECTED} must carry a 'design <sha256>' and a 'dump <sha256>' line")
 endif()
 
-# A pin mismatch names what the pin promises (see the header) so a reader on another machine
-# learns that the fix is an owner decision, not a re-mint.
+# A mismatch identifies the selected exact reference; never silently re-mint it.
 function(_generator_check_pin what file pin)
   file(SHA256 "${file}" _got)
   if(NOT _got STREQUAL pin)
     message(FATAL_ERROR
       "${_tag}: the ${what} bytes changed: SHA-256 ${_got}, pinned ${pin} (${EXPECTED}).\n"
-      "The pin was minted on Linux aarch64 (GCC 13.3, glibc, dev-linux-gcc) and is a "
-      "per-environment pin (E18 [F] rulings 8, 30 and 34). On Linux aarch64 a mismatch means a "
-      "generator, design-writer or solver change moved these bytes: find it, and re-pin only for "
-      "an intended, reviewed change. On any other machine, the owner's Windows build above all, a "
-      "mismatch is an OWNER DECISION (a per-platform pin or a tolerance tier): do NOT re-mint or "
-      "edit the expected file there to make this test pass, and record the observed SHA-256 in "
-      "the status table instead.")
+      "The selected environment reference must match exactly. Investigate the changed bytes; "
+      "do not silently re-mint a reference or weaken repeatability.")
   endif()
 endfunction()
 

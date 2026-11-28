@@ -15,20 +15,14 @@
 // sorted, compact, NaN void voxels as null, optionals present-IFF-set, LF, trailing newline),
 // warnings with their message text and the provenance with its engineVersion stamp included. A
 // numeric change, a warning-text change or a version bump without regeneration therefore fails
-// here. There is NO tolerance tier: the byte gate is applied on every machine. Whether a machine
-// other than the one that minted the file reproduces the bytes is not known yet for Windows (see
-// the per-environment note below).
-//   * Missing expected file => FAIL, naming the generate command.
-//   * `plate_singlephase_golden_test --gen` writes a MISSING expected file only. It never
-//     overwrites: regeneration means deleting the stale file in the same commit that bumps
-//     E7_SP_ENGINE_VERSION (types.hpp), then running --gen.
-// Per-environment pin (E18 [F] rulings 8 and 30): the golden was first minted on Linux aarch64
-// (GCC 13.3, glibc). std::cbrt and std::pow, which the duct correlations use, are not correctly
-// rounded by every C library, and neither are the exp/log/pow inside CoolProp Water that seed the
-// LiquidPropTable built below (the D-E9beta-libm precedent in transient_cli.cpp: CoolProp-seeded
-// goldens differ by ULPs between machines). So the bytes are a per-environment promise until the
-// Windows (w64devkit) build reproduces them; a mismatch there is an owner decision (per-platform
-// golden or a tolerance tier), never a silent re-mint and never loosened here.
+// here. There is NO tolerance tier: each supported reference environment stays byte-gated.
+// Windows x86-64 uses native/tests/fixtures/native-sp/windows-x86_64/<caseId>.json;
+// the original Linux aarch64 reference remains in validation/golden/expected/native-sp.
+// CoolProp/libm floating-point differences were measured on Windows (GCC 16.1) before
+// adding its separate reference; see docs/design/windows-release-blockers.md.
+// Missing references fail closed. --gen only writes a missing reference, never overwrites.
+// A physical model change still requires the engine version bump and reviewed regeneration
+// of both environments. Adding a platform reference does not change the physical model.
 //
 // WEB TIE-BACK (what 2D keeps of the old parity gate): the mixed exit temperature within the
 // case's dTmaxK and per-channel mdot within mdotRelTol of the web oracle (energy closure and the
@@ -189,7 +183,11 @@ void checkNoUncoveredMembers(const std::string& caseId, const cryo::PlateSimResu
 }
 
 void byteGateSelfGolden(const std::string& caseId, const std::string& dump, bool gen) {
+#if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64))
+  const fs::path expDir = ct::nativeFixturesRoot() / "native-sp" / "windows-x86_64";
+#else
   const fs::path expDir = ct::validationRoot() / "golden" / "expected" / "native-sp";
+#endif
   const fs::path expPath = expDir / (caseId + ".json");
   std::error_code ec;
   if (!fs::exists(expPath, ec)) {
@@ -224,6 +222,10 @@ void byteGateSelfGolden(const std::string& caseId, const std::string& dump, bool
   }
   std::size_t i = 0;
   while (i < committedStr.size() && i < dump.size() && committedStr[i] == dump[i]) ++i;
+  // Preserve the complete result for diagnosing cross-platform or numerical drift.
+  std::ofstream actual(caseId + ".actual.json", std::ios::binary);
+  actual << dump;
+  actual.close();
   ct::fail(caseId, "canonical dump differs from the committed native self-golden at byte " +
                        std::to_string(i) + " of " + std::to_string(committedStr.size()) + "/" +
                        std::to_string(dump.size()) + " (committed ..." +

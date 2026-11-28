@@ -1,0 +1,61 @@
+# Windows release blocker investigation
+
+## Scope and policy
+
+Source baseline: `e1de999e`, release PR #173. Windows x86-64, GCC 16.1/w64devkit,
+RTX 5080, NVIDIA 621.01. The 2026-11-27 baseline had 301 passed, 3 failed, no skips.
+The owner requested investigation and correction of the release blockers on 2026-11-27.
+This change adopts separate Windows byte references after measuring the differences;
+it does not change the CPU physical model or relax byte-repeatability.
+
+## CPU reference portability
+
+The single-phase waterblock canonical output differs in 873 floating-point values.
+Object keys, array lengths, integer/boolean/string values, warnings, grid, solid mask,
+and the float32 temperature field match. Maximum-temperature difference is about
+4.15 trillionths of a kelvin. The detailed grouped differences are in
+`../evidence/windows-release-fixes/windows-reference-comparison.json`.
+This is consistent with the already-documented CoolProp/libm portability limitation;
+the exact differing transcendental operation was not isolated.
+
+Windows x86-64 now reads its own full canonical reference in
+`native/tests/fixtures/native-sp/windows-x86_64`. The Linux reference is unchanged.
+The generator's saved design/mesh hash agrees across platforms; only the thermal
+solution hash differs. CMake selects the Windows dump pin on Windows x86-64 while
+retaining both exact hashes and the save/reopen byte comparison. Both gates pass with
+1, 4 and 64 solver/host threads. Missing or changed references still fail; generation
+never overwrites an existing reference. No engine version bump is needed because the
+CPU model and its existing Linux reference did not change.
+
+## GPU investigation
+
+The prior investigation ruled out changing input assembly and confined the repeated
+output drift to GPU execution. Jacobi passed its control. Arithmetic and buffer-access
+experiments in this follow-up kept the solver algorithm, iterations and tolerances.
+
+- Explicit source/destination branches in the three Chebyshev step shaders did not fix it.
+- Precise arithmetic only in those step shaders did not fix the default MG failure.
+- Precise CG reduction shaders individually did not fix the default MG failure.
+- Precise arithmetic across solver shader locals passed five full default parity runs.
+- Narrowing to the fine-level MG residual accumulator passed the default parity test.
+- Standalone Chebyshev passed with precise init, step and reduction arithmetic together;
+  individual init-only and reduction-only trials still failed. It has a separate
+  permanent regression registration now, with three coupled solves checked for byte identity.
+- Unavailable GPU hardware now returns CTest's skip code 125, rather than a false pass.
+
+The shader source's fixed-order comments alone do not constrain arithmetic optimization.
+GLSL `precise` constrains evaluation order and contraction; see the
+[Khronos GLSL specification](https://docs.vulkan.org/glsl/latest/chapters/variables.html).
+The experiments isolate an arithmetic-qualification remedy, not a demonstrated vendor
+instruction-level cause. Do not claim a proven driver race.
+
+The final candidate applies `precise` to the Chebyshev preconditioner chain and the
+MG smoothing/residual accumulators, and regenerates the corresponding committed SPIR-V.
+No change to solver defaults, fixed reduction shape, thread budgets, workspace ownership,
+iteration limits or accuracy tolerances is involved.
+
+## Final qualification
+
+Pending final shader isolation, full Windows regression and mandatory local GPU gate report.
+No Linux execution, MSVC execution, fresh web battery, manual visual acceptance or portable
+release package is claimed by this change. The release remains unpublished.

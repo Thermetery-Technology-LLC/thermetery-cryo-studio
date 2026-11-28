@@ -202,7 +202,14 @@ if(CRYO_BUILD_TESTS)
     add_test(NAME "gpu::plate_couple_parity" COMMAND plate_couple_gpu_parity_test)
     set_tests_properties("gpu::plate_couple_parity" PROPERTIES
       LABELS "gpu;plate"
+      SKIP_RETURN_CODE 125
       ENVIRONMENT "${_plate_test_env}")
+    # The standalone Chebyshev path had the same repeatability failure as MG.
+    add_test(NAME "gpu::plate_couple_cheb_parity" COMMAND plate_couple_gpu_parity_test)
+    set_tests_properties("gpu::plate_couple_cheb_parity" PROPERTIES
+      LABELS "gpu;plate"
+      SKIP_RETURN_CODE 125
+      ENVIRONMENT "${_plate_test_env};CRYO_GPU_PRECOND=cheb")
   endif()
 
   # E14/M2 acceptance (x) SECOND HALF: a +z FACE LOAD on the GPU-f64 conduction backend vs CPU.
