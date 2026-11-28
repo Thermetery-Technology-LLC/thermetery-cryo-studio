@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <string>
+#include <utility>
 
 namespace cryostudio::ui {
 namespace {
@@ -37,6 +38,8 @@ RunAction workspaceAction(const cryo::app::AppState& app, const ChromeActions& a
   if (app.workerStatus() != WorkerStatus::Ready || actions.solverBusy)
     return {runLabel, nullptr, "Wait for the engine to be ready."};
   if (!plate) return {runLabel, &actions.onRunCycle, "Solve the cycle and open Cycle results."};
+  if (auto reason = app.emptyPlateImportReason(); !reason.empty())
+    return {runLabel, nullptr, std::move(reason)};
   if (!app.plate.mesh) return {runLabel, nullptr, "Import or create a cold plate in Geometry."};
   if (app.plate.discretization) {
     if (auto error = cryo::validateDiscretization(*app.plate.discretization))

@@ -112,6 +112,13 @@ void workspaceHeaderContract() {
   app.plate.mesh = std::make_shared<cryo::TriangleMesh>();
   clickPrimary();
   check(invoked == "plate", "Plate Lab Run dispatches exactly one plate solve");
+  app.plate.geometryUnresolvedBindings.push_back({"", "prior-assembly", "Revised visibility"});
+  check(!app.beginRunPlate(), "an assembly awaiting visibility review cannot start a solve");
+  clickPrimary();
+  check(invoked.empty(), "a loaded mesh awaiting geometry review disables the header Run plate");
+  app.resolveGeometryBinding("");
+  clickPrimary();
+  check(invoked == "plate", "resolving the assembly review re-enables Run plate");
   app.plate.discretization.emplace().version = 99;
   clickPrimary();
   check(invoked.empty(), "Plate Lab refuses an unsupported discretization policy");

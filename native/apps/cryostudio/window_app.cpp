@@ -2289,9 +2289,13 @@ bool drawPlatePreparation(ShellState& st) {
   bool prepareRequested = false;
   ImGui::SeparatorText("Preparation");
   if(st.app.plate.discretization && st.app.plate.discretization->mode==cryo::DiscretizationMode::Adaptive) {
-    ImGui::BeginDisabled(st.app.plate.running || st.solver.busy());
+    const std::string geometryReason = st.app.emptyPlateImportReason();
+    ImGui::BeginDisabled(!st.app.plate.mesh || !geometryReason.empty() ||
+                         st.app.plate.running || st.solver.busy());
     if(ImGui::Button("Prepare / check Adaptive")) prepareRequested=true;
     ImGui::EndDisabled();
+    if ((!geometryReason.empty() || !st.app.plate.mesh) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+      ImGui::SetTooltip("%s", geometryReason.empty() ? "Import or create a cold plate in Geometry." : geometryReason.c_str());
     ImGui::TextWrapped("Checks geometry and assignments without solving temperatures.");
   } else {
     ImGui::TextWrapped("Geometry preparation is available with the Adaptive mesh method.");

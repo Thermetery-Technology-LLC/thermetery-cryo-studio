@@ -720,15 +720,16 @@ void drawLoopPanel(cryo::app::AppState& st, PlateLabUiState& ui, const PlateLabA
 
   // ---- Run loop + progress ----
   {
-    const bool canRun = st.plate.mesh != nullptr &&
+    const std::string geometryReason = st.emptyPlateImportReason();
+    const bool canRun = st.plate.mesh != nullptr && geometryReason.empty() &&
                         st.workerStatus() == cryo::app::WorkerStatus::Ready && !st.plate.running;
     if (!canRun) ImGui::BeginDisabled();
     if (ImGui::Button(st.plate.running ? "Solving\xE2\x80\xA6" : "Run loop",
                       ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
       if (actions.runPlateLoop) actions.runPlateLoop();
     }
-    if (!st.plate.mesh && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-      panel::wrappedTooltip(noPlateTooltip(st));
+    if ((!geometryReason.empty() || !st.plate.mesh) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+      panel::wrappedTooltip(geometryReason.empty() ? noPlateTooltip(st) : geometryReason);
     if (!canRun) ImGui::EndDisabled();
 
     if (st.plate.running) {
