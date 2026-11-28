@@ -56,6 +56,16 @@ iteration limits or accuracy tolerances is involved.
 
 ## Final qualification
 
-Pending final shader isolation, full Windows regression and mandatory local GPU gate report.
+Final candidate: code commit `a2ebb58c`. Both GPU modes passed three complete test executions,
+each comparing three GPU solves byte-for-byte. The rebuilt full Windows suite passed
+**305/305 with no skips** in 447.28 seconds. The mandatory local GPU gate script then passed
+**20/20 with no skips** in 60.34 seconds. All 29 shader recompilation checks passed.
+[Full evidence](../evidence/windows-release-fixes/README.md).
+
+Review of the final patch confirmed: Linux references are unchanged; Windows uses explicit
+platform selection and missing references fail closed; the generator retains exact mesh and
+save/reopen checks; no solver tolerances or defaults changed; the binary shader drift guard
+passes; absent GPUs are no longer reported as successful executions. The three recorded
+Windows blockers are resolved. This does not close unrelated epic acceptance rows.
 No Linux execution, MSVC execution, fresh web battery, manual visual acceptance or portable
 release package is claimed by this change. The release remains unpublished.

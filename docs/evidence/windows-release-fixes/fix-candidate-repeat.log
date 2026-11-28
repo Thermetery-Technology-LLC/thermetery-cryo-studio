@@ -1,0 +1,103 @@
+UpdateCTestConfiguration  from :C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/DartConfiguration.tcl
+Test project C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 122
+    Start 122: gpu::plate_couple_parity
+
+122: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+122: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/plate
+122: Environment variables:
+122:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+122: Test timeout computed to be: 10000000
+122: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+122:   couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+122:   couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+122:   0.5mm-synthetic (MG-ENGAGED)     |dT|inf=7.225e-04 K  dutyRel=6.263e-06  mdotRel=1.382e-05  dPRel=4.239e-05  outer(gpu=12,cpu=12)  headroom=1.384x
+122: perf 0.5mm (230k cells): GPU 2.86 s, CPU 4.49 s (gate: GPU <=25s, GPU not slower)
+    Test #122: gpu::plate_couple_parity .........   Passed   17.66 sec
+    Start 122: gpu::plate_couple_parity
+
+122: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+122: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/plate
+122: Environment variables:
+122:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+122: Test timeout computed to be: 10000000
+122: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+122:   couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+122:   couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+122:   0.5mm-synthetic (MG-ENGAGED)     |dT|inf=7.225e-04 K  dutyRel=6.263e-06  mdotRel=1.382e-05  dPRel=4.239e-05  outer(gpu=12,cpu=12)  headroom=1.384x
+122: perf 0.5mm (230k cells): GPU 2.85 s, CPU 4.15 s (gate: GPU <=25s, GPU not slower)
+    Test #122: gpu::plate_couple_parity .........   Passed   17.27 sec
+    Start 122: gpu::plate_couple_parity
+
+122: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+122: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/plate
+122: Environment variables:
+122:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+122: Test timeout computed to be: 10000000
+122: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+122:   couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+122:   couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+122:   0.5mm-synthetic (MG-ENGAGED)     |dT|inf=7.225e-04 K  dutyRel=6.263e-06  mdotRel=1.382e-05  dPRel=4.239e-05  outer(gpu=12,cpu=12)  headroom=1.384x
+122: perf 0.5mm (230k cells): GPU 2.86 s, CPU 4.57 s (gate: GPU <=25s, GPU not slower)
+1/2 Test #122: gpu::plate_couple_parity .........   Passed   17.72 sec
+test 123
+    Start 123: gpu::plate_couple_cheb_parity
+
+123: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+123: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/plate
+123: Environment variables:
+123:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+123:  CRYO_GPU_PRECOND=cheb
+123: Test timeout computed to be: 10000000
+123: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA GeForce RTX 5080 [precond=cheb k=3 a=30] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+123:   couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+123:   couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+123:   0.5mm-synthetic (MG-ENGAGED)     |dT|inf=5.514e-04 K  dutyRel=1.680e-06  mdotRel=1.095e-05  dPRel=3.024e-05  outer(gpu=12,cpu=12)  headroom=1.814x
+123: perf 0.5mm (230k cells): GPU 2.91 s, CPU 4.58 s (gate: GPU <=25s, GPU not slower)
+    Test #123: gpu::plate_couple_cheb_parity ....   Passed   17.87 sec
+    Start 123: gpu::plate_couple_cheb_parity
+
+123: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+123: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/plate
+123: Environment variables:
+123:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+123:  CRYO_GPU_PRECOND=cheb
+123: Test timeout computed to be: 10000000
+123: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA GeForce RTX 5080 [precond=cheb k=3 a=30] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+123:   couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+123:   couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+123:   0.5mm-synthetic (MG-ENGAGED)     |dT|inf=5.514e-04 K  dutyRel=1.680e-06  mdotRel=1.095e-05  dPRel=3.024e-05  outer(gpu=12,cpu=12)  headroom=1.814x
+123: perf 0.5mm (230k cells): GPU 2.92 s, CPU 4.20 s (gate: GPU <=25s, GPU not slower)
+    Test #123: gpu::plate_couple_cheb_parity ....   Passed   17.48 sec
+    Start 123: gpu::plate_couple_cheb_parity
+
+123: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+123: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/plate
+123: Environment variables:
+123:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+123:  CRYO_GPU_PRECOND=cheb
+123: Test timeout computed to be: 10000000
+123: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA GeForce RTX 5080 [precond=cheb k=3 a=30] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+123:   couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+123:   couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+123:   0.5mm-synthetic (MG-ENGAGED)     |dT|inf=5.514e-04 K  dutyRel=1.680e-06  mdotRel=1.095e-05  dPRel=3.024e-05  outer(gpu=12,cpu=12)  headroom=1.814x
+123: perf 0.5mm (230k cells): GPU 2.91 s, CPU 4.06 s (gate: GPU <=25s, GPU not slower)
+2/2 Test #123: gpu::plate_couple_cheb_parity ....   Passed   17.31 sec
+
+The following tests passed:
+	gpu::plate_couple_parity
+	gpu::plate_couple_cheb_parity
+
+100% tests passed, 0 tests failed out of 2
+
+Label Time Summary:
+gpu      =  35.03 sec*proc (2 tests)
+plate    =  35.03 sec*proc (2 tests)
+
+Total Test time (real) = 105.32 sec

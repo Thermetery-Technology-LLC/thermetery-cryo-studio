@@ -8774,3 +8774,16 @@ Generator observed SHA-256:
 `fa25b415d074a7be4e2719fad79536ac9ae8704f57a763a9adf1cea007718c76`.
 No reference was re-minted and no tolerance was loosened. Per-platform golden policy
 remains an owner decision. [Full evidence and limitations](../evidence/windows-regression-20261127/README.md).
+
+### Windows release blocker correction ? 2026-11-27
+
+Following the owner's request to investigate and fix the three blockers, code `a2ebb58c`
+qualifies separate Windows x86-64 byte references without changing the Linux fixtures or
+CPU physical model. The waterblock and generator gates pass at 1, 4 and 64 solver/host
+threads. GPU preconditioner shader arithmetic is explicitly precise; both MG and Chebyshev
+now verify three same-device solves byte-for-byte and report absent hardware as skipped.
+
+Full Windows native suite: **305/305 passed, no skips**. Mandatory local GPU gate script:
+**20/20 passed, no skips**. The prior three Windows failures are resolved; unrelated manual
+and external acceptance rows are unchanged. [Investigation](windows-release-blockers.md)
+and [logs](../evidence/windows-release-fixes/README.md).

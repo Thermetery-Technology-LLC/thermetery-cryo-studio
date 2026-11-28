@@ -37,3 +37,11 @@ is empty specifically for `native/libs/conduction/src/vk`, `native/shaders` and
 `native/libs/plate/tests/couple_gpu_parity_test.cpp`. This does not replace running the
 new integration tree on Windows. Fresh Windows regression evidence is recorded separately
 for the release candidate. Keep the unresolved repeatability result visible in release notes.
+
+## Follow-up disposition
+
+The subsequent Windows blocker fix on code `a2ebb58c` resolved the tested repeatability
+failure using explicit shader arithmetic qualification. Both MG and Chebyshev passed the
+strengthened three-solve byte checks; full native 305/305 and GPU gates 20/20 passed.
+See [the follow-up investigation](../../design/windows-release-blockers.md).
+The logs above remain historical evidence, not the final candidate's status.

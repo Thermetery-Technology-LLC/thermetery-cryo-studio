@@ -21,11 +21,21 @@ manual acceptance or external-validation rows are complete.
 
 ## Qualification
 
-Fresh Windows regression testing: **301 passed, 3 failed, 0 skipped** out of 304. See [the Windows report](../evidence/windows-regression-20261127/README.md). Failures are GPU self-repeat byte identity, the single-phase Linux self-golden, and the generated-plate Linux output hash. The latter two reproduce independently. The November 21 tests are historical only. The RTX 5080 is healthy on driver 621.01 after replacement of 617.42.
-The GPU repeatability investigation remains unresolved: multigrid and Chebyshev can produce
-non-byte-identical repeats despite passing the CPU/GPU accuracy checks; Jacobi passed the
-control. See [the investigation record](../evidence/gpu-determinism-20261121/README.md).
+Windows x86-64 / GCC 16.1, full CoolProp/Vulkan build, RTX 5080 on NVIDIA 621.01:
+**305/305 native tests passed, no skips**. The mandatory GPU gate script separately
+passed **20/20, no skips**. Tested numerical code: `a2ebb58c`.
+See [the fix investigation](windows-release-blockers.md) and
+[the complete evidence](../evidence/windows-release-fixes/README.md).
 
-Do not describe this candidate as fully qualified until the Windows results and remaining
-release gates are resolved or explicitly dispositioned. No new executable package or release
-assets have been produced for this draft, and the release remains unpublished.
+The three previously recorded Windows blockers are resolved:
+
+- Explicit precise preconditioner shader arithmetic restores the tested GPU repeatability.
+  Default MG and standalone Chebyshev now each check three byte-identical GPU solves.
+- Separate Windows byte-exact references cover the single-phase waterblock and generated
+  plate solution. The Linux references and all accuracy tolerances remain unchanged.
+- Unavailable GPU hardware is correctly reported as skipped rather than passed.
+
+This draft is not a claim that all epic acceptance or release packaging gates are complete.
+No new portable package or release assets have been produced. Manual visual acceptance,
+fresh Linux/MSVC execution, the web battery and packaged-binary smoke were not run for
+this follow-up. The release remains unpublished.

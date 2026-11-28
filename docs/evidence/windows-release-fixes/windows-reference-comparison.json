@@ -1,0 +1,43 @@
+{
+  "structuralOrDiscreteDifferences": [],
+  "groups": {
+    "/TbaseAvg": {
+      "changed": 1,
+      "maxAbs": 4.661160346586257e-12,
+      "maxRel": 1.4402543099976546e-14
+    },
+    "/residual": {
+      "changed": 1,
+      "maxAbs": 3.1567482223322178e-15,
+      "maxRel": 3.1804114900586136e-09
+    },
+    "/Tmax": {
+      "changed": 1,
+      "maxAbs": 4.149569576838985e-12,
+      "maxRel": 1.2712444749895718e-14
+    },
+    "/energyBalance": {
+      "changed": 2,
+      "maxAbs": 1.1283418643870391e-11,
+      "maxRel": 2.3300748753232734e-07
+    },
+    "/provenance": {
+      "changed": 3,
+      "maxAbs": 4.5253037428416576e-13,
+      "maxRel": 3.1804114900586136e-09
+    },
+    "/channels": {
+      "changed": 864,
+      "maxAbs": 2.3050233721733093e-08,
+      "maxRel": 2.602440139973774e-12
+    },
+    "/Rjc": {
+      "changed": 1,
+      "maxAbs": 2.3314683517128287e-14,
+      "maxRel": 1.9729335056555667e-13
+    }
+  },
+  "source": "e1de999e",
+  "windowsToolchain": "GCC 16.1 / w64devkit",
+  "linuxReference": "GCC 13.3 / Linux aarch64"
+}
