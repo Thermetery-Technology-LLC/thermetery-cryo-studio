@@ -10,7 +10,6 @@ enum class RulerHandle { None, First, Second, Segment };
 
 /// A session-local measurement in world metres. Moving the camera never changes the endpoints.
 struct PlateRulerState {
-  bool enabled{false};
   int points{0};
   RulerPoint first{};
   RulerPoint second{};

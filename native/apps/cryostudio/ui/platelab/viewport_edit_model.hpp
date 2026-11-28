@@ -37,7 +37,6 @@ struct ViewportEditState {
   cryo::HeatRegionSpec region;
   std::string identity;
   std::string bodyIdentity;
-  std::array<double, 3> facePoint{};
   std::uint64_t revision{0};
   bool dirty{false};
   std::string message;
@@ -46,7 +45,7 @@ struct ViewportEditState {
 /// Nearest axis-aligned authored overlay face along the cursor ray. No hit on an unsupported
 /// face, a parallel ray, or behind the ray origin. Fixed order breaks exact depth ties.
 std::optional<ViewportEditHit> pickViewportEditQuad(const std::vector<PlacementQuad>& quads,
-    const CursorRay& ray, std::optional<double> nearestSurface = std::nullopt,
+    const CursorRay& ray, std::optional<double> nearestSurface, bool selectThroughSurfaces,
     double surfaceTolerance = 0.0);
 bool viewportEditPointerMoved(const std::array<double, 2>& start,
                               const std::array<double, 2>& current, double pixelThreshold);
@@ -61,6 +60,10 @@ bool viewportEditContextMatches(const ViewportEditState&,
 bool discardViewportEditDraft(ViewportEditState&,
     const std::vector<cryo::HeatSourceRect>&, const std::vector<cryo::SourceBodySpec>&,
     std::uint64_t currentRevision);
+/// Select from the tree or canvas and seed the inspector's draft without starting a gesture.
+bool selectViewportEditObject(ViewportEditState& state, const ViewportEditSelection& selection,
+    const std::vector<cryo::HeatSourceRect>& sources,
+    const std::vector<cryo::SourceBodySpec>& bodies, std::uint64_t revision);
 bool beginViewportEditDrag(ViewportEditState& state, const ViewportEditHit& hit,
     const std::vector<cryo::HeatSourceRect>& sources,
     const std::vector<cryo::SourceBodySpec>& bodies, std::uint64_t revision);

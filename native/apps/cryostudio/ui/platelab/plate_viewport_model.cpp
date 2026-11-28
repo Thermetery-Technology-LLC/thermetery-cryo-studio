@@ -82,6 +82,14 @@ PlateCanvasDragStep advancePlateCanvasDrag(PlateCanvasNavigation& navigation, in
   return step;
 }
 
+bool plateCanvasContextClick(const PlateCanvasNavigation& navigation,
+    const std::array<double, 2>& releasePosition, double thresholdPixels) {
+  constexpr int right = 1;
+  const auto& start = navigation.pressedAt[right];
+  return navigation.buttons[right] == PlateCanvasDrag::Orbit && !navigation.passedThreshold[right] &&
+      std::hypot(releasePosition[0] - start[0], releasePosition[1] - start[1]) < thresholdPixels;
+}
+
 void resetPlateViewportCamera(PlateViewportState& state) {
   setPlateViewportCamera(state, kDefaultAzimuthDeg, kDefaultElevationDeg);
   // The heightfield keeps its own orbit; "Reset camera" means every 3D view in this viewport.
@@ -403,7 +411,7 @@ bool focusPlatePreparationDiagnostic(PlateViewportState& state,const cryo::app::
   static const std::vector<cryo::SourceBodySpec> noBodies;
   const auto& sources=geometry.sourceRects?*geometry.sourceRects:noSources;
   const auto& bodies=geometry.sourceBodies?*geometry.sourceBodies:noBodies;
-  state.directEdit={};state.selectedBodyId.reset();
+  state.directEdit={};state.selectedBodyId.reset();state.selectedPort.reset();
   if(diagnostic.entityId) {
     const auto& id=*diagnostic.entityId;
     for(size_t i=0;i<sources.size();++i)if(id=="source:"+std::to_string(i)) {

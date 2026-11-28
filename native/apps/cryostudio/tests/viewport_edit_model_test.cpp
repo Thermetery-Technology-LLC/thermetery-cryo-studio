@@ -28,22 +28,25 @@ int main() {
   q.dir = 4;
   q.points = {{{0.01, 0.02, 0}, {0.03, 0.02, 0}, {0.03, 0.03, 0}, {0.01, 0.03, 0}}};
   const CursorRay start{{0.017, 0.024, -1}, {0, 0, 1}};
-  const auto hit = pickViewportEditQuad({q}, start);
+  const auto hit = pickViewportEditQuad({q}, start, 1.0, false);
   check(hit && hit->selection.index == 0 && !hit->selection.region && close(hit->point[0], 0.017),
         "click picks authored load overlay and records actual grab point");
-  check(!pickViewportEditQuad({q}, {{0.017, 0.024, 1}, {0, 0, 1}}),
+  check(!pickViewportEditQuad({q}, {{0.017, 0.024, 1}, {0, 0, 1}}, std::nullopt, false),
         "quad behind ray origin cannot be selected");
   auto unsupported = q; unsupported.dir = -1;
-  check(!pickViewportEditQuad({unsupported}, start), "unsupported faces cannot be selected");
-  check(!pickViewportEditQuad({q}, {{0.017, 0.024, -1}, {1, 0, 0}}),
+  check(!pickViewportEditQuad({unsupported}, start, std::nullopt, false), "unsupported faces cannot be selected");
+  check(!pickViewportEditQuad({q}, {{0.017, 0.024, -1}, {1, 0, 0}}, std::nullopt, false),
         "parallel cursor ray cannot select a face");
-  check(!pickViewportEditQuad({q}, start, 0.5, 0.001),
+  check(!pickViewportEditQuad({q}, start, 0.5, false, 0.001),
         "opaque foreground surface blocks selection of a rear overlay");
-  check(pickViewportEditQuad({q}, start, 0.9999, 0.001).has_value(),
+  check(pickViewportEditQuad({q}, start, 0.9999, false, 0.001).has_value(),
         "small voxel-surface tolerance keeps a coincident overlay selectable");
-  check(pickViewportEditQuad({q}, start).has_value(),
+  check(pickViewportEditQuad({q}, start, 0.5, true, 0.001).has_value(),
         "explicit through-surface selection can select embedded geometry");
   ViewportEditState s;
+  check(selectViewportEditObject(s, {false, 0, 0, 4}, sources, bodies, 10) &&
+        s.selected && !s.drag && !s.dirty && s.load.power == 30 && s.identity == "precise load",
+        "tree selection seeds an exact editable draft without a canvas drag");
   check(hit && beginViewportEditDrag(s, *hit, sources, bodies, 10), "press starts selection drag");
   check(!finishViewportEditDrag(s, true, 10, bounds, bodies), "simple click selects without committing");
   check(s.selected.has_value() && !s.drag && !s.dirty, "simple click preserves selection only");

@@ -49,6 +49,7 @@
 #include "ui/platelab/loop_panel.hpp"      // E13/P2: the native-only Loop card + results section
 #include "ui/platelab/plate_panels.hpp"    // N7: PlateLabUiState + the four plate-lab cards
 #include "ui/platelab/plate_viewport.hpp"
+#include "ui/platelab/plate_model_tree.hpp"
 #include "ui/platelab/plate_panel_model.hpp"
 #include "cryo/plate/adaptive_plate_transient.hpp"
 #include "ui/transient/transient_panels.hpp"  // E9/α: native-only transient UI (own view-model)
@@ -397,16 +398,35 @@ struct ShellSessionLifetime {
   }
 };
 
-// Apply the session UI scale: rebuild the style from its defaults at the chosen scale (the
-// app's only style setup is StyleColorsDark — ScaleAllSizes on a fresh style stays
-// deterministic and non-cumulative), let ImGui 1.92's dynamic-font path rasterize crisply via
-// style.FontScaleDpi (no atlas rebuild), and publish the scale for the absolute-px widgets
-// (cryostudio::ui::uiScale — field widths, the viewport legend). Call ONLY between frames.
+// Rebuild from the unscaled style when the monitor changes so sizes never compound.
 void applyUiScale(ShellState& st) {
   const float s = st.scaleWithWindows ? st.systemScale : 1.0f;
   ImGuiStyle& style = ImGui::GetStyle();
   style = ImGuiStyle();
   ImGui::StyleColorsDark();
+  style.FrameRounding = 3.0f;
+  style.PopupRounding = 4.0f;
+  style.ScrollbarSize = 12.0f;
+  style.GrabRounding = 3.0f;
+  const ImVec4 surface = ImColor(20, 28, 36);
+  const ImVec4 field = ImColor(35, 48, 59);
+  const ImVec4 hover = ImColor(44, 68, 81);
+  const ImVec4 selected = ImColor(38, 84, 99);
+  const ImVec4 accent = ImColor(83, 215, 240);
+  auto& colors = style.Colors;
+  colors[ImGuiCol_Text] = ImColor(224, 234, 242);
+  colors[ImGuiCol_TextDisabled] = ImColor(154, 173, 187);
+  colors[ImGuiCol_WindowBg] = surface;
+  colors[ImGuiCol_MenuBarBg] = colors[ImGuiCol_TitleBg] = ImColor(15, 22, 29);
+  colors[ImGuiCol_PopupBg] = ImColor(26, 37, 47);
+  colors[ImGuiCol_Border] = colors[ImGuiCol_Separator] = ImColor(53, 69, 82);
+  colors[ImGuiCol_FrameBg] = colors[ImGuiCol_Button] = colors[ImGuiCol_Header] = field;
+  colors[ImGuiCol_FrameBgHovered] = colors[ImGuiCol_ButtonHovered] = colors[ImGuiCol_HeaderHovered] = hover;
+  colors[ImGuiCol_FrameBgActive] = colors[ImGuiCol_ButtonActive] = colors[ImGuiCol_HeaderActive] = selected;
+  colors[ImGuiCol_TitleBgActive] = colors[ImGuiCol_TabSelected] = field;
+  colors[ImGuiCol_Tab] = surface;
+  colors[ImGuiCol_TabHovered] = hover;
+  colors[ImGuiCol_CheckMark] = colors[ImGuiCol_SliderGrab] = colors[ImGuiCol_NavCursor] = accent;
   style.ScaleAllSizes(s);
   style.FontScaleDpi = s;
   cryostudio::ui::setUiScale(s);
@@ -752,6 +772,34 @@ cryostudio::DocumentPorts makeDocumentPorts(ShellState& st) {
   return ports;
 }
 
+// A restored design may reuse a body name or an object index. Cancel captured gestures and
+// edits before its objects can become pointer targets. Keep camera and pane preferences.
+void restorePlateWorkspace(ShellState& st, bool newDocument) {
+  using Page = cryostudio::ui::PlateWorkspacePage;
+  const auto page = st.platelab.workspace.page;
+  cryostudio::ui::plateLabViewUnmounted(st.platelab);
+  if (!newDocument && page != Page::Selection && page != Page::Component && page != Page::Port)
+    st.platelab.workspace.page = page;
+  auto& viewport = st.plateViewport;
+  viewport.directEdit = {};
+  viewport.editor = {};
+  viewport.selectedBodyId.reset();
+  viewport.selectedPort.reset();
+  viewport.bodyDraftRevision.reset();
+  viewport.contextRevision.reset();
+  viewport.contextBodyDraft = {};
+  viewport.pointerNavigation = {};
+  viewport.placementScreenStart = {};
+  viewport.diagnosticLocation.reset();
+  viewport.diagnosticNeedsFrame = false;
+  viewport.showPreparedMesh = false;
+  if (newDocument || st.plateViewportCache.rulerGeometry.lock() != st.app.plate.mesh)
+    cryostudio::ui::clearRuler(viewport.ruler);
+  else
+    cryostudio::ui::endRulerDrag(viewport.ruler, true);
+  st.plateViewportCache.lastRenderKey.reset();
+}
+
 // The shell's own lifecycle hooks, registered once before the first frame and before any other
 // spec's. beforeDocumentReplace: flushWorkshopWrites first, so the outgoing design's debounced
 // routes are published (replacing the inline calls Open and demo made). afterDocumentReplaced:
@@ -774,10 +822,7 @@ void registerShellDocumentHooks(ShellState& st) {
     // unmount below so it holds even if the Plate Lab stays mounted across a replace.
     cryostudio::ui::resetLoopUiOnDocumentReplace(st.platelab);
     st.solver.discardCoolantPreview();
-    cryostudio::ui::plateLabViewUnmounted(st.platelab);
-    st.plateViewport.directEdit = {};
-    st.plateViewport.editor = {};
-    st.plateViewportCache.lastRenderKey.reset();
+    restorePlateWorkspace(st, true);
     st.app.setView(cryo::app::AppView::Builder);
     st.modifiedRefreshDue = true;
     // E17 1A.4: only a Recover leaves a recovered original path behind.
@@ -951,14 +996,25 @@ void autosaveTick(ShellState& st) {
 // Build the ChromeActions surface the TopBar invokes. Constructed fresh each frame (cheap —
 // std::function over lambdas capturing &st; no per-frame allocation of note): keeps the wiring
 // beside the shell state it mutates and avoids any lifetime coupling to a persistent object.
-cryostudio::ui::ChromeActions makeChromeActions(ShellState& st) {
+cryostudio::ui::ChromeActions makeChromeActions(
+    ShellState& st, std::optional<cryo::app::EngineJobKind>& pendingRun) {
   cryostudio::ui::ChromeActions actions;
 
-  // TopBar runCycle() uses the default navigation policy: completion opens Results. Workshop's
-  // HUD supplies stay=true separately in drawWorkshopWindow.
-  actions.onRun = [&st]() {
-    (void)startCycleRun(st, /*stay=*/false);
+  // Read newly blurred fields after every workspace has submitted its widgets for this frame.
+  actions.onRunCycle = [&pendingRun]() { pendingRun = cryo::app::EngineJobKind::Cycle; };
+  actions.onRunPlate = [&pendingRun]() { pendingRun = cryo::app::EngineJobKind::Plate; };
+  actions.onCancelPlate = [&st]() {
+    const auto token = st.app.engineCoordinator.active;
+    if (st.app.plate.running && token && token->kind == cryo::app::EngineJobKind::Plate) {
+      (void)st.solver.requestPlateCancel(*token);
+      (void)st.app.cancelRunPlate(*token);
+    }
   };
+  actions.documentName = cryostudio::documentDisplayName(st.document.activeDocumentPath);
+  if (!st.document.activeDocumentPath && st.recoveredFrom)
+    actions.documentName = cryostudio::documentDisplayName(st.recoveredFrom) + " (recovered)";
+  actions.documentBusy = st.session.busy();
+  actions.solverBusy = st.solver.busy();
 
   // E17 1A.2: every save and replace goes through document_session, so the save prompt and the
   // lifecycle hooks see each one. Save writes to the current path (the dialog only on
@@ -1285,32 +1341,6 @@ void applyWindowAsyncEffects(ShellState& st, cryostudio::WindowAsyncEffects effe
     std::FILE* stream = cryostudio::windowAsyncNoticeIsError(notice) ? stderr : stdout;
     std::fprintf(stream, "%s\n", cryostudio::windowAsyncNoticeText(notice));
   }
-}
-
-// PlateLabActions wiring (the ChromeActions pattern — constructed fresh each frame): ONLY the
-// shell services the panels cannot own — the STL open dialog (hwnd) and the Run submission
-// (solver thread). Everything else the panels drive through the store directly.
-cryostudio::ui::PlateLabActions makePlateLabActions(ShellState& st) {
-  cryostudio::ui::PlateLabActions actions;
-  actions.openStlDialog = [&st]() {
-    return cryostudio::openFileDialog(
-        st.hwnd, {{"STL mesh (*.stl)", "*.stl"}, {"All files (*.*)", "*.*"}});
-  };
-  actions.runPlate = [&st]() {
-    // Authoritative run path (web runPlate): beginRunPlate() assembles the PlateSimInput from the
-    // store (nullopt = no mesh, the web early return) and flips plate.running; the solver worker
-    // builds the sat table + resolves inlet quality ("the worker owns props") and solves. The
-    // frame poll routes the result through finishRunPlate and forwards progress via
-    // setPlateProgress.
-    (void)startPlateRun(st);
-  };
-  // E13/P2 (D-E13-17): the Loop card's own Run — the same contract over the loop mailbox.
-  // drawPlateLabView replaces this with the frame-command form (like runPlate) so the run is
-  // queued until every column has submitted its fields.
-  actions.runPlateLoop = [&st]() {
-    (void)startPlateLoopRun(st);
-  };
-  return actions;
 }
 
 // E9/α: the persisted-config ⇄ spec-draft mapping (transientConfigFromDraft /
@@ -2253,218 +2283,327 @@ cryostudio::ui::TransientLiveData takeTransientLiveData(ShellState& st) {
   return live;
 }
 
-// The plate-lab view (N7): ONE dockable "Plate Lab" window mirroring the web's three-column
-// grid — platelab.css `.platelab`: 300px | minmax(0,1fr) | 400px, gap/padding 10px, with the
-// ≤1200px breakpoint dropping the columns to 260/340 (applied here on the window's content
-// width — the closest native analogue of the page-width media query). Card content is owned
-// by ui/platelab/{plate_panels,loadmap_editor}.cpp per their [F] contracts; the centre column
-// is the native viewport above. Replaces the legacy five-window set (Plate & Channels /
-// Viewport / Plate Results / Warnings / Log): warnings render inside the Results card and the
-// status line lives in the N5.2 status bar, exactly like the web.
-void drawPlateLabView(ShellState& st) {
-  const float us = cryostudio::ui::uiScale();
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * us, 10.0f * us));
-  const bool open = ImGui::Begin(
-      cryostudio::ui::viewDescriptor(cryo::app::AppView::Platelab).windowTitle);
-  ImGui::PopStyleVar();
-  if (open) {
-    const bool narrow = ImGui::GetContentRegionAvail().x < 1200.0f * us;
-    const float kLeftW = (narrow ? 260.0f : 300.0f) * us;
-    const float kRightW = (narrow ? 340.0f : 400.0f) * us;
-    const float kGap = 10.0f * us;
-    bool prepareRequested=false;
-    cryostudio::ui::PlateLabFrameCommands commands;
-    cryostudio::ui::PlateLabActions actions = makePlateLabActions(st);
-    actions.runPlate = [&commands]() { cryostudio::ui::requestPlateRun(commands); };
-    actions.runPlateLoop = [&commands]() { cryostudio::ui::requestPlateLoopRun(commands); };
-    // Bug fix: this used to PushStyleVar(ItemSpacing, (kGap, 0)) around all three columns below
-    // and pop it only after every BeginChild/EndChild — style vars are a GLOBAL stack, not
-    // window/child-scoped, so EVERY widget drawn in all three columns (geometry/sim panels, the
-    // viewport, the heat-load-map + results) inherited ItemSpacing.y = 0 for as long as this
-    // block ran, packing every row (and its wrap-aware fields — plateRowWrapBefore et al.) far
-    // tighter than the theme intends. kGap is only actually needed as the horizontal gap between
-    // the three SameLine'd columns, so it is passed directly to SameLine below instead — no style
-    // push, and every column's internal ItemSpacing goes back to the theme default. Tighter-than-
-    // intended packing is what let the right column's content height sit within one scrollbar's
-    // width of its fit threshold in the first place — see the AlwaysVerticalScrollbar comment
-    // below for why that mattered.
-    if (ImGui::BeginChild("platelab-left", ImVec2(kLeftW, 0))) {
-      cryostudio::ui::drawGeometryPanel(st.app, st.platelab, actions, st.persistCamera);
-      cryostudio::ui::drawPlateSimPanel(st.app, st.platelab, actions, st.plateGpuEngine,
-                                        st.cpuThreads, st.solver.engineDescription());
-      if(st.app.plate.discretization && st.app.plate.discretization->mode==cryo::DiscretizationMode::Adaptive) {
-        ImGui::BeginDisabled(st.app.plate.running || st.solver.busy());
-        if(ImGui::Button("Prepare / check Adaptive")) prepareRequested=true;
-        ImGui::EndDisabled();
-        ImGui::TextWrapped("Checks geometry and assignments without solving temperatures.");
-      }
-      if(st.app.plate.preparationReport) {
-        const auto& report=*st.app.plate.preparationReport;
-        const bool current=st.app.plate.preparationInputRevision==st.app.plateInputRevision;
-        ImGui::TextWrapped(current ? "Preparation report (current inputs)" : "Preparation report (earlier inputs; prepare again)");
-        if(report.mesh) {
-          ImGui::Text("Leaves: %llu (%llu solid)",static_cast<unsigned long long>(report.mesh->cells),static_cast<unsigned long long>(report.mesh->solidCells));
-          if(report.mesh->estimatedDofs) ImGui::Text("Estimated unknowns: %llu",static_cast<unsigned long long>(*report.mesh->estimatedDofs));
-          if(report.mesh->minCellSize && report.mesh->maxCellSize) ImGui::Text("Actual cells: %.3g .. %.3g mm",*report.mesh->minCellSize*1000,*report.mesh->maxCellSize*1000);
-        }
-        ImGui::TextWrapped(report.completion==cryo::app::PlateSolveCompletion::Completed ?
-            "Geometry prepared. Thermal resolution and physical applicability have not been assessed." : "Preparation refused; review diagnostics.");
-        for(size_t n=0;n<report.diagnostics.size();++n) {
-          const auto& diagnostic=report.diagnostics[n]; ImGui::PushID(static_cast<int>(n));
-          ImGui::TextWrapped("%s: %s",diagnostic.code.c_str(),diagnostic.message.c_str());
-          if(diagnostic.entityId) ImGui::TextWrapped("Entity: %s",diagnostic.entityId->c_str());
-          if(diagnostic.patchId) ImGui::TextWrapped("Patch: %s",diagnostic.patchId->c_str());
-          ImGui::BeginDisabled(!current || st.app.plate.running);
-          for(const auto& action:diagnostic.actions) {
-            const char* label="Review assignment in CAD";
-            switch(action.kind) {
-              case cryo::app::PlateCorrectiveActionKind::ReviewBinding: break;
-              case cryo::app::PlateCorrectiveActionKind::RepairGeometry: label="Review geometry in CAD"; break;
-              case cryo::app::PlateCorrectiveActionKind::RefineRegion: label="Review global minimum cell size"; break;
-              case cryo::app::PlateCorrectiveActionKind::IncreaseCellBudget: label="Review cell budget controls"; break;
-              case cryo::app::PlateCorrectiveActionKind::SelectUniform: label="Select Uniform"; break;
-              case cryo::app::PlateCorrectiveActionKind::ReviewPhysicalModel: label="Review physics controls"; break;
-            }
-            if(ImGui::SmallButton(label)) {
-              (void)cryostudio::ui::focusPlatePreparationDiagnostic(st.plateViewport,diagnostic,makePlateViewportGeometry(st));
-              if(action.kind==cryo::app::PlateCorrectiveActionKind::RefineRegion ||
-                 action.kind==cryo::app::PlateCorrectiveActionKind::IncreaseCellBudget ||
-                 action.kind==cryo::app::PlateCorrectiveActionKind::ReviewPhysicalModel) st.platelab.focusResolutionControls=true;
-              if(action.kind==cryo::app::PlateCorrectiveActionKind::SelectUniform) {
-                // E17 1B.5: a document commit (a plate change pushes on its own, "Plate edit"),
-                // then the rest of the frame is recorded as every other frame is.
-                if(cryostudio::ui::applyPlateDiscretizationMode(st.app.plate,cryo::DiscretizationMode::Uniform)) st.app.markPlateInputChanged();
-                (void)commitDocumentEditFlushed(st);
-                st.app.beginDocumentEdit();
-              }
-            }
-          }
-          ImGui::EndDisabled(); ImGui::PopID();
-        }
-      }
-      // E13/P2 (D-E13-17): the Loop card sits under the Plate sim + Channels pair it reuses —
-      // native-only, so nothing in the web PlateLabView mirrors this position.
-      cryostudio::ui::drawLoopPanel(st.app, st.platelab, actions);
-    }
-    ImGui::EndChild();
+using PlatePage = cryostudio::ui::PlateWorkspacePage;
 
-    ImGui::SameLine(0.0f, kGap);
-    const float centreW = std::max(1.0f, ImGui::GetContentRegionAvail().x - kRightW - kGap);
-    // Bug fix (frame-to-frame "doubled/ghosted" temperature-gradient legend): a plain scrolling
-    // child's vertical-scrollbar visibility is decided from the PREVIOUS frame's tracked content
-    // height (Dear ImGui core, imgui.cpp ~8456-8461) — there is no anti-oscillation guard for
-    // ScrollbarY (unlike ScrollbarX, which self-stabilizes after a few detected toggles; see the
-    // comment at imgui.cpp ~8464-8469, which names this exact loop class and recommends
-    // AlwaysVerticalScrollbar as the fix). drawPlateViewport's field image is fit to
-    // GetContentRegionAvail() at a FIXED aspect ratio, so its own height shrinks whenever a
-    // scrollbar narrows that avail — meaning a borderline-tall render (content just past this
-    // child's height) could flip the scrollbar on/off every frame: shown (narrower avail) -> a
-    // shorter image -> content now fits -> hidden next frame (wider avail) -> a taller image ->
-    // overflow again -> shown again. That moves the image, and the legend pinned to its
-    // bottom-right corner, by the scrollbar's width every other frame — a flicker no single
-    // screenshot can catch (it only ever freezes on one side of the flip). Reserving the
-    // scrollbar's width UNCONDITIONALLY makes GetContentRegionAvail() here a stable input that
-    // does not depend on last frame's content size, closing the loop at its source (this pairs
-    // with the plate_viewport.cpp fix that removed the systematic one-text-line overflow which
-    // used to trip the scrollbar in the first place).
-    if (ImGui::BeginChild("platelab-center", ImVec2(centreW, 0), ImGuiChildFlags_None,
-                          ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
-      const cryostudio::ui::PlateViewportDeps viewportDeps = makePlateViewportDeps(st);
-      if (st.app.plate.running && st.app.engineCoordinator.active &&
-          st.app.engineCoordinator.active->kind == cryo::app::EngineJobKind::Plate) {
-        if (ImGui::Button("Cancel plate job")) {
-          const auto token=*st.app.engineCoordinator.active;
-          (void)st.solver.requestPlateCancel(token);
-          (void)st.app.cancelRunPlate(token);
+bool drawPlatePreparation(ShellState& st) {
+  bool prepareRequested = false;
+  ImGui::SeparatorText("Preparation");
+  if(st.app.plate.discretization && st.app.plate.discretization->mode==cryo::DiscretizationMode::Adaptive) {
+    ImGui::BeginDisabled(st.app.plate.running || st.solver.busy());
+    if(ImGui::Button("Prepare / check Adaptive")) prepareRequested=true;
+    ImGui::EndDisabled();
+    ImGui::TextWrapped("Checks geometry and assignments without solving temperatures.");
+  } else {
+    ImGui::TextWrapped("Geometry preparation is available with the Adaptive mesh method.");
+    if (ImGui::Button("Open simulation setup")) st.platelab.workspace.page = PlatePage::Simulation;
+  }
+  if(st.app.plate.preparationReport) {
+    const auto& report=*st.app.plate.preparationReport;
+    const bool current=st.app.plate.preparationInputRevision==st.app.plateInputRevision;
+    ImGui::TextWrapped(current ? "Preparation report (current inputs)" : "Preparation report (earlier inputs; prepare again)");
+    if(report.mesh) {
+      ImGui::Text("Leaves: %llu (%llu solid)",static_cast<unsigned long long>(report.mesh->cells),static_cast<unsigned long long>(report.mesh->solidCells));
+      if(report.mesh->estimatedDofs) ImGui::Text("Estimated unknowns: %llu",static_cast<unsigned long long>(*report.mesh->estimatedDofs));
+      if(report.mesh->minCellSize && report.mesh->maxCellSize) ImGui::Text("Actual cells: %.3g .. %.3g mm",*report.mesh->minCellSize*1000,*report.mesh->maxCellSize*1000);
+    }
+    ImGui::TextWrapped(report.completion==cryo::app::PlateSolveCompletion::Completed ?
+        "Geometry prepared. Thermal resolution and physical applicability have not been assessed." : "Preparation refused; review diagnostics.");
+    for(size_t n=0;n<report.diagnostics.size();++n) {
+      const auto& diagnostic=report.diagnostics[n]; ImGui::PushID(static_cast<int>(n));
+      ImGui::TextWrapped("%s: %s",diagnostic.code.c_str(),diagnostic.message.c_str());
+      if(diagnostic.entityId) ImGui::TextWrapped("Entity: %s",diagnostic.entityId->c_str());
+      if(diagnostic.patchId) ImGui::TextWrapped("Patch: %s",diagnostic.patchId->c_str());
+      ImGui::BeginDisabled(!current || st.app.plate.running);
+      for(const auto& action:diagnostic.actions) {
+        const char* label="Review assignment in CAD";
+        switch(action.kind) {
+          case cryo::app::PlateCorrectiveActionKind::ReviewBinding: break;
+          case cryo::app::PlateCorrectiveActionKind::RepairGeometry: label="Review geometry in CAD"; break;
+          case cryo::app::PlateCorrectiveActionKind::RefineRegion: label="Review global minimum cell size"; break;
+          case cryo::app::PlateCorrectiveActionKind::IncreaseCellBudget: label="Review cell budget controls"; break;
+          case cryo::app::PlateCorrectiveActionKind::SelectUniform: label="Select Uniform"; break;
+          case cryo::app::PlateCorrectiveActionKind::ReviewPhysicalModel: label="Review physics controls"; break;
+        }
+        if(ImGui::SmallButton(label)) {
+          (void)cryostudio::ui::focusPlatePreparationDiagnostic(st.plateViewport,diagnostic,makePlateViewportGeometry(st));
+          if(action.kind==cryo::app::PlateCorrectiveActionKind::RefineRegion ||
+             action.kind==cryo::app::PlateCorrectiveActionKind::IncreaseCellBudget ||
+             action.kind==cryo::app::PlateCorrectiveActionKind::ReviewPhysicalModel) {
+              st.platelab.focusResolutionControls = true;
+              st.platelab.workspace.page = PlatePage::Simulation;
+            } else if (action.kind == cryo::app::PlateCorrectiveActionKind::RepairGeometry ||
+                       action.kind == cryo::app::PlateCorrectiveActionKind::ReviewBinding) {
+              st.platelab.workspace.compactInspector = false;
+            }
+          if(action.kind==cryo::app::PlateCorrectiveActionKind::SelectUniform) {
+            // E17 1B.5: a document commit (a plate change pushes on its own, "Plate edit"),
+            // then the rest of the frame is recorded as every other frame is.
+            if(cryostudio::ui::applyPlateDiscretizationMode(st.app.plate,cryo::DiscretizationMode::Uniform)) st.app.markPlateInputChanged();
+            (void)commitDocumentEditFlushed(st);
+            st.app.beginDocumentEdit();
+          }
         }
       }
-      const auto displayedResult=cryostudio::ui::retainedPlateViewportResult(
-          st.app.plate.result,st.app.plate.lastCompletedResult);
-      // E17 1C.6: the Plate viewport image is this child's visible area (its clip rectangle),
-      // stamped from the result it draws.
-      st.png.viewportDrawnThisFrame = true;
-      st.png.viewportMin = ImGui::GetWindowDrawList()->GetClipRectMin();
-      st.png.viewportMax = ImGui::GetWindowDrawList()->GetClipRectMax();
-      st.png.viewportResult = displayedResult;
-      cryostudio::ui::drawPlateViewport(displayedResult, makePlateViewportGeometry(st),
-                                        st.plateViewport, st.plateViewportCache, viewportDeps,
-                                        st.app.plate.material.k);
+      ImGui::EndDisabled(); ImGui::PopID();
     }
-    ImGui::EndChild();
-    // E14/M6: the engine-built preview knows which component regions miss their outline; the
-    // load-map region advisory (drawn below) reads the counts for THIS revision only. They are
-    // refreshed here, not inside the viewport's 3-D authoring views, so the same region gets the
-    // same advisory in the 2-D section, the heightfield and the 3-D views alike.
+  }
+  return prepareRequested;
+}
+
+void refreshPlateInspectorAdvisories(ShellState& st) {
+  const auto page = st.platelab.workspace.page;
+  if (page == PlatePage::Loads) {
     cryostudio::ui::refreshPlateRegionCells(st.plateViewportCache, makePlateViewportGeometry(st),
                                             makePlateViewportDeps(st));
     st.platelab.previewRegionCells = cryostudio::ui::regionCellsForAdvisory(
         st.plateViewportCache.placement, st.app.plateInputRevision);
-    // E18 2B.5: the Uniform port check on the same engine-built preview, re-run only when the
-    // preview grid, the ports, the wetted mode, channels enabled or the method change. A derived
-    // reader: it writes no AppState, marks nothing and never claims the Engine Coordinator.
-    {
-      const auto& plate = st.app.plate;
-      const cryo::DiscretizationMode method =
-          plate.discretization ? plate.discretization->mode : cryo::DiscretizationMode::Uniform;
-      std::shared_ptr<const cryostudio::ui::PlacementPreview> portPreview;
-      if (plate.mesh && cryostudio::ui::uniformPortCheckWanted(plate.channels.enabled,
-              plate.wettedMode, method, plate.channels.inlet, plate.channels.outlet)) {
-        const auto* built = cryostudio::ui::ensurePlacementPreview(st.plateViewportCache.placement,
-            cryostudio::ui::makePlacementPreviewInputs(plate.mesh, plate.mesh.get(),
-                plate.voxelSize, plate.sourceBodies, &plate.bodies,
-                &plate.meshImport.hiddenBodies, plate.maxTotalCells, plate.maxSolidCells,
-                plate.ihsBlock));
-        if (built && built == st.plateViewportCache.placement.grid.get())
-          portPreview = st.plateViewportCache.placement.grid;
-      }
-      (void)cryostudio::ui::refreshPortCheck(st.platelab.portCheck, portPreview, plate.mesh.get(),
-          plate.channels.inlet, plate.channels.outlet, plate.wettedMode, plate.channels.enabled,
-          method);
+  }
+  if (page != PlatePage::Channels && page != PlatePage::Port) return;
+  // E18 2B.5: the Uniform port check on the same engine-built preview, re-run only when the
+  // preview grid, the ports, the wetted mode, channels enabled or the method change. A derived
+  // reader: it writes no AppState, marks nothing and never claims the Engine Coordinator.
+  {
+    const auto& plate = st.app.plate;
+    const cryo::DiscretizationMode method =
+        plate.discretization ? plate.discretization->mode : cryo::DiscretizationMode::Uniform;
+    std::shared_ptr<const cryostudio::ui::PlacementPreview> portPreview;
+    if (plate.mesh && cryostudio::ui::uniformPortCheckWanted(plate.channels.enabled,
+            plate.wettedMode, method, plate.channels.inlet, plate.channels.outlet)) {
+      const auto* built = cryostudio::ui::ensurePlacementPreview(st.plateViewportCache.placement,
+          cryostudio::ui::makePlacementPreviewInputs(plate.mesh, plate.mesh.get(),
+              plate.voxelSize, plate.sourceBodies, &plate.bodies,
+              &plate.meshImport.hiddenBodies, plate.maxTotalCells, plate.maxSolidCells,
+              plate.ihsBlock));
+      if (built && built == st.plateViewportCache.placement.grid.get())
+        portPreview = st.plateViewportCache.placement.grid;
     }
+    (void)cryostudio::ui::refreshPortCheck(st.platelab.portCheck, portPreview, plate.mesh.get(),
+        plate.channels.inlet, plate.channels.outlet, plate.wettedMode, plate.channels.enabled,
+        method);
+  }
 
-    ImGui::SameLine(0.0f, kGap);
-    // Same fix as "platelab-center" above, for the SAME reason applied to the heat-load-map
-    // canvas: drawLoadMapEditor derives its canvas height from GetContentRegionAvail().x at a
-    // FIXED aspect ratio (availH = availW·vbH/vbW, mirroring the web SVG intrinsic sizing), so
-    // this column has the identical width-coupled-to-height shape that lets ScrollbarY's
-    // previous-frame lag oscillate — moving every toScreen()-derived position (the source
-    // rects, their resize grips, and their centered "src N" labels — the reported "heat-load-map
-    // caption") by the scrollbar's width on alternating frames.
-    if (ImGui::BeginChild("platelab-right", ImVec2(kRightW, 0), ImGuiChildFlags_None,
+}
+
+void selectPlateModelTarget(ShellState& st, const cryostudio::ui::PlateModelTarget& target) {
+  auto& workspace = st.platelab.workspace;
+  workspace.page = target.page;
+  workspace.compactInspector = true;
+  workspace.showInspector = true;
+  const auto geometry = makePlateViewportGeometry(st);
+  if (target.port)
+    cryostudio::ui::selectPlateCadPort(st.plateViewport, geometry, *target.port);
+  else
+    cryostudio::ui::selectPlateCadObject(st.plateViewport, geometry, target.object, target.body);
+  const auto& selected = st.plateViewport.directEdit.selected;
+  if (selected && !selected->region) {
+    st.platelab.loadmap.selected = {static_cast<int>(selected->index)};
+    st.platelab.loadFaceContext = selected->dir;
+  }
+  if (target.page == PlatePage::Component) {
+    workspace.component = target.component;
+    workspace.componentSource = st.app.plate.rawImport;
+  }
+  if (target.page == PlatePage::Results) st.plateViewport.adaptiveAuthoring = false;
+}
+
+void drawPlateWorkspaceInspector(ShellState& st, const cryostudio::ui::PlateLabActions& actions,
+                                bool& prepareRequested, bool sourcesOnCanvas) {
+  auto& ui = st.platelab;
+  switch (ui.workspace.page) {
+    case PlatePage::Geometry:
+      if (sourcesOnCanvas) {
+        ImGui::SeparatorText("Geometry");
+        ImGui::TextWrapped("Import an STL, generate a plate from dimensions, or choose a design preset on the canvas.");
+      } else cryostudio::ui::drawGeometryPanel(st.app, ui, actions, st.persistCamera);
+      break;
+    case PlatePage::Component:
+      cryostudio::ui::drawPlateComponentInspector(st.app, ui);
+      break;
+    case PlatePage::Selection:
+      if (!cryostudio::ui::drawPlateCadInspector(makePlateViewportGeometry(st), st.plateViewport,
+              st.plateViewportCache, makePlateViewportDeps(st)))
+        ImGui::TextWrapped("Select a load, a source body or a heat region in the model or on the canvas.");
+      break;
+    case PlatePage::Loads:
+      if (ImGui::Button("Transient load…")) st.transient.open = true;
+      cryostudio::ui::drawLoadMapEditor(st.app, ui, &st.plateViewport);
+      break;
+    case PlatePage::Channels:
+      cryostudio::ui::drawPlateChannelsPanel(st.app, ui);
+      break;
+    case PlatePage::Port:
+      if (st.plateViewport.selectedPort) {
+        const auto port = *st.plateViewport.selectedPort;
+        if (cryostudio::ui::drawPlatePortPanel(st.app, ui, port)) {
+          cryostudio::ui::selectPlateViewportTool(st.plateViewport, port == cryostudio::ui::PortEnd::Inlet ?
+              cryostudio::ui::PlacementTool::Inlet : cryostudio::ui::PlacementTool::Outlet);
+          ui.workspace.compactInspector = false;
+        }
+      } else ImGui::TextWrapped("Select an inlet or outlet in the model or on the canvas.");
+      break;
+    case PlatePage::Loop:
+      cryostudio::ui::drawLoopPanel(st.app, ui, actions);
+      break;
+    case PlatePage::Simulation:
+      cryostudio::ui::drawPlateSimPanel(st.app, ui, st.plateGpuEngine,
+                                        st.cpuThreads, st.solver.engineDescription());
+      break;
+    case PlatePage::Preparation:
+      prepareRequested = drawPlatePreparation(st);
+      break;
+    case PlatePage::Results:
+      cryostudio::ui::drawPlateResultsPanel(st.app, ui);
+      cryostudio::ui::drawLoopResultsPanel(st.app, ui);
+      break;
+    case PlatePage::History:
+      cryostudio::ui::drawRunHistory(st.app, cryo::app::RunKind::Plate);
+      break;
+  }
+}
+
+void drawPlateLabView(ShellState& st) {
+  using namespace cryostudio::ui;
+  const float us = uiScale();
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * us, 8.0f * us));
+  const bool open = ImGui::Begin(viewDescriptor(cryo::app::AppView::Platelab).windowTitle);
+  ImGui::PopStyleVar();
+  if (!open) { ImGui::End(); return; }
+
+  auto& ui = st.platelab;
+  auto& workspace = ui.workspace;
+  auto& vp = st.plateViewport;
+  auto& plate = st.app.plate;
+  PlateLabActions actions;
+  actions.openStlDialog = [&st]() {
+    return cryostudio::openFileDialog(st.hwnd, {{"STL mesh (*.stl)", "*.stl"}, {"All files (*.*)", "*.*"}});
+  };
+  PlateLabFrameCommands commands;
+  bool prepareRequested = false;
+  actions.runPlateLoop = [&commands]() { requestPlateLoopRun(commands); };
+
+  const float width = ImGui::GetContentRegionAvail().x;
+  const auto layout = plateWorkspaceLayout(width, us, workspace);
+  const bool treeVisible = layout.modelWidth > 0;
+  const bool compact = layout.compact;
+  const bool showCanvas = layout.canvasWidth > 0;
+  const bool showInspector = layout.inspectorWidth > 0;
+  const bool newPlate = !plate.mesh && !plate.rawImport && !plate.expectedMeshName;
+  std::optional<PlateModelTarget> target;
+  bool toggleCompact = false;
+
+  if (!compact) {
+    if (ImGui::Button("Panes")) ImGui::OpenPopup("##plate-panes");
+    if (ImGui::BeginPopup("##plate-panes")) {
+      if (layout.modelFits) ImGui::MenuItem("Model", nullptr, &workspace.showModel);
+      ImGui::MenuItem("Inspector", nullptr, &workspace.showInspector);
+      ImGui::EndPopup();
+    }
+    if (!treeVisible) ImGui::SameLine();
+  }
+  if (!treeVisible) {
+    if (ImGui::Button("Model")) ImGui::OpenPopup("##plate-model");
+    ImGui::SetNextWindowSizeConstraints(ImVec2(200.0f * us, 0),
+        ImVec2(std::max(200.0f * us, width), std::max(ImGui::GetFrameHeight() * 3.0f,
+                                                      ImGui::GetContentRegionAvail().y * 0.9f)));
+    if (ImGui::BeginPopup("##plate-model")) {
+      target = drawPlateModelTree(plate, ui, vp);
+      if (target) ImGui::CloseCurrentPopup();
+      ImGui::EndPopup();
+    }
+    if (compact) {
+      ImGui::SameLine();
+      if (ImGui::RadioButton("Canvas", showCanvas)) toggleCompact = !showCanvas;
+      ImGui::SameLine();
+      if (ImGui::RadioButton("Inspector", showInspector)) toggleCompact = !showInspector;
+    }
+  }
+  // Result identity uses the same run fingerprint as history, so undoing to the solved
+  // inputs clears the stale notice. Keep it visible when the inspector fills a small window.
+  const auto displayedResult = retainedPlateViewportResult(plate.result, plate.lastCompletedResult);
+  if (plate.running) {
+    const auto pct = plate.progress ? plate.progress->pct : std::nullopt;
+    const std::string note = plate.progress ? plate.progress->note : (plate.preparing ? "Preparing geometry" : "Solving plate");
+    ImGui::ProgressBar(pct ? static_cast<float>(*pct / 100.0) : -static_cast<float>(ImGui::GetTime()),
+                       ImVec2(-1.0f, 0.0f), note.c_str());
+  } else if (plate.result && !plate.result->ok && workspace.page != PlatePage::Results) {
+    if (ImGui::SmallButton("Plate run failed — view results")) target.emplace(PlatePage::Results);
+  }
+  if (displayedResult && displayedResult->ok) {
+    const auto facts = makePlateViewportDeps(st).retainedResultFacts(displayedResult);
+    const auto status = retainedResultStatus(facts);
+    if (!status || *status != cryo::app::RunStatus::Current)
+      ImGui::TextWrapped("%s", retainedResultNote(facts).c_str());
+  }
+  if (treeVisible) {
+    if (ImGui::BeginChild("plate-model", ImVec2(layout.modelWidth, 0), ImGuiChildFlags_Borders))
+      if (auto choice = drawPlateModelTree(plate, ui, vp)) target = std::move(choice);
+    ImGui::EndChild();
+    ImGui::SameLine(0, layout.gap);
+  }
+  const auto previousObject = vp.directEdit.selected;
+  const auto previousBody = vp.selectedBodyId;
+  const auto previousTool = vp.editor.tool;
+  const auto previousPort = vp.selectedPort;
+  if (showCanvas) {
+    // Stable scrollbar reservation avoids frame-to-frame oscillation of fitted raster/legend size.
+    if (ImGui::BeginChild("platelab-center", ImVec2(layout.canvasWidth, 0), ImGuiChildFlags_Borders,
                           ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
-      // [QW-10] transient-open affordance in the NATIVE view composition (this function), NOT
-      // in the mirrored panel files: the transient feature reads exactly the load map drawn
-      // below, so it becomes discoverable where its data lives (audit T1-F1/P1). The web twin
-      // has no transient feature by design (D-E9-2/12), so no mirror is owed.
-      if (ImGui::Button(st.transient.open ? "Transient load \xE2\x80\x94 window open"
-                                          : "Transient load\xE2\x80\xA6")) {
-        st.transient.open = true;
+      if (newPlate && !displayedResult) {
+        ImGui::SeparatorText("Start a plate");
+        drawPlateGeometrySources(st.app, ui, actions);
+        if (ui.geoError) ImGui::TextWrapped("%s", ui.geoError->c_str());
+      } else {
+        st.png.viewportDrawnThisFrame = true;
+        st.png.viewportMin = ImGui::GetWindowDrawList()->GetClipRectMin();
+        st.png.viewportMax = ImGui::GetWindowDrawList()->GetClipRectMax();
+        st.png.viewportResult = displayedResult;
+        drawPlateViewport(displayedResult, makePlateViewportGeometry(st), vp,
+                          st.plateViewportCache, makePlateViewportDeps(st), plate.material.k);
       }
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip(
-            "Open the Transient load window (also in the Simulate menu): per-source power "
-            "profiles over these load-map sources + a T_j(t) march of this rig.");
-      }
-      cryostudio::ui::drawLoadMapEditor(st.app, st.platelab, &st.plateViewport);
-      cryostudio::ui::drawPlateResultsPanel(st.app, st.platelab);
-      // E13/P2: the loop readout sits below the (station-scoped) Results card whose rows it
-      // qualifies — it renders itself only when a loop result is present.
-      cryostudio::ui::drawLoopResultsPanel(st.app, st.platelab);
     }
     ImGui::EndChild();
-
-    if(prepareRequested) if(auto request=st.app.beginPreparePlate())
-      st.solver.submitPlatePreparation(std::move(request->input),request->token,std::to_string(st.app.plateInputRevision));
-    if (cryostudio::ui::takePlateRunRequest(commands)) (void)startPlateRun(st);
-    if (cryostudio::ui::takePlateLoopRunRequest(commands)) (void)startPlateLoopRun(st);
-    // E18 2F.6 (spec 2F, "Failure handling and web"): the Loop results' Evaporator Apply, taken
-    // after every column has submitted its fields (the run-request order), so a field committed
-    // this frame makes the result stale first and the apply refuses it. It runs inside the
-    // frame's document transaction; applySecondaryLoopToEvaporator marks itself (E17 1B), so one
-    // press is one undo step. A refusal comes back as the status text.
-    if (cryostudio::ui::takeEvaporatorApplyRequest(st.platelab))
-      st.platelab.evaporatorApplyStatus = st.app.applySecondaryLoopToEvaporator();
+    if (showInspector) ImGui::SameLine(0, layout.gap);
   }
+  if (showInspector) {
+    refreshPlateInspectorAdvisories(st);
+    // Give each inspector page its own scroll position. Field and child IDs stay scoped to
+    // their model owner as the user moves between unrelated objects and settings.
+    ImGui::PushID(static_cast<int>(workspace.page));
+    if (workspace.page == PlatePage::Component) ImGui::PushID(static_cast<int>(workspace.component));
+    const bool componentPage = workspace.page == PlatePage::Component;
+    if (ImGui::BeginChild("plate-inspector", ImVec2(0, 0), ImGuiChildFlags_Borders,
+                          ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
+      drawPlateWorkspaceInspector(st, actions, prepareRequested, newPlate && showCanvas && !displayedResult);
+    }
+    ImGui::EndChild();
+    if (componentPage) ImGui::PopID();
+    ImGui::PopID();
+  }
+
+  if (target) {
+    selectPlateModelTarget(st, *target);
+  } else if (vp.selectedPort && vp.selectedPort != previousPort) {
+    workspace.page = PlatePage::Port;
+    workspace.revealSelectionInTree = true;
+  } else if (vp.directEdit.selected != previousObject || vp.selectedBodyId != previousBody ||
+             vp.editor.tool != previousTool) {
+    if (vp.directEdit.selected || vp.selectedBodyId || vp.editor.tool != PlacementTool::Orbit) {
+      workspace.page = PlatePage::Selection;
+      workspace.revealSelectionInTree = true;
+      if (vp.directEdit.selected && !vp.directEdit.selected->region) {
+        ui.loadmap.selected = {static_cast<int>(vp.directEdit.selected->index)};
+        ui.loadFaceContext = vp.directEdit.selected->dir;
+      }
+    }
+  }
+  if (toggleCompact) workspace.compactInspector = !workspace.compactInspector;
+  if (prepareRequested) {
+    if (auto request = st.app.beginPreparePlate())
+      st.solver.submitPlatePreparation(std::move(request->input), request->token,
+                                       std::to_string(st.app.plateInputRevision));
+  }
+  if (takePlateLoopRunRequest(commands)) (void)startPlateLoopRun(st);
+  if (takeEvaporatorApplyRequest(ui)) ui.evaporatorApplyStatus = st.app.applySecondaryLoopToEvaporator();
   ImGui::End();
 }
 
@@ -2550,11 +2689,7 @@ void drawBuilderWindow(ShellState& st) {
   ImGui::End();
 }
 
-// Build the per-frame ImGui UI: MainMenuBar → top chrome band → status band → the active view's
-// dockspace + its windows. N7 (plan of record) UNIFIES the document flow: the File menu Open/Save
-// now re-point to the SAME ChromeActions handlers as the TopBar (onLoadDesign/onSaveDesign) — one
-// AppState document flow (loadDesign / serializeDesign). The legacy plate-design menu path
-// (openDesignInteractive / saveDesignTo) is retired.
+// Reserve the menu, workspace header and status bar before laying out the active workspace.
 void buildUi(ShellState& st) {
   // E17 1A.2: the throttled modified marker for the top bar and the title.
   refreshModifiedDisplay(st);
@@ -2612,10 +2747,7 @@ void buildUi(ShellState& st) {
     cryostudio::ui::workshopViewUnmounted(st.workshopUi);
     cryostudio::ui::builderEditRestored(st.builder, st.app);  // keeps pan and zoom
     if (report.plateChanged) {
-      cryostudio::ui::plateLabViewUnmounted(st.platelab);
-      st.plateViewport.directEdit = {};
-      st.plateViewport.editor = {};
-      st.plateViewportCache.lastRenderKey.reset();
+      restorePlateWorkspace(st, false);
       resetTransientForDesignLoad(st);
     }
     // E17 1B.8 (U3): an Apply into the graph changes no plate, so the reset above can miss it;
@@ -2643,15 +2775,12 @@ void buildUi(ShellState& st) {
       restoreDocumentHistory(ImGui::GetIO().KeyShift);
     } else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) restoreDocumentHistory(true);
   }
-  // ChromeActions built first so the File menu and the TopBar dispatch the SAME handlers.
-  const cryostudio::ui::ChromeActions actions = makeChromeActions(st);
+  std::optional<cryo::app::EngineJobKind> pendingRun;
+  const cryostudio::ui::ChromeActions actions = makeChromeActions(st, pendingRun);
 
   // --- MainMenuBar: File, Edit, Simulate, View, Help (E17 1A.2 owns this order). ---
   if (ImGui::BeginMainMenuBar()) {
     if (ImGui::BeginMenu("File")) {
-      // E17 1A.2, the agreed order: New, Open, Open Recent, Save, Save As, Export, Exit. Same
-      // handlers as the TopBar Load/Save (one document flow): saves write at once, and replaces
-      // and Exit queue a PendingAction that resolves through the save prompt.
       const bool idle = !st.session.busy();
       if (ImGui::MenuItem("New", "Ctrl+N", false, idle) && actions.onNewDesign) actions.onNewDesign();
       if (ImGui::MenuItem("Open...", "Ctrl+O", false, idle) && actions.onLoadDesign)
@@ -2677,6 +2806,13 @@ void buildUi(ShellState& st) {
         }
         ImGui::EndMenu();
         if (chosen) actions.onOpenRecent(*chosen);
+      }
+      if (ImGui::BeginMenu("Examples", idle && !cryo::app::demos().empty())) {
+        for (const auto& demo : cryo::app::demos()) {
+          if (ImGui::MenuItem(demo.name.c_str())) actions.onLoadDemo(demo.id);
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", demo.description.c_str());
+        }
+        ImGui::EndMenu();
       }
       ImGui::Separator();
       if (ImGui::MenuItem("Save", "Ctrl+S", false, idle) && actions.onSaveDesign) actions.onSaveDesign();
@@ -2771,10 +2907,8 @@ void buildUi(ShellState& st) {
   st.png.viewportDrawnThisFrame = false;
   st.png.viewportResult.reset();
 
-  // --- N5.2 chrome bands: top bar (brand/tabs/Demos/Save/Load/Run) then status bar (engine dot +
-  //     KPIs). Drawn BEFORE the dockspace so their viewport side bars shrink the work area first. ---
-  cryostudio::ui::drawTopBar(st.app, st.chrome, actions);
-  cryostudio::ui::drawStatusBar(st.app);
+  cryostudio::ui::drawTopBar(st.app, actions);
+  cryostudio::ui::drawStatusBar(st.app, st.chrome);
 
   // --- per-view dockspace over the remaining work area, then that view's windows ---
   const cryo::app::AppView view = st.app.view;
@@ -2792,9 +2926,17 @@ void buildUi(ShellState& st) {
         case cryostudio::WindowViewAction::UnmountBuilder:
           cryostudio::ui::builderViewUnmounted(st.builder);
           break;
-        case cryostudio::WindowViewAction::UnmountPlateLab:
+        case cryostudio::WindowViewAction::UnmountPlateLab: {
+          const auto workspace = st.platelab.workspace;
           cryostudio::ui::plateLabViewUnmounted(st.platelab);
+          st.platelab.workspace = workspace;
+          st.plateViewport.pointerNavigation = {};
+          cryostudio::ui::cancelViewportEditDrag(st.plateViewport.directEdit);
+          cryostudio::ui::endRulerDrag(st.plateViewport.ruler, true);
+          st.plateViewport.editor.dragStart.reset();
+          st.plateViewport.contextRevision.reset();
           break;
+        }
         case cryostudio::WindowViewAction::ResetPlateCamera:
           cryostudio::ui::resetPlateViewportCamera(st.plateViewport);
           break;
@@ -2916,6 +3058,13 @@ void buildUi(ShellState& st) {
   if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive()) {
     (void)commitDocumentEditFlushed(st);
     st.documentEditOpen = false;
+  }
+  if (pendingRun && !st.session.busy() && !st.solver.busy()) {
+    if (*pendingRun == cryo::app::EngineJobKind::Plate) {
+      (void)startPlateRun(st);
+    } else {
+      (void)startCycleRun(st, /*stay=*/false);
+    }
   }
   // E17 1A.4: after the commit, before this frame's save or replace acts.
   autosaveTick(st);

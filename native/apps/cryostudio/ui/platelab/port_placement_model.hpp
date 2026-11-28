@@ -116,6 +116,16 @@ void applyPortPlacement(cryo::app::AppState& st, PortEnd end, const cryo::PortBo
 /// The 12 edges of a port's box in WORLD metres: the plate-local region offset by `boundsMin`
 /// (the plate bbox minimum, PlateViewportGeometry::bounds[0]). A sphere draws as its bounding
 /// cube. Fixed edge order: the four x-parallel edges, then y, then z.
+struct PortSelectionHit {
+  PortEnd end;
+  double distance;
+};
+/// Pick the nearest displayed port envelope. A solid in front occludes it unless through-selection is on.
+std::optional<PortSelectionHit> pickPlatePort(const std::optional<cryo::PortRegion>& inlet,
+    const std::optional<cryo::PortRegion>& outlet, const std::array<double, 3>& boundsMin,
+    const CursorRay& ray, std::optional<double> nearestSurface, bool selectThroughSurfaces,
+    double surfaceTolerance);
+
 using PortEdge = std::array<std::array<double, 3>, 2>;
 std::array<PortEdge, 12> portWireframeEdges(const cryo::PortRegion& port,
                                             const std::array<double, 3>& boundsMin);

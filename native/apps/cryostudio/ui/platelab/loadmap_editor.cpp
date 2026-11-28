@@ -141,6 +141,16 @@ double bodyTimK(const std::string& pickId) {
 }  // namespace
 
 void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui, PlateViewportState* viewport) {
+  const auto selectInCad = [&](std::optional<ViewportEditSelection> object,
+                               std::optional<std::string> bodyId = {}) {
+    PlateViewportGeometry geometry;
+    geometry.sourceBodies = &st.plate.sourceBodies;
+    geometry.sourceRects = &st.plate.load.sources;
+    geometry.inputRevision = st.plateInputRevision;
+    geometry.bounds = st.plate.meshBounds;
+    selectPlateCadObject(*viewport, geometry, object, std::move(bodyId));
+  };
+
   enum class StructuralActionKind : std::uint8_t { ApplyPreset, Duplicate, Remove, Add };
   struct StructuralAction {
     StructuralActionKind kind;
@@ -371,11 +381,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui, PlateViewpo
         cryo::toString(static_cast<cryo::LoadFaceDir>(authoredFace));
     const plate_panel_detail::ObjectCard card("##surface-load-object",heading);
     if(viewport && ImGui::SmallButton("Select load in CAD")) {
-      viewport->adaptiveAuthoring=true;viewport->selectedBodyId.reset();viewport->directEdit={};
-      viewport->directEdit.selected=ViewportEditSelection{false,i,0,authoredFace};
-      viewport->directEdit.identity=sources[i].label.value_or("");viewport->directEdit.load=sources[i];
-      viewport->directEdit.revision=st.plateInputRevision;
-      if(st.plate.meshBounds)viewport->directEdit.facePoint[authoredFace/2]=(*st.plate.meshBounds)[authoredFace%2][authoredFace/2];
+      selectInCad(ViewportEditSelection{false, i, 0, authoredFace});
       lm.selected={static_cast<int>(i)};ui.loadFaceContext=authoredFace;
     }
     // label input (controlled: value = s.label ?? '', placeholder `src {i+1}`).
@@ -937,7 +943,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui, PlateViewpo
     const plate_panel_detail::ObjectCard bodyCard("##source-body-object",
         "Source body "+std::to_string(i+1)+" | "+bodies[i].id);
     if(viewport && ImGui::SmallButton("Select body in CAD")) {
-      viewport->adaptiveAuthoring=true;viewport->directEdit={};viewport->selectedBodyId=bodies[i].id;
+      selectInCad(std::nullopt, bodies[i].id);
     }
     // ---- id + power + dup/× ----
     char idBuf[128];
@@ -1256,10 +1262,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui, PlateViewpo
       if (ImGui::SmallButton("remove")) removeRegion = ri;
       ImGui::TextWrapped("Owner: %s (body-local coordinates)",bodies[i].id.c_str());
       if(viewport && ImGui::SmallButton("Select region in CAD")) {
-        viewport->adaptiveAuthoring=true;viewport->selectedBodyId.reset();viewport->directEdit={};
-        viewport->directEdit.selected=ViewportEditSelection{true,ri,i,nearestRegionFace(bodies[i].regions[ri],bodies[i])};
-        viewport->directEdit.identity=bodies[i].regions[ri].id;viewport->directEdit.bodyIdentity=bodies[i].id;
-        viewport->directEdit.region=bodies[i].regions[ri];viewport->directEdit.revision=st.plateInputRevision;
+        selectInCad(ViewportEditSelection{true, ri, i, nearestRegionFace(bodies[i].regions[ri], bodies[i])});
       }
       const int regionFace = nearestRegionFace(bodies[i].regions[ri], bodies[i]);
       ImGui::SetNextItemWidth(100.0f * uiScale());

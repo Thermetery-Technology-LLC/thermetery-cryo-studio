@@ -206,7 +206,7 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
   }
 
   if (isBath) {
-    hintText("Bath cooling is configured in the Plate sim panel above — the per-channel march "
+    hintText("Bath cooling is configured under Simulation setup. The per-channel march "
              "never runs in bath mode.");
   } else if (isFlooded) {
     // ---- Pool source ----
@@ -227,7 +227,7 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
     }
     ImGui::PopID();
     if (presentation.showSourceMissingHint) {
-      hintText("No cycle result yet — run the cycle in Builder, or switch to Manual.");
+      hintText("No cycle result yet. Run the cycle or select Manual.");
     }
 
     if (sourceAtFrameStart == ChannelsSource::Manual) {
@@ -362,7 +362,7 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
       }
       ImGui::PopID();
       if (presentation.showSourceMissingHint) {
-        hintText("No cycle result yet — run the cycle in Builder, or switch to Manual.");
+        hintText("No cycle result yet. Run the cycle or select Manual.");
       }
 
       if (presentation.showTwoPhaseSourceFields) {
@@ -470,7 +470,7 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
 }  // namespace
 
 void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
-                       const PlateLabActions& actions, bool& plateGpuEngine,
+                       bool& plateGpuEngine,
                        int& cpuThreads, const std::string& engineDesc) {
   using cryo::app::PlateMaterialKind;
   using cryo::app::TcoolantMode;
@@ -478,7 +478,6 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   cryo::app::PlateLabState& plate = st.plate;
   beginPlateDraftDomain(ui, PlateDraftDomain::Controls);
   PlateControlIntent controlIntent;
-  bool runRequested = false;
   bool inputChanged = false;
   std::optional<cryo::DiscretizationMode> discretizationMode;
   // E14 (D-E14-24) voxel-size advisor, drained in the epilogue with every other edit.
@@ -1283,36 +1282,7 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     }
   }
 
-  // ---- Run button + progress ----
-  {
-    const bool canRun = discretization.canSolve && plate.mesh != nullptr &&
-                        st.workerStatus() == cryo::app::WorkerStatus::Ready && !plate.running;
-    if (!canRun) ImGui::BeginDisabled();
-    if (ImGui::Button(plate.preparing ? "Preparing…" : plate.running ? "Solving…" : "Run plate sim",
-                      ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
-      runRequested = true;
-    }
-    if (!plate.mesh && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      wrappedTooltip(noPlateTooltip(st));
-    }
-    if (!canRun) ImGui::EndDisabled();
-
-    if (plate.running) {
-      const std::optional<double> pct =
-          plate.progress.has_value() ? plate.progress->pct : std::nullopt;
-      const float frac = pct.has_value() ? static_cast<float>(*pct / 100.0)
-                                         : static_cast<float>(-1.0 * ImGui::GetTime());
-      ImGui::ProgressBar(frac, ImVec2(-1.0f, 0.0f), "");
-      std::string line = plate.progress.has_value() ? plate.progress->note : std::string("working");
-      if (pct.has_value()) line += " — " + cryo::app::fmt(*pct, 0) + "%";
-      hintText(line);
-    }
-  }
-
   endCardGroup();
-  ImGui::Dummy(ImVec2(0.0f, 10.0f * cryostudio::ui::uiScale()));
-
-  inputChanged = drawChannelsCard(st, ui, controlIntent) || inputChanged;
   endPlateDraftDomain(ui, PlateDraftDomain::Controls);
 
   // E14 (D-E14-24): accepting the offer is ONE ordinary store edit — the same write the voxel
@@ -1337,7 +1307,49 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   if (voxelAdvisorDismiss) ui.voxelAdvisorDismissedRevision = st.plateInputRevision;
   if (transition.structureChanged || methodChanged)
     invalidatePlateDraftDomain(ui, PlateDraftDomain::Controls);
-  if (runRequested) actions.runPlate();
+}
+
+void drawPlateChannelsPanel(cryo::app::AppState& st, PlateLabUiState& ui) {
+  beginPlateDraftDomain(ui, PlateDraftDomain::Controls);
+  PlateControlIntent intent;
+  const bool changed = drawChannelsCard(st, ui, intent);
+  endPlateDraftDomain(ui, PlateDraftDomain::Controls);
+  const auto transition = reducePlateControlIntent(plateControlSnapshot(st.plate), intent);
+  if (transition.changed) applyPlateControlSnapshot(st.plate, transition.next);
+  if (changed || transition.changed) st.markPlateInputChanged();
+  if (transition.structureChanged) invalidatePlateDraftDomain(ui, PlateDraftDomain::Controls);
+}
+
+bool drawPlatePortPanel(cryo::app::AppState& st, PlateLabUiState& ui, PortEnd end) {
+  auto& plate = st.plate;
+  const bool inlet = end == PortEnd::Inlet;
+  const bool offered = portToolsOffered(plate.channels.enabled, plate.wettedMode);
+  const bool generated = plate.generator.has_value();
+  ImGui::SeparatorText(inlet ? "Inlet port" : "Outlet port");
+  if (!offered) {
+    hintText("Enable internal channels to assign ports.");
+    return false;
+  }
+  const auto& port = inlet ? plate.channels.inlet : plate.channels.outlet;
+  if (generated) hintText(kPortGeneratorLockTooltip);
+  if (!port) hintText("No port assigned. Pick a face above a channel to place one.");
+  ImGui::BeginDisabled(generated || !plate.mesh);
+  const bool place = ImGui::Button(inlet ? "Place inlet" : "Place outlet");
+  ImGui::EndDisabled();
+
+  beginPlateDraftDomain(ui, PlateDraftDomain::Controls);
+  PlateControlIntent intent;
+  dropStalePortFieldRejection(ui.portFieldRejection, st);
+  drawPortFields(st, ui, intent, end, port, generated || !plate.mesh);
+  if (ui.portFieldRejection) warnText(ui.portFieldRejection->message);
+  endPlateDraftDomain(ui, PlateDraftDomain::Controls);
+  const auto transition = reducePlateControlIntent(plateControlSnapshot(plate), intent);
+  if (transition.changed) {
+    applyPlateControlSnapshot(plate, transition.next);
+    st.markPlateInputChanged();
+  }
+  drawPortCheckStatus(st, ui);
+  return place;
 }
 
 }  // namespace cryostudio::ui

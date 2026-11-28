@@ -94,9 +94,36 @@ struct PlateLabCanvasZoom {
   double panPxY{0.0};
 };
 
+enum class PlateWorkspacePage {
+  Geometry, Component, Loads, Selection, Channels, Port, Loop, Simulation, Preparation, Results, History
+};
+
+// Navigation and compact-pane choices are session UI, outside the design and its undo history.
+struct PlateWorkspaceState {
+  PlateWorkspacePage page{PlateWorkspacePage::Geometry};
+  bool compactInspector{false};
+  bool showModel{true};
+  bool showInspector{true};
+  bool revealSelectionInTree{false};
+  std::size_t component{0};
+  std::weak_ptr<const cryo::TriangleMesh> componentSource;
+};
+
+struct PlateWorkspaceLayout {
+  bool modelFits;
+  bool compact;
+  float modelWidth;
+  float canvasWidth;
+  float inspectorWidth;
+  float gap;
+};
+
+PlateWorkspaceLayout plateWorkspaceLayout(float width, float scale, const PlateWorkspaceState& state);
+
 /// Component-local Plate Lab state. AppState inputs/results and PlateViewportState preferences
 /// deliberately live elsewhere and therefore cannot be reset by the unmount transition.
 struct PlateLabUiState {
+  PlateWorkspaceState workspace;
   bool focusResolutionControls{false};
   MeshUnit stlUnit{MeshUnit::Mm};
   /// Geometry-panel error line (STL import / sample failures).

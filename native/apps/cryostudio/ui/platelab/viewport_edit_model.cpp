@@ -38,14 +38,15 @@ bool viewportEditMatches(const ViewportEditSelection& s, const PlacementQuad& q)
 }
 
 std::optional<ViewportEditHit> pickViewportEditQuad(const std::vector<PlacementQuad>& quads,
-    const CursorRay& ray, std::optional<double> nearestSurface, double surfaceTolerance) {
+    const CursorRay& ray, std::optional<double> nearestSurface, bool selectThroughSurfaces,
+    double surfaceTolerance) {
   std::optional<ViewportEditHit> nearest;
   for (const auto& q : quads) {
     if (!validFace(q.dir)) continue;
     double t = 0;
     const auto hit = planeHit(ray, q.points[0], q.dir, &t);
     if (!hit || (nearest && t >= nearest->distance)) continue;
-    if (nearestSurface && t > *nearestSurface + std::max(0.0, surfaceTolerance)) continue;
+    if (!selectThroughSurfaces && nearestSurface && t > *nearestSurface + std::max(0.0, surfaceTolerance)) continue;
     const auto axes = planeAxes(q.dir);
     bool insideQuad = true;
     for (int a : axes) {
@@ -106,16 +107,14 @@ bool discardViewportEditDraft(ViewportEditState& state,
   state.drag.reset();state.dirty=false;state.message.clear();return true;
 }
 
-bool beginViewportEditDrag(ViewportEditState& s, const ViewportEditHit& hit,
+bool selectViewportEditObject(ViewportEditState& s, const ViewportEditSelection& p,
     const std::vector<cryo::HeatSourceRect>& sources,
     const std::vector<cryo::SourceBodySpec>& bodies, std::uint64_t revision) {
-  const auto& p = hit.selection;
-  if (!validFace(p.dir) || !finite(hit.point) || (p.region
+  if (!validFace(p.dir) || (p.region
       ? p.bodyIndex >= bodies.size() || p.index >= bodies[p.bodyIndex].regions.size()
       : p.index >= sources.size())) return false;
   s = {};
   s.selected = p;
-  s.facePoint = hit.point;
   s.revision = revision;
   if (p.region) {
     s.region = bodies[p.bodyIndex].regions[p.index];
@@ -129,6 +128,14 @@ bool beginViewportEditDrag(ViewportEditState& s, const ViewportEditHit& hit,
       return false;
     }
   }
+  return true;
+}
+
+bool beginViewportEditDrag(ViewportEditState& s, const ViewportEditHit& hit,
+    const std::vector<cryo::HeatSourceRect>& sources,
+    const std::vector<cryo::SourceBodySpec>& bodies, std::uint64_t revision) {
+  if (!finite(hit.point) || !selectViewportEditObject(s, hit.selection, sources, bodies, revision))
+    return false;
   s.drag = ViewportEditDrag{hit.point, {}, s.load, s.region, false};
   return true;
 }

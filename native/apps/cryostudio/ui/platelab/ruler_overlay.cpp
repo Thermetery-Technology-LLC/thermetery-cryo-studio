@@ -38,21 +38,12 @@ RulerLabel makeLabel(const PlateRulerState& state, ImVec2 a, ImVec2 b,
 }
 }  // namespace
 
-void drawPlateRulerControls(PlateRulerState& state) {
-  if (ImGui::Checkbox("Ruler", &state.enabled) && !state.enabled) endRulerDrag(state, true);
-  if (!state.enabled) return;
-  ImGui::SameLine();
-  if (ImGui::SmallButton("Clear ruler")) clearRuler(state);
-  ImGui::TextWrapped("Click two surface points. Drag an endpoint, line or label to move the ruler. "
-                     "Esc cancels a drag; Clear ruler starts a new measurement.");
-}
-
 bool drawPlateRuler(PlateRulerState& state, const OrbitCamera& camera,
                     ImVec2 imagePosition, ImVec2 imageSize, int renderWidth, int renderHeight,
                     bool hovered, const std::vector<CadSurfaceRef>& surfaces,
                     const std::function<std::optional<RulerPoint>(const RulerPoint&,
                                                                  const RulerPoint&)>& pickOverride) {
-  if (!state.enabled || imageSize.x <= 0 || imageSize.y <= 0 || renderWidth <= 0 || renderHeight <= 0)
+  if (imageSize.x <= 0 || imageSize.y <= 0 || renderWidth <= 0 || renderHeight <= 0)
     return false;
   const auto& io = ImGui::GetIO();
   const ImVec2 mouse = io.MousePos;
@@ -158,7 +149,7 @@ bool drawPlateRuler(PlateRulerState& state, const OrbitCamera& camera,
     dl->AddCircle(*p, 5.0f * uiScale(), colour, 0, 2.0f * uiScale());
   }
   dl->PopClipRect();
-  return state.drag != RulerHandle::None || (state.enabled && !io.KeyShift);
+  return state.drag != RulerHandle::None || !io.KeyShift;
 }
 
 }  // namespace cryostudio::ui

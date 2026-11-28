@@ -12,22 +12,22 @@ This guide takes you from download to a solved liquid cold plate in about 15 min
 
 The window needs a Vulkan graphics driver. If it never appears, run `cryostudio.exe` from Command Prompt and read the line starting `fatal:`.
 
-The tabs: **Builder** (refrigeration cycle), **Workshop** (3-D layout), **Plate Lab** (cold plate), **Results** (cycle results). The top-bar **▶ Run** solves the cycle only.
+Choose a workspace in the header. **Builder** edits the refrigeration cycle, **Workshop** shows its 3-D layout, **Plate Lab** edits the cold plate, and **Cycle results** shows the solved cycle. In a narrow window, click the current workspace name to switch. An asterisk beside the document name marks unsaved edits.
 
 ## 2. Worked example: a liquid cold plate
 
 Goal: a 200 W die on a 60 × 20 × 8 mm copper block with one straight water channel.
 
-1. Click the **Plate Lab** tab. In the **Geometry** card, open **Load design preset** and choose **Waterblock**.
-2. Click **Run plate sim**. **Cancel plate job** stops a run.
-3. Read the **Results** card of **Plate Lab**:
+1. Open **Plate Lab** and choose **Geometry** in the model tree. Open **Load design preset** and choose **Waterblock**. In a narrow window, **Model** opens the tree. At the smallest widths, choosing a model item opens **Inspector**. Choose **Canvas** to return to the plate, then **Inspector** to revisit its settings.
+2. Choose **Run plate** in the header. Watch the status bar for progress or choose **Cancel plate** to stop the job.
+3. Open **Plate results** in the model tree and check the following values.
    - **T max** is the hottest solid temperature.
    - **Total power** should read 200 W.
    - **Plate duty** is the heat the water removes: 200 W, within 0.4 W.
    - **Convergence** should read **converged**.
    - **Mixed exit T** is the outlet water temperature: about 29.2 °C.
    - "Total ΔP" is the channel pressure drop.
-4. Set **Mass flow ṁ** to 40 g/s, press Enter and click **Run plate sim** again. **Mixed exit T** reads about 28.0 °C. Ctrl+Z, or Undo in the **Edit** menu, goes back to 20 g/s.
+4. Open **Channels**, set **Mass flow ṁ** to 40 g/s, press Enter and click **Run plate** again. Return to **Plate results**. **Mixed exit T** reads about 28.0 °C. Ctrl+Z, or Undo in the **Edit** menu, goes back to 20 g/s.
 5. Save with **File** > **Save** (Ctrl+S).
 6. **File** > **Export** writes the result you are looking at, for example **Plate summary (CSV)** or **Temperature field for ParaView (VTK)**. A greyed-out item has no result yet; hover it for the reason.
 
@@ -42,25 +42,27 @@ Accuracy: the template solves on **Uniform/manual** at a **Voxel size** of 0.25 
 From CAD:
 
 1. Export as in [Exporting from SolidWorks](solidworks-export.md).
-2. In **Plate Lab**, set **STL units**, click **Import STL…**, then check **Load face** and **Bounding box**.
-3. Edit the loads in the **Loads** card.
-4. In **Refrigerant channels**, tick **enable**, choose **Single-phase (waterblock)** and set the coolant.
-5. Click **Auto-propose ports**, which bands the two ends of the longest horizontal axis; check they cover your channel ends. Or choose **Place inlet** or **Place outlet** in the centre view toolbar and click a plate face over a channel.
-6. Click **Run plate sim**.
+2. In **Plate Lab**, choose **Geometry**, set **STL units**, click **Import STL…**, then check **Load face** and **Bounding box**.
+3. Choose **Loads** to edit the heat sources.
+4. Choose **Channels**, tick **enable** in **Refrigerant channels**, choose **Single-phase (waterblock)** and set the coolant.
+5. Click **Auto-propose ports**, which bands the two ends of the longest horizontal axis. Check that they cover the channel ends. To place them individually, open the canvas tool selector, choose **Place inlet** or **Place outlet**, then click a plate face over a channel. To inspect an existing port, select it under **Channels** in the tree or click its outline with **Select**. **View options** > **Select through surfaces** also lets you pick a port behind the plate.
+6. Click **Run plate**.
 
 From dimensions:
 
-1. Click **New cold plate**, then **Parallel** or **Serpentine**, and set the dimensions in the **Cold plate parameters** card. **Regenerate** rebuilds the plate from the card.
-2. Edit the loads, then click **Run plate sim**.
+1. In **Geometry**, click **New cold plate**, then **Parallel** or **Serpentine**, and set the dimensions in the **Cold plate parameters** card. **Regenerate** rebuilds the plate from the card.
+2. Edit the loads, then click **Run plate**.
 
 The generator sets the water and the ports, so **Auto-propose ports**, **Place inlet** and **Place outlet** stay disabled until you click **Detach**. Skip **Auto-propose ports** on an even-pass serpentine: both ports share one end.
 
+To add a heat source in the canvas, choose **Place load** for a surface or **Place region** for a source body. Set the power and dimensions in the inspector, then click the face. Drag across a face to size the footprint directly. Choose **Select** and click an object to inspect its dimensions. Drag a load or region to move it, or edit its values and choose **Apply**. Right-drag orbits the view, middle-drag pans, and the wheel zooms. Choose **Measure** and click two surface points to read their separation.
+
 ## 4. Cycle plus cold plate
 
-1. Top bar **Demos**: choose **R290 chiller, 1 kW cold plate**, then **▶ Run**.
-2. In **Plate Lab**, click **Use sample plate**. In **Refrigerant channels**, tick **enable**, choose **Two-phase (boiling refrigerant)**, set **Inlet state source** to **From cycle**, click **Auto-propose ports**.
-3. Click **Run plate sim**; compare **vs loop Q_evap** and **Mixed exit SH** with the cycle.
-4. Click **Apply duty + ΔP to loop**, then **▶ Run** again. Do not tick **Link to Plate Lab** afterwards: it overwrites the applied duty.
+1. Choose **File** > **Examples** > **R290 chiller, 1 kW cold plate**. Open **Builder** and choose **Run cycle**.
+2. Open **Plate Lab**, choose **Geometry** and click **Use sample plate**. Open **Channels**, tick **enable**, choose **Two-phase (boiling refrigerant)**, set **Inlet state source** to **From cycle** and click **Auto-propose ports**.
+3. Click **Run plate**, open **Plate results**, and compare **vs loop Q_evap** and **Mixed exit SH** with the cycle.
+4. Click **Apply duty + ΔP to loop**, return to **Builder** and choose **Run cycle** again. Leave **Link to Plate Lab** unchecked to keep the applied duty.
 
 ## 5. Help and feedback
 

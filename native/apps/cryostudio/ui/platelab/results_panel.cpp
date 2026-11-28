@@ -7,7 +7,6 @@
 #include "plate_panel_widgets.hpp"
 #include "results_panel_model.hpp"
 
-#include "../run_history_panel.hpp"
 #include "../ui_scale.hpp"
 
 #include <imgui.h>
@@ -200,7 +199,7 @@ void drawTecResults(const PlateResultsReadyView& results) {
   }
 }
 
-// The card's content above the run history; returns early for the empty and failed states.
+// The results inspector returns early for the empty and failed states.
 void drawPlateResultsBody(cryo::app::AppState& state, PlateLabUiState& ui) {
   const std::shared_ptr<const cryo::PlateSimResult> result = state.plate.result;
   const cryo::app::PlateResultPresentationProvenance* provenance =
@@ -320,9 +319,6 @@ void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
   panel::beginCardGroup();
   panel::mutedText("Results");
   drawPlateResultsBody(state, ui);
-  // E18 2E.4: the plate run history, below the warning list. It is drawn in every state (no
-  // result, a failed or a ready one), so the rows a design brings back show before any run.
-  drawRunHistory(state, cryo::app::RunKind::Plate);
   panel::endCardGroup();
 }
 

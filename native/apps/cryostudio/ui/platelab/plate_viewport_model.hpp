@@ -31,6 +31,8 @@ namespace cryostudio::ui {
 /// Section-slice axis (twin of src/ui/platelab/slice.ts SliceAxis). X = side, Y = front, Z = plan.
 enum class SliceAxis { X, Y, Z };
 
+enum class PortEnd : std::uint8_t;
+
 struct PlateCompletedFieldCapture {
   std::shared_ptr<const cryo::PlateSimResult> result;
   std::shared_ptr<const cryo::app::PlateFieldView> view;
@@ -76,6 +78,9 @@ struct PlateCanvasDragStep {
   PlateCanvasDrag action{PlateCanvasDrag::None};
   std::array<double, 2> delta{};
 };
+/// A context click must begin on the canvas and stay under the orbit threshold through release.
+bool plateCanvasContextClick(const PlateCanvasNavigation& navigation,
+    const std::array<double, 2>& releasePosition, double thresholdPixels);
 /// Own screen-coordinate thresholding includes a fast press/release with no held-motion frame;
 /// ImGui's held-only maximum drag distance is deliberately not involved.
 PlateCanvasDragStep advancePlateCanvasDrag(PlateCanvasNavigation& navigation, int button,
@@ -140,11 +145,13 @@ struct PlateViewportState {
   double renderScale{1.0};
   PlateRulerState ruler;
   ViewportEditState directEdit;
-  bool selectionInspectorOpen{false};
+  // Body edits remain local to the inspector until Apply.
+  std::optional<uint64_t> bodyDraftRevision;
   std::optional<uint64_t> contextRevision;
-  std::optional<std::size_t> contextBodyIndex;
+
   cryo::SourceBodySpec contextBodyDraft;
   std::optional<std::string> selectedBodyId; // UI identity only; exact authored body id
+  std::optional<PortEnd> selectedPort;
   bool selectThroughSurfaces{false};
   std::array<double, 2> placementScreenStart{};
   PlateCanvasNavigation pointerNavigation;
@@ -308,6 +315,12 @@ struct PlateViewportGeometry {
   /// clears the block and so gives the port tools back.
   bool channelsAuthorable{true};
 };
+
+// Selection shared by the model tree, diagnostics and the viewport inspector.
+void selectPlateViewportTool(PlateViewportState& state, PlacementTool tool);
+void selectPlateCadPort(PlateViewportState& state, const PlateViewportGeometry& geometry, PortEnd end);
+void selectPlateCadObject(PlateViewportState& state, const PlateViewportGeometry& geometry,
+    std::optional<ViewportEditSelection> selection, std::optional<std::string> sourceBodyId = {});
 
 // A station result has no authority to bind the global authoring CAD/assignments.
 // Explicit base-plate editing uses the original geometry instead.

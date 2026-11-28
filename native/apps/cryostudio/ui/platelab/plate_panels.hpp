@@ -47,13 +47,7 @@ struct PlateLabActions {
   /// file, parseSTL + scaleMesh(unit factor) and setPlateMesh (MeshPanel.tsx loadFile),
   /// surfacing errors in geoError — only the dialog needs the shell (hwnd).
   std::function<std::optional<std::string>()> openStlDialog;
-  /// Run button (ControlsPanel.tsx runPlate): the panel emits this only after its own fields
-  /// submit. The shell may queue it until sibling Plate Lab panels submit, then drives
-  /// beginRunPlate() → solver thread → finish/fail via the frame poll. canRun gating is here.
-  std::function<void()> runPlate;
-  /// E13/P2 (D-E13-17): the Loop card's own "Run loop" button (native-only, no web twin). Same
-  /// contract as runPlate: emitted after the card's fields submit; the shell queues it, then drives
-  /// beginRunPlateLoop() → solver thread (submitPlateLoop) → finish/fail via the frame poll.
+  /// Defer the Loop panel's run until edited fields have submitted this frame.
   std::function<void()> runPlateLoop;
 };
 
@@ -63,19 +57,16 @@ struct PlateLabActions {
 void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
                        const PlateLabActions& actions, bool& persistCamera);
 
-/// Left column, cards 2+3 (controls_panel.cpp) — "Plate sim" (material combo + custom k, coolant HTC, coolant
-/// temperature radio pair + manual °C field, wetted surfaces combo + help line, voxel size +
-/// grid-cell estimate + slow/cap warnings, Run button + progress) then the "Refrigerant
-/// channels" card (ChannelsCard.tsx: enable, source, manual inlet-state fields, correlation,
-/// port readouts + Auto-propose/Clear via cryo::app::proposePorts). ChannelsCard is drawn by
-/// this call (the web ControlsPanel renders <ChannelsCard/> as its sibling).
-/// `plateGpuEngine` binds the ShellState session toggle (native-only; the persistCamera
-/// session-scope precedent) and `engineDesc` is SolverThread::engineDescription() — the last
-/// backend disclosure line ("gpu — NVIDIA TITAN RTX"; empty before the first solve).
-/// `cpuThreads` is the session CPU solver width, 0 for automatic sizing.
-void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
-                       const PlateLabActions& actions, bool& plateGpuEngine,
+/// Simulation setup and the channel/port inspector use the same document edit reducer.
+void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui, bool& plateGpuEngine,
                        int& cpuThreads, const std::string& engineDesc);
+void drawPlateChannelsPanel(cryo::app::AppState& st, PlateLabUiState& ui);
+/// Edits one selected port. Returns true when the user requests placement in the canvas.
+bool drawPlatePortPanel(cryo::app::AppState& st, PlateLabUiState& ui, PortEnd end);
+
+/// New-document canvas. Reuses the Geometry inspector's import, generator and presets.
+void drawPlateGeometrySources(cryo::app::AppState& st, PlateLabUiState& ui,
+                              const PlateLabActions& actions);
 
 /// Right column, card 2 (results_panel.cpp) — "Results": no-result/error/ok states, readout grid (Tmax hot-
 /// colored, TbaseAvg, Rjc, ΔT to coolant = Rjc·totalPower, total power, wetted area cm²,

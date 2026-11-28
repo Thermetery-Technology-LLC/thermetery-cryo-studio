@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 #include <variant>
 
@@ -138,6 +139,39 @@ void applyPortPlacement(cryo::app::AppState& st, PortEnd end, const cryo::PortBo
   st.markUserEdit(portEditLabel(end));
   port = box;
   st.markPlateInputChanged();
+}
+
+std::optional<PortSelectionHit> pickPlatePort(const std::optional<cryo::PortRegion>& inlet,
+    const std::optional<cryo::PortRegion>& outlet, const Vec3& boundsMin,
+    const CursorRay& ray, std::optional<double> nearestSurface, bool selectThroughSurfaces,
+    double surfaceTolerance) {
+  std::optional<PortSelectionHit> best;
+  for (const auto end : {PortEnd::Inlet, PortEnd::Outlet}) {
+    const auto& port = end == PortEnd::Inlet ? inlet : outlet;
+    if (!port) continue;
+    const auto [lo, hi] = portExtent(*port);
+    // Slab intersection in plate-local space, using the same bounds as the wireframe.
+    double entry = 0.0;
+    double exit = std::numeric_limits<double>::infinity();
+    for (int axis = 0; axis < 3 && entry <= exit; ++axis) {
+      const double origin = ray.origin[axis] - boundsMin[axis];
+      const double direction = ray.dir[axis];
+      if (!std::isfinite(origin) || !std::isfinite(direction) || !std::isfinite(lo[axis]) ||
+          !std::isfinite(hi[axis]) || lo[axis] > hi[axis]) { exit = -1; break; }
+      if (direction == 0) {
+        if (origin < lo[axis] || origin > hi[axis]) exit = -1;
+        continue;
+      }
+      const double first = (lo[axis] - origin) / direction;
+      const double second = (hi[axis] - origin) / direction;
+      entry = std::max(entry, std::min(first, second));
+      exit = std::min(exit, std::max(first, second));
+    }
+    if (entry > exit || !std::isfinite(exit) || (best && entry >= best->distance)) continue;
+    if (!selectThroughSurfaces && nearestSurface && entry > *nearestSurface + surfaceTolerance) continue;
+    best = PortSelectionHit{end, entry};
+  }
+  return best;
 }
 
 std::array<PortEdge, 12> portWireframeEdges(const cryo::PortRegion& port, const Vec3& boundsMin) {

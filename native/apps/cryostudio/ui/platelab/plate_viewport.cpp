@@ -130,12 +130,10 @@ bool drawViewportEditInspector(PlateViewportState& state, PlateViewportCache& ca
   bool applied=false;
   const bool region = edit.selected->region;
   ImGui::PushID("viewport_edit");
-  ImGui::Text("Selected %s: %s", region ? "region" : "load",
+  ImGui::TextWrapped("Selected %s: %s", region ? "region" : "load",
                edit.identity.empty() ? "unnamed" : edit.identity.c_str());
-  ImGui::SameLine();
   if (ImGui::SmallButton("Deselect")) { edit = {}; ImGui::PopID(); return false; }
   const auto field = [&](const char* name, double& metres) {
-    if (ImGui::GetContentRegionAvail().x < 180 * uiScale()) ImGui::NewLine();
     double mm = metres * 1000;
     ImGui::SetNextItemWidth(105 * uiScale());
     if (ImGui::InputDouble(name, &mm, 0, 0, "%.17g")) {
@@ -146,28 +144,27 @@ bool drawViewportEditInspector(PlateViewportState& state, PlateViewportCache& ca
   };
   ImGui::BeginDisabled(edit.drag.has_value());
   if (region) {
-    ImGui::TextDisabled("Body-local offsets; Z depth follows the attached body's downward axis.");
+    ImGui::TextWrapped("Offsets are body-local. Depth follows the downward axis.");
     field("X offset mm", edit.region.x); field("Y offset mm", edit.region.y);
     field("Z depth mm", edit.region.z);
-    field("width mm", edit.region.w); ImGui::SameLine(); field("depth span mm", edit.region.d);
-    ImGui::SameLine(); field("thickness mm", edit.region.h);
+    field("width mm", edit.region.w); field("depth span mm", edit.region.d);
+    field("thickness mm", edit.region.h);
   } else {
     const auto axes = loadFaceInPlaneAxes(edit.selected->dir);
     if(geometry.bounds) if(const auto attachment=cryo::plate::describePlateSourceAttachment(edit.load,
         (*geometry.bounds)[0],(*geometry.bounds)[1],deps.ihsBlock))
-      ImGui::Text("Authored attachment: %s, %c = %.9g mm",attachment->surfaceId.c_str(),worldAxisChar(attachment->axis),attachment->min[attachment->axis]*1000);
+      ImGui::TextWrapped("Authored attachment: %s, %c = %.9g mm",attachment->surfaceId.c_str(),worldAxisChar(attachment->axis),attachment->min[attachment->axis]*1000);
     ImGui::TextDisabled("Face %s; u = %c, v = %c", cryo::toString(
         static_cast<cryo::LoadFaceDir>(edit.selected->dir)), worldAxisChar(axes[0]), worldAxisChar(axes[1]));
     const std::string u=std::string(1,worldAxisChar(axes[0]))+" offset mm";
     const std::string v=std::string(1,worldAxisChar(axes[1]))+" offset mm";
     field(u.c_str(),edit.load.x);field(v.c_str(),edit.load.y);
-    ImGui::TextDisabled("Normal axis %c follows the authored attachment; no free normal offset.",worldAxisChar(edit.selected->dir/2));
-    field("width mm", edit.load.w); ImGui::SameLine(); field("height mm", edit.load.d);
+    ImGui::TextWrapped("The authored attachment fixes the %c coordinate.",worldAxisChar(edit.selected->dir/2));
+    field("width mm", edit.load.w); field("height mm", edit.load.d);
   }
   double& watts = region ? edit.region.power : edit.load.power;
   ImGui::SetNextItemWidth(105 * uiScale());
   if (ImGui::InputDouble("Power W", &watts, 0, 0, "%.17g")) edit.dirty = true;
-  ImGui::SameLine();
   ImGui::BeginDisabled(!edit.dirty);
   if (ImGui::Button("Apply")) applied=applyViewportEditDraft(edit, cache, geometry, deps);
   ImGui::EndDisabled();
@@ -177,58 +174,83 @@ bool drawViewportEditInspector(PlateViewportState& state, PlateViewportCache& ca
   return applied;
 }
 
-void drawViewportContextMenu(PlateViewportState& state,PlateViewportCache& cache,
-    const PlateViewportGeometry& geometry,const PlateViewportDeps& deps) {
-  if(!ImGui::BeginPopup("CAD load actions")) {
-    if(state.contextRevision) {
-      const auto& bodies=geometry.sourceBodies?*geometry.sourceBodies:kNoSourceBodies;
-      const auto& sources=geometry.sourceRects?*geometry.sourceRects:kNoSources;
-      (void)discardViewportEditDraft(state.directEdit,sources,bodies,geometry.inputRevision);
-      state.contextRevision.reset();state.contextBodyIndex.reset();
-    }
+const char* cadToolLabel(PlacementTool tool) {
+  switch (tool) {
+    case PlacementTool::Orbit: return "Select";
+    case PlacementTool::Load: return "Place load";
+    case PlacementTool::Region: return "Place region";
+    case PlacementTool::Inlet: return "Place inlet";
+    case PlacementTool::Outlet: return "Place outlet";
+    case PlacementTool::Measure: return "Measure";
+  }
+  return "Select";
+}
+
+void drawViewportContextMenu(PlateViewportState& state, const PlateViewportGeometry& geometry,
+                             const PlateViewportDeps& deps) {
+  if (!ImGui::BeginPopup("CAD object actions")) {
+    state.contextRevision.reset();
     return;
   }
-  const auto& bodies=geometry.sourceBodies?*geometry.sourceBodies:kNoSourceBodies;
-  const auto& sources=geometry.sourceRects?*geometry.sourceRects:kNoSources;
-  const bool current=state.contextRevision && *state.contextRevision==geometry.inputRevision;
-  if(state.contextBodyIndex) {
-    const auto index=*state.contextBodyIndex;
-    const bool valid=current && index<bodies.size() && bodies[index].id==state.contextBodyDraft.id;
-    if(!valid){ImGui::TextUnformatted("This body changed; close and select it again.");}
-    else {
-      auto& body=state.contextBodyDraft;
-      ImGui::Text("Body volume: %s",body.id.c_str());
-      ImGui::TextWrapped(body.component ? "Imported component geometry is fixed. Revise CAD to move or resize it." :
-          "Attached below the plate mating plane. Z follows the attachment and body thickness; it is not a free translation.");
-      const auto field=[&](const char* name,double& metres){double mm=metres*1000;ImGui::SetNextItemWidth(150*uiScale());if(ImGui::InputDouble(name,&mm,0,0,"%.17g"))metres=mm*.001;};
-      ImGui::BeginDisabled(body.component.has_value());
-      field("X offset mm",body.x);field("Y offset mm",body.y);
-      field("X extent mm",body.w);field("Y extent mm",body.d);field("Z thickness mm",body.h);
-      ImGui::EndDisabled();
-      ImGui::SetNextItemWidth(150*uiScale());ImGui::InputDouble("Power W",&body.power,0,0,"%.17g");
-      const bool finite=std::isfinite(body.x)&&std::isfinite(body.y)&&std::isfinite(body.w)&&std::isfinite(body.d)&&
-          std::isfinite(body.h)&&std::isfinite(body.power)&&body.x>=0&&body.y>=0&&body.w>0&&body.d>0&&body.h>0&&body.power>=0;
-      ImGui::BeginDisabled(!finite || !deps.updateBody);
-      if(ImGui::Button("Apply body edit")){deps.updateBody(index,body);state.contextRevision.reset();ImGui::CloseCurrentPopup();}
-      ImGui::EndDisabled();
-      if(deps.removeBody && ImGui::Button("Delete body")){deps.removeBody(index);state.selectedBodyId.reset();state.contextBodyIndex.reset();state.contextRevision.reset();ImGui::CloseCurrentPopup();}
+  const auto& bodies = geometry.sourceBodies ? *geometry.sourceBodies : kNoSourceBodies;
+  const auto& sources = geometry.sourceRects ? *geometry.sourceRects : kNoSources;
+  const bool current = state.contextRevision == geometry.inputRevision;
+  const auto body = std::find_if(bodies.begin(), bodies.end(), [&](const auto& item) {
+    return state.selectedBodyId && item.id == *state.selectedBodyId;
+  });
+  if (current && body != bodies.end()) {
+    ImGui::TextUnformatted(body->id.c_str());
+    if (ImGui::MenuItem("Delete body", nullptr, false, static_cast<bool>(deps.removeBody))) {
+      deps.removeBody(static_cast<size_t>(body - bodies.begin()));
+      state.selectedBodyId.reset();
     }
-  } else if(!current || !viewportEditContextMatches(state.directEdit,sources,bodies,*state.contextRevision,geometry.inputRevision)) {
-    ImGui::TextUnformatted("This load changed; close and select it again.");
+  } else if (current && viewportEditContextMatches(state.directEdit, sources, bodies,
+                                                   *state.contextRevision, geometry.inputRevision)) {
+    const auto selected = *state.directEdit.selected;
+    const bool removable = selected.region ? static_cast<bool>(deps.removeRegion) : static_cast<bool>(deps.removeLoad);
+    ImGui::TextUnformatted(selected.region ? "Heat region" : "Surface load");
+    if (ImGui::MenuItem(selected.region ? "Delete region" : "Delete load", nullptr, false, removable)) {
+      if (selected.region) deps.removeRegion(selected.bodyIndex, selected.index);
+      else deps.removeLoad(selected.index);
+      state.directEdit = {};
+    }
   } else {
-    if(drawViewportEditInspector(state,cache,geometry,deps)){state.contextRevision.reset();ImGui::CloseCurrentPopup();}
-    const auto selected=state.directEdit.selected;
-    if(selected && ImGui::Button(selected->region?"Delete region":"Delete surface load")) {
-      if(selected->region && deps.removeRegion)deps.removeRegion(selected->bodyIndex,selected->index);
-      else if(!selected->region && deps.removeLoad)deps.removeLoad(selected->index);
-      state.directEdit={};state.contextRevision.reset();ImGui::CloseCurrentPopup();
-    }
-  }
-  if(ImGui::Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape,false)) {
-    (void)discardViewportEditDraft(state.directEdit,sources,bodies,geometry.inputRevision);
-    state.contextRevision.reset();state.contextBodyIndex.reset();ImGui::CloseCurrentPopup();
+    ImGui::TextDisabled("Selection changed. Select the object again.");
   }
   ImGui::EndPopup();
+}
+
+void drawSourceBodyInspector(PlateViewportState& state, const PlateViewportGeometry& geometry,
+                             const PlateViewportDeps& deps, std::size_t index) {
+  const auto& source = (*geometry.sourceBodies)[index];
+  if (state.bodyDraftRevision != geometry.inputRevision || state.contextBodyDraft.id != source.id) {
+    state.contextBodyDraft = source;
+    state.bodyDraftRevision = geometry.inputRevision;
+  }
+  auto& body = state.contextBodyDraft;
+  ImGui::TextWrapped("Source body: %s", body.id.c_str());
+  if (ImGui::SmallButton("Deselect")) { state.selectedBodyId.reset(); return; }
+  ImGui::TextWrapped("%s", body.component ? "Imported component. Its geometry follows the CAD file." :
+      "Attached below the plate. Z follows its thickness and mating plane.");
+  const auto field = [](const char* name, double& metres) {
+    double mm = metres * 1000;
+    ImGui::SetNextItemWidth(100 * uiScale());
+    if (ImGui::InputDouble(name, &mm, 0, 0, "%.17g")) metres = mm * .001;
+  };
+  ImGui::BeginDisabled(body.component.has_value());
+  field("X offset mm", body.x); field("Y offset mm", body.y);
+  field("X extent mm", body.w); field("Y extent mm", body.d); field("Thickness mm", body.h);
+  ImGui::EndDisabled();
+  ImGui::SetNextItemWidth(100 * uiScale());
+  ImGui::InputDouble("Power W", &body.power, 0, 0, "%.17g");
+  const bool valid = std::isfinite(body.x) && std::isfinite(body.y) && std::isfinite(body.w) &&
+      std::isfinite(body.d) && std::isfinite(body.h) && std::isfinite(body.power) &&
+      body.x >= 0 && body.y >= 0 && body.w > 0 && body.d > 0 && body.h > 0 && body.power >= 0;
+  const bool changed = body.x != source.x || body.y != source.y || body.w != source.w ||
+      body.h != source.h || body.d != source.d || body.power != source.power;
+  ImGui::BeginDisabled(!valid || !changed || !deps.updateBody);
+  if (ImGui::Button("Apply body edit")) deps.updateBody(index, body);
+  ImGui::EndDisabled();
 }
 
 void drawPreparedMeshGeometry(const PlateViewportGeometry& geometry,PlateViewportState& state,PlateViewportCache& cache) {
@@ -757,12 +779,96 @@ void drawAdaptivePlateViewport(const std::shared_ptr<const cryo::PlateSimResult>
 }
 } // namespace
 
+void selectPlateViewportTool(PlateViewportState& state, PlacementTool tool) {
+  endRulerDrag(state.ruler, true);
+  cancelViewportEditDrag(state.directEdit);
+  selectPlacementTool(state.editor, tool);
+  state.selectedPort.reset();
+}
+
+void selectPlateCadObject(PlateViewportState& state, const PlateViewportGeometry& geometry,
+    std::optional<ViewportEditSelection> selection, std::optional<std::string> sourceBodyId) {
+  selectPlateViewportTool(state, PlacementTool::Orbit);
+  state.directEdit = {};
+  state.selectedBodyId.reset();
+  state.bodyDraftRevision.reset();
+  const auto& bodies = geometry.sourceBodies ? *geometry.sourceBodies : kNoSourceBodies;
+  const auto& sources = geometry.sourceRects ? *geometry.sourceRects : kNoSources;
+  if (selection && selectViewportEditObject(state.directEdit, *selection, sources, bodies,
+                                             geometry.inputRevision)) {
+    state.adaptiveAuthoring = true;
+  } else if (sourceBodyId && std::any_of(bodies.begin(), bodies.end(), [&](const auto& body) {
+               return body.id == *sourceBodyId;
+             })) {
+    state.selectedBodyId = std::move(sourceBodyId);
+    state.adaptiveAuthoring = true;
+  }
+}
+
+void selectPlateCadPort(PlateViewportState& state, const PlateViewportGeometry& geometry, PortEnd end) {
+  selectPlateCadObject(state, geometry, std::nullopt);
+  state.selectedPort = end;
+  state.adaptiveAuthoring = true;
+}
+
+bool drawPlateCadInspector(const PlateViewportGeometry& geometry, PlateViewportState& state,
+                           PlateViewportCache& cache, const PlateViewportDeps& deps) {
+  if (geometry.station && !state.adaptiveAuthoring) return false;
+  auto& editor = state.editor;
+  if (editor.tool == PlacementTool::Measure) {
+    ImGui::TextUnformatted("Measure");
+    if (state.ruler.points == 2) ImGui::Text("Distance: %.9g mm", rulerLength(state.ruler) * 1000);
+    ImGui::TextWrapped("%s", state.ruler.points == 2 ? "Drag an endpoint to revise the measurement." :
+        state.ruler.points == 1 ? "Pick the second point." : "Pick a point on the surface.");
+    ImGui::BeginDisabled(state.ruler.points == 0);
+    if (ImGui::Button("Clear ruler")) clearRuler(state.ruler);
+    ImGui::EndDisabled();
+    return true;
+  }
+  if (editor.tool != PlacementTool::Orbit) {
+    ImGui::TextUnformatted(cadToolLabel(editor.tool));
+    if (!portEndForTool(editor.tool)) {
+      ImGui::SetNextItemWidth(100 * uiScale());
+      ImGui::InputDouble("Power W", &editor.power, 0, 0, "%.17g");
+    }
+    const auto sizeField = [](const char* label, double& value) {
+      ImGui::SetNextItemWidth(100 * uiScale());
+      ImGui::InputDouble(label, &value, 0, 0, "%.17g");
+    };
+    sizeField("Width mm", editor.widthMm); sizeField("Height mm", editor.heightMm);
+    if (editor.tool == PlacementTool::Region) sizeField("Thickness mm", editor.thicknessMm);
+    clampPlacementFields(editor);
+    ImGui::TextWrapped("%s", placementToolHint(editor.tool));
+    if (!editor.message.empty()) ImGui::TextWrapped("%s", editor.message.c_str());
+    const auto note = placementPreviewNote(cache.placement.grid.get());
+    if (!note.empty()) ImGui::TextWrapped("%s", note.c_str());
+    return true;
+  }
+  if (state.directEdit.selected) {
+    drawViewportEditInspector(state, cache, geometry, deps);
+    return state.directEdit.selected.has_value();
+  }
+  if (state.selectedBodyId && geometry.sourceBodies) {
+    const auto& bodies = *geometry.sourceBodies;
+    const auto body = std::find_if(bodies.begin(), bodies.end(), [&](const auto& item) {
+      return item.id == *state.selectedBodyId;
+    });
+    if (body != bodies.end()) {
+      drawSourceBodyInspector(state, geometry, deps, static_cast<size_t>(body - bodies.begin()));
+      return true;
+    }
+    state.selectedBodyId.reset();
+  }
+  return false;
+}
+
 void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retainedResult,
                        const PlateViewportGeometry& authoredGeometry, PlateViewportState& state,
                        PlateViewportCache& cache, const PlateViewportDeps& deps, double materialK) {
   drawPreparedMeshGeometry(authoredGeometry.station && !state.adaptiveAuthoring?
       plateViewportThermalGeometry(authoredGeometry):authoredGeometry,state,cache);
-  drawPlateRunComparison(retainedResult,authoredGeometry,state,cache,deps);
+  if ((retainedResult && retainedResult->ok) || state.comparison.reference)
+    drawPlateRunComparison(retainedResult, authoredGeometry, state, cache, deps);
   const bool stationView=retainedResult && retainedResult->ok && authoredGeometry.station.has_value();
   if(stationView) {
     ImGui::Text("Station result: %s",authoredGeometry.station->c_str());
@@ -775,13 +881,6 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
     if (ImGui::RadioButton("Thermal results", !state.adaptiveAuthoring)) state.adaptiveAuthoring = false;
     ImGui::SameLine();
     if (ImGui::RadioButton("CAD authoring", state.adaptiveAuthoring)) state.adaptiveAuthoring = true;
-    // E18 2E.4 (spec 2E): the stale cause by the history rows' rule (retainedResultNote over
-    // the ledger fingerprint, the current plate fingerprint and the engine stamp), not revision
-    // numbers: an undo back to the solved inputs clears it, as it makes the history row current.
-    if (deps.retainedResultFacts) {
-      const std::string note = retainedResultNote(deps.retainedResultFacts(retainedResult));
-      if (!note.empty()) ImGui::TextWrapped("%s", note.c_str());
-    }
     if (state.adaptiveAuthoring)
       ImGui::TextDisabled("Editing authored CAD assignments. The completed thermal result remains retained.");
   }
@@ -792,7 +891,6 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
   const std::shared_ptr<const cryo::PlateSimResult> result =
       editingBase || plateViewportUsesCadAuthoring(state, retainedResult.get()) ? nullptr : retainedResult;
   const bool haveResult = result && result->ok;
-  if(!geometry.station && state.directEdit.selected) ImGui::Checkbox("Selection details overlay",&state.selectionInspectorOpen);
   const auto cadKey = makePlateCadGeometryKey(geometry);
   const bool ownerChanged = cache.cadMeshOwner.owner_before(geometry.meshOwner) ||
       geometry.meshOwner.owner_before(cache.cadMeshOwner) ||
@@ -820,12 +918,14 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
       cache.rulerGeometry.owner_before(geometry.meshOwner) ||
       geometry.meshOwner.owner_before(cache.rulerGeometry)) {
     clearRuler(state.ruler);
-    state.directEdit = {};
+    // A tree click made this frame already refers to the newly installed document.
+    if (state.directEdit.revision != geometry.inputRevision) state.directEdit = {};
     cache.rulerGeometry = geometry.meshOwner;
     cache.rulerMesh = geometry.mesh;
   }
 
   if (haveResult && result->adaptive) {
+    if (state.editor.tool != PlacementTool::Orbit) selectPlateViewportTool(state, PlacementTool::Orbit);
     drawAdaptivePlateViewport(result,geometry,state,cache,deps);
     return;
   }
@@ -899,128 +999,110 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
   // cutoff left over from a dropped result must not switch its picker off.
   const int pickCutoff = placementPickCutoff(mode == 4, state.cutoff3d);
 
-  // Authoring controls must precede the available-height measurement below.
-  const bool authoringAvailable = !geometry.station && (mode == 2 || mode == 3 || mode == 4) &&
-                                  (deps.placeLoad || deps.placeRegion || deps.placePort);
-  // E18 2B: a port tool left armed after channels went off (placePort unset) or the generator
-  // lock engaged disarms, like Escape.
-  const bool portToolsEnabled = deps.placePort && geometry.channelsAuthorable;
-  if (portEndForTool(state.editor.tool) && !portToolsEnabled)
-    selectPlacementTool(state.editor, PlacementTool::Orbit);
-  if (authoringAvailable) {
-    auto& editor = state.editor;
-    for (const auto tool : {PlacementTool::Orbit, PlacementTool::Region, PlacementTool::Load,
-                            PlacementTool::Inlet, PlacementTool::Outlet}) {
-      const bool portTool = portEndForTool(tool).has_value();
-      if (portTool && !deps.placePort) continue;
-      if (tool != PlacementTool::Orbit) ImGui::SameLine();
-      const char* label = tool == PlacementTool::Orbit ? "Select / orbit" :
-                          tool == PlacementTool::Region ? "Place region" :
-                          tool == PlacementTool::Load ? "Place load" :
-                          tool == PlacementTool::Inlet ? "Place inlet" : "Place outlet";
-      const bool locked = portTool && !geometry.channelsAuthorable;
-      if (locked) ImGui::BeginDisabled();
-      if (ImGui::RadioButton(label, editor.tool == tool)) {
-        selectPlacementTool(editor, tool);
-        cancelViewportEditDrag(state.directEdit);
-      }
-      if (locked) {
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-          ImGui::SetTooltip("%s", kPortGeneratorLockTooltip);
-      }
-    }
-    if (editor.tool != PlacementTool::Orbit) {
-      // Port tools reuse the shared footprint and hide the W field (a port carries no power).
-      if (!portEndForTool(editor.tool)) {
-        ImGui::SetNextItemWidth(92.0f * uiScale());
-        ImGui::InputDouble("W##placement", &editor.power, 0, 0, "%.1f");
-      }
-      ImGui::SetNextItemWidth(92.0f * uiScale());
-      ImGui::InputDouble("width mm", &editor.widthMm, 0, 0, "%.17g");
-      ImGui::SetNextItemWidth(92.0f * uiScale());
-      ImGui::InputDouble("height mm", &editor.heightMm, 0, 0, "%.17g");
-      if (editor.tool == PlacementTool::Region) {
-        ImGui::SetNextItemWidth(92.0f * uiScale());
-        ImGui::InputDouble("thickness mm", &editor.thicknessMm, 0, 0, "%.17g");
-      }
-      clampPlacementFields(editor);
-      ImGui::TextWrapped("%s", placementToolHint(editor.tool));
-      if (const char* why = pick3dDisabledReason(pickCutoff)) ImGui::TextWrapped("%s", why);
-      if (!editor.message.empty()) ImGui::TextWrapped("%s", editor.message.c_str());
-      {
-        const std::string note = placementPreviewNote(cache.placement.grid.get());
-        if (!note.empty()) ImGui::TextWrapped("%s", note.c_str());
-      }
-      // WantTextInput still reports last frame's active field, so the Escape that cancels a
-      // W / size edit here (or a field in another column) never also disarms the tool.
-      if (placementEscapeCancels(ImGui::IsKeyPressed(ImGuiKey_Escape, false),
-                                 ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) ||
-                                     ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows),
-                                 ImGui::GetIO().WantTextInput))
-        selectPlacementTool(editor, PlacementTool::Orbit);
-    }
-  }
-
   const bool cadPreview = mode == 4;
   const bool section2d = mode == 1;
   const bool heightfield3d = mode == 5;
   const bool viewCanOrbit = mode >= 2;
+  const bool surfaceView = mode == 2 || mode == 3 || cadPreview;
+  const bool fullSurface = surfaceView && pickCutoff < 0;
+  const bool authoringAvailable = !geometry.station && surfaceView &&
+      (deps.placeLoad || deps.placeRegion || deps.placePort);
+  const bool portToolsEnabled = deps.placePort && geometry.channelsAuthorable;
+  const auto toolAvailable = [&](PlacementTool tool) {
+    switch (tool) {
+      case PlacementTool::Orbit: return true;
+      case PlacementTool::Measure: return fullSurface;
+      case PlacementTool::Load: return fullSurface && authoringAvailable && deps.placeLoad;
+      case PlacementTool::Region: return fullSurface && authoringAvailable && deps.placeRegion;
+      case PlacementTool::Inlet:
+      case PlacementTool::Outlet: return fullSurface && authoringAvailable && portToolsEnabled;
+    }
+    return false;
+  };
+  if (!toolAvailable(state.editor.tool)) selectPlateViewportTool(state, PlacementTool::Orbit);
+  if (fullSurface) {
+    ImGui::SetNextItemWidth(138 * uiScale());
+    if (ImGui::BeginCombo("##cad-tool", cadToolLabel(state.editor.tool))) {
+      for (auto tool : {PlacementTool::Orbit, PlacementTool::Load, PlacementTool::Region,
+                        PlacementTool::Inlet, PlacementTool::Outlet, PlacementTool::Measure}) {
+        if (!authoringAvailable && tool != PlacementTool::Orbit && tool != PlacementTool::Measure) continue;
+        if (portEndForTool(tool) && !deps.placePort) continue;
+        const bool available = toolAvailable(tool);
+        ImGui::BeginDisabled(!available);
+        if (ImGui::Selectable(cadToolLabel(tool), state.editor.tool == tool))
+          selectPlateViewportTool(state, tool);
+        ImGui::EndDisabled();
+        if (!available && portEndForTool(tool) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+          ImGui::SetTooltip("%s", kPortGeneratorLockTooltip);
+      }
+      ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Active canvas tool");
+    if (!authoringAvailable && state.editor.tool == PlacementTool::Measure) {
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Clear ruler")) clearRuler(state.ruler);
+    }
+    if (ImGui::GetContentRegionAvail().x > 0 && ImGui::GetWindowWidth() > 270 * uiScale()) ImGui::SameLine();
+  }
   if (viewCanOrbit) {
     auto& navigation = heightfield3d ? state.hfNavigation : state.navigation;
     if (ImGui::Button("Fit")) { navigation.zoom = 1.0; navigation.targetOffset = {}; }
     ImGui::SameLine();
-    if (ImGui::Button("Reset view")) resetPlateViewportCamera(state);
-    ImGui::SameLine();
-    ImGui::Checkbox("Orthographic", &navigation.orthographic);
-    const char* views[] = {"Isometric", "Top", "Bottom", "Front", "Back", "Left", "Right"};
-    ImGui::SetNextItemWidth(125.0f * uiScale());
-    if (ImGui::BeginCombo("##standardview", "Standard view")) {
-      for (int i = 0; i < 7; ++i) if (ImGui::Selectable(views[i])) {
-        const double az[] = {35, 0, 0, 0, 180, -90, 90};
-        const double el[] = {33, 90, -90, 0, 0, 0, 0};
-        if (heightfield3d) { state.hfAz = az[i]; state.hfEl = el[i]; }
-        else setPlateViewportCamera(state, az[i], el[i]);
+    if (ImGui::Button("View options")) ImGui::OpenPopup("CAD view options");
+    if (ImGui::BeginPopup("CAD view options")) {
+      const char* views[] = {"Isometric", "Top", "Bottom", "Front", "Back", "Left", "Right"};
+      ImGui::SetNextItemWidth(145 * uiScale());
+      if (ImGui::BeginCombo("##standardview", "Standard view")) {
+        for (int i = 0; i < 7; ++i) if (ImGui::Selectable(views[i])) {
+          constexpr double az[] = {35, 0, 0, 0, 180, -90, 90};
+          constexpr double el[] = {33, 90, -90, 0, 0, 0, 0};
+          if (heightfield3d) { state.hfAz = az[i]; state.hfEl = el[i]; }
+          else setPlateViewportCamera(state, az[i], el[i]);
+        }
+        ImGui::EndCombo();
       }
-      ImGui::EndCombo();
+      ImGui::Checkbox("Orthographic", &navigation.orthographic);
+      if (fullSurface && authoringAvailable) {
+        ImGui::Checkbox("Select through surfaces", &state.selectThroughSurfaces);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Allow selection of loads or regions hidden behind the model.");
+      }
+      float renderScale = static_cast<float>(state.renderScale * 100.0);
+      ImGui::SetNextItemWidth(130 * uiScale());
+      if (ImGui::SliderFloat("Render scale", &renderScale, 25, 100, "%.0f%%"))
+        state.renderScale = renderScale / 100.0;
+      if (cache.lastRenderKey) ImGui::TextDisabled("%d x %d px - %s", cache.lastRenderKey->renderWidth,
+          cache.lastRenderKey->renderHeight, deps.renderSurface ? "GPU" : "CPU");
+      if (ImGui::Button("Reset view")) resetPlateViewportCamera(state);
+      ImGui::EndPopup();
     }
-    ImGui::SameLine();
-    float renderScale = static_cast<float>(state.renderScale * 100.0);
-    ImGui::SetNextItemWidth(130.0f * uiScale());
-    if (ImGui::SliderFloat("Render scale", &renderScale, 25.0f, 100.0f, "%.0f%%"))
-      state.renderScale = renderScale / 100.0;
-    if (cache.lastRenderKey && cache.lastRenderKey->renderWidth > 0) {
-      ImGui::SameLine();
-      ImGui::TextDisabled("%d x %d px - %s", cache.lastRenderKey->renderWidth,
-                           cache.lastRenderKey->renderHeight, deps.renderSurface ? "GPU" : "CPU");
-    }
-  } else if (mode == 1 && ImGui::Button("Fit section")) {
-    state.zoom2d = 1.0;
-    state.panPx2dX = state.panPx2dY = 0.0;
+  } else if (section2d && ImGui::Button("Fit section")) {
+    state.zoom2d = 1.0; state.panPx2dX = 0.0; state.panPx2dY = 0.0;
   }
-
-  if ((mode == 2 || mode == 3 || mode == 4) && pickCutoff < 0) {
-    drawPlateRulerControls(state.ruler);
-    if (state.ruler.enabled) {
-      cancelViewportEditDrag(state.directEdit);
-      state.editor.dragStart.reset();
-    }
-    if (!state.ruler.enabled && state.editor.tool == PlacementTool::Orbit &&
-        (deps.updateLoad || deps.updateRegion)) {
-      ImGui::Checkbox("Select through surfaces", &state.selectThroughSurfaces);
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Select embedded regions through the plate or body. Off: select only exposed objects.");
-      ImGui::TextDisabled("Click a load or region to inspect; drag it to move. Escape cancels.");
-    }
-  } else if (mode == 2 || mode == 3) {
+  if (state.editor.tool != PlacementTool::Orbit && placementEscapeCancels(
+      ImGui::IsKeyPressed(ImGuiKey_Escape, false),
+      ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) || ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows),
+      ImGui::GetIO().WantTextInput)) {
+    if (state.ruler.drag != RulerHandle::None) endRulerDrag(state.ruler, true);
+    else selectPlateViewportTool(state, PlacementTool::Orbit);
+  }
+  if (surfaceView && !fullSurface) {
     cancelViewportEditDrag(state.directEdit);
-    endRulerDrag(state.ruler, true);
-    ImGui::TextDisabled("Show the full solid to measure or edit surface objects.");
+    ImGui::TextWrapped("Show the full solid to measure or edit surface objects.");
+  } else if (fullSurface) {
+    const char* hint = nullptr;
+    switch (state.editor.tool) {
+      case PlacementTool::Orbit:
+        hint = authoringAvailable ? "Select an object. Right-drag to orbit; middle-drag or Shift-drag to pan."
+                                  : "Right-drag to orbit; middle-drag or Shift-drag to pan.";
+        break;
+      case PlacementTool::Measure: hint = "Pick two surface points. Esc returns to Select."; break;
+      case PlacementTool::Region: hint = "Click or drag a source body face to place a region. Esc cancels."; break;
+      case PlacementTool::Load: hint = "Click or drag a plate face to place a load. Esc cancels."; break;
+      case PlacementTool::Inlet:
+      case PlacementTool::Outlet: hint = "Pick the plate face over a channel. Drag to size the port. Esc cancels."; break;
+    }
+    ImGui::TextWrapped("%s", state.editor.message.empty() ? hint : state.editor.message.c_str());
   }
-  if (cadPreview) ImGui::TextUnformatted("CAD surface - drag to orbit, middle/Shift-drag to pan, scroll to zoom");
-  else if (state.view3d) ImGui::TextUnformatted("3D temperature - drag to orbit, middle/Shift-drag to pan, scroll to zoom");
-  else if (heightfield3d) ImGui::TextUnformatted("Temperature relief - drag to orbit, middle/Shift-drag to pan, scroll to zoom");
-  else if (mode == 1) ImGui::TextUnformatted("Temperature section - middle/Shift-drag to pan, scroll to zoom");
   if (mode >= 2 && !deps.renderSurface && !deps.surfaceUnavailableReason.empty())
     ImGui::TextWrapped("GPU preview unavailable; using CPU: %s", deps.surfaceUnavailableReason.c_str());
   const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -1144,15 +1226,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
     ImGui::InvisibleButton("##plate_viewport_image", size,
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
                            ImGuiButtonFlags_MouseButtonMiddle);
-    const bool inspectorVisible = state.selectionInspectorOpen && state.directEdit.selected && !state.directEdit.drag && !state.ruler.enabled &&
-        state.editor.tool == PlacementTool::Orbit && pickCutoff < 0 &&
-        (mode == 2 || mode == 3 || mode == 4);
-    const ImVec2 inspectorPosition(imagePosition.x + 12 * uiScale(), imagePosition.y + 12 * uiScale());
-    const ImVec2 inspectorSize(std::max(1.0f, std::min(440 * uiScale(), size.x - 24 * uiScale())),
-        std::max(1.0f, std::min(210 * uiScale(), size.y - 24 * uiScale())));
-    const bool overInspector = inspectorVisible && ImGui::IsMouseHoveringRect(inspectorPosition,
-        ImVec2(inspectorPosition.x + inspectorSize.x, inspectorPosition.y + inspectorSize.y));
-    const bool canvasHovered = ImGui::IsItemHovered() && !overInspector;
+    const bool canvasHovered = ImGui::IsItemHovered();
     ImDrawList* imgDl = ImGui::GetWindowDrawList();
     imgDl->PushClipRect(imagePosition, ImVec2(imagePosition.x + size.x, imagePosition.y + size.y),
                         true);
@@ -1236,8 +1310,8 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
         imgDl->PopClipRect();
       }
     }
-    const bool armed = authoringAvailable && state.editor.tool != PlacementTool::Orbit;
-    const bool rulerArmed = state.ruler.enabled && !heightfield3d && pickCutoff < 0;
+    const bool rulerArmed = state.editor.tool == PlacementTool::Measure && fullSurface;
+    const bool armed = authoringAvailable && !rulerArmed && state.editor.tool != PlacementTool::Orbit;
     const bool leftToolHadCapture = state.directEdit.drag.has_value() || state.editor.dragStart.has_value() ||
                                       state.ruler.drag != RulerHandle::None;
     bool leftToolCapturedThisFrame = leftToolHadCapture;
@@ -1286,35 +1360,45 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
           const auto ray = cryostudio::cursorRay(*placementCamera, renderWidth, renderHeight,
               (mouse.x - imagePosition.x) / size.x * renderWidth,
               (mouse.y - imagePosition.y) / size.y * renderHeight);
-          if(canvasHovered && !ImGui::GetIO().KeyShift && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-            const auto hit=pickViewportEditQuad(cache.placementQuadCache,ray);
-            bool opened=false;
-            if(hit && beginViewportEditDrag(edit,*hit,sources,bodies,geometry.inputRevision)) {
-              edit.drag.reset();state.selectedBodyId.reset();state.contextBodyIndex.reset();opened=true;
-            } else {
-              const auto surface=pickCadSurfaces(cad.surfaces,ray.origin,ray.dir);
-              if(surface.hit) {
-                const auto owner=cadPickOwner(cad,surface.surface,bodies);
-                if(owner.kind==PickOwnerKind::SourceBody && owner.index>=0 && static_cast<size_t>(owner.index)<bodies.size()) {
-                  const auto index=static_cast<size_t>(owner.index);state.contextBodyIndex=index;
-                  state.contextBodyDraft=bodies[index];state.selectedBodyId=bodies[index].id;edit={};opened=true;
-                }
-              }
-            }
-            if(opened){state.contextRevision=geometry.inputRevision;state.pointerNavigation={};ImGui::OpenPopup("CAD load actions");}
-          }
-          if (canvasHovered && !ImGui::GetIO().KeyShift &&
-              ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-            const auto hit = pickViewportEditQuad(cache.placementQuadCache,ray);
-            if (hit && (hit->selection.region ? static_cast<bool>(deps.updateRegion)
-                                              : static_cast<bool>(deps.updateLoad))) {
-              if (beginViewportEditDrag(edit, *hit, sources, bodies, geometry.inputRevision)) {
-                state.selectedBodyId.reset();
-                edit.drag->screenStart = {static_cast<double>(mouse.x), static_cast<double>(mouse.y)};
+          const bool contextClick = canvasHovered && !ImGui::GetIO().KeyShift &&
+              ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
+              plateCanvasContextClick(state.pointerNavigation, navigationPosition, ImGui::GetIO().MouseDragThreshold);
+          const bool selectClick = canvasHovered && !ImGui::GetIO().KeyShift && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+          if (contextClick || selectClick) {
+            const auto surface = pickCadSurfaces(cad.surfaces, ray.origin, ray.dir);
+            // Authored surfaces and float CAD triangles can differ by floating-point roundoff.
+            // A numerical tolerance also keeps the far face of a thin region truly occluded.
+            const std::optional<double> visibleDepth = surface.hit
+                ? std::optional<double>{surface.t} : std::nullopt;
+            const double tolerance = surface.hit ? std::max(1e-9, std::abs(surface.t) * 1e-7) : 0.0;
+            const auto hit = pickViewportEditQuad(cache.placementQuadCache, ray, visibleDepth,
+                                                   state.selectThroughSurfaces, tolerance);
+            const auto port = pickPlatePort(geometry.inlet, geometry.outlet, (*geometry.bounds)[0], ray,
+                                            visibleDepth, state.selectThroughSurfaces, tolerance);
+            const auto owner = surface.hit ? cadPickOwner(cad, surface.surface, bodies) : Pick3dOwner{};
+            state.selectedPort.reset();
+            if (port && (!hit || port->distance < hit->distance - tolerance)) {
+              selectPlateCadPort(state, geometry, port->end);
+            } else if (hit && (hit->selection.region ? static_cast<bool>(deps.updateRegion) : static_cast<bool>(deps.updateLoad)) &&
+                beginViewportEditDrag(edit, *hit, sources, bodies, geometry.inputRevision)) {
+              state.selectedBodyId.reset();
+              if (contextClick) edit.drag.reset();
+              else {
+                edit.drag->screenStart = navigationPosition;
                 leftToolCapturedThisFrame = true;
               }
+            } else {
+              edit = {};
+              if (owner.kind == PickOwnerKind::SourceBody && owner.index >= 0 &&
+                  static_cast<std::size_t>(owner.index) < bodies.size()) {
+                state.selectedBodyId = bodies[static_cast<std::size_t>(owner.index)].id;
+                state.bodyDraftRevision.reset();
+              } else state.selectedBodyId.reset();
             }
-            else edit = {};
+            if (contextClick && (edit.selected || state.selectedBodyId)) {
+              state.contextRevision = geometry.inputRevision;
+              ImGui::OpenPopup("CAD object actions");
+            }
           }
           if (edit.drag) {
             if (ImGui::GetIO().KeyShift || ImGui::IsMouseDown(ImGuiMouseButton_Middle) ||
@@ -1394,11 +1478,13 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
         }
         // E18 2B: each port as a 12-edge wireframe (inlet blue, outlet orange), plate-local
         // ports offset by the bounds min, projected like the load quads above.
-        for (const auto& [port, colour] :
-             {std::pair{&geometry.inlet, IM_COL32(70, 150, 255, 255)},
-              std::pair{&geometry.outlet, IM_COL32(255, 150, 40, 255)}}) {
-          if (!*port) continue;
-          for (const auto& edge : portWireframeEdges(**port, (*geometry.bounds)[0])) {
+        for (const auto end : {PortEnd::Inlet, PortEnd::Outlet}) {
+          const auto& port = end == PortEnd::Inlet ? geometry.inlet : geometry.outlet;
+          if (!port) continue;
+          const bool selected = state.selectedPort == end;
+          const auto colour = selected ? IM_COL32(90, 235, 255, 255) : end == PortEnd::Inlet
+              ? IM_COL32(70, 150, 255, 255) : IM_COL32(255, 150, 40, 255);
+          for (const auto& edge : portWireframeEdges(*port, (*geometry.bounds)[0])) {
             const auto a = cryostudio::projectScreenPoint(*placementCamera, edge[0], renderWidth, renderHeight);
             const auto b = cryostudio::projectScreenPoint(*placementCamera, edge[1], renderWidth, renderHeight);
             if (!a.ok || !b.ok) continue;
@@ -1407,7 +1493,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
                        imagePosition.y + static_cast<float>(a.sy / renderHeight) * size.y),
                 ImVec2(imagePosition.x + static_cast<float>(b.sx / renderWidth) * size.x,
                        imagePosition.y + static_cast<float>(b.sy / renderHeight) * size.y),
-                colour, 2.0f * uiScale());
+                colour, (selected ? 3.5f : 1.5f) * uiScale());
           }
         }
         if(state.selectedBodyId) {
@@ -1438,7 +1524,9 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
         }
         imgDl->PopClipRect();
         auto& editor = state.editor;
-        if (armed && !rulerArmed && !ImGui::GetIO().KeyShift &&
+        if (ImGui::GetIO().KeyShift || ImGui::IsMouseDown(ImGuiMouseButton_Middle) ||
+            ImGui::IsMouseDown(ImGuiMouseButton_Right)) editor.dragStart.reset();
+        if (armed && !ImGui::GetIO().KeyShift &&
             !pick3dDisabledReason(pickCutoff)) {
           const ImVec2 mouse = ImGui::GetMousePos();
           const auto ray = cryostudio::cursorRay(*placementCamera, renderWidth, renderHeight,
@@ -1511,7 +1599,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
               return RulerPoint{origin[0] + hit.t * dir[0], origin[1] + hit.t * dir[1],
                                   origin[2] + hit.t * dir[2]};
             }} : std::function<std::optional<RulerPoint>(const RulerPoint&, const RulerPoint&)>{};
-    const bool rulerCapturesPointer = frameCamera && !heightfield3d && pickCutoff < 0 &&
+    const bool rulerCapturesPointer = rulerArmed && frameCamera &&
         drawPlateRuler(state.ruler, *frameCamera, imagePosition, size,
                         renderWidth, renderHeight, hovered, cad.surfaces, fieldPicker);
     std::array<PlateCanvasDragStep, 3> navigationActions{};
@@ -1573,7 +1661,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
     // Only when NOT dragging, so the tooltip never fights the orbit. Use the exact frame camera,
     // map the cursor into the physical raster, DDA-pick the first solid voxel, and format
     // with the web tooltip. The CAD overlay (mode 3) carries no field — the pick ignores it.
-    if (haveResult && state.view3d && !state.ruler.enabled && navigationButton < 0 && canvasHovered &&
+    if (haveResult && state.view3d && !rulerArmed && navigationButton < 0 && canvasHovered &&
         !ImGui::IsMouseDragging(ImGuiMouseButton_Left) && size.x > 0 && size.y > 0) {
       const cryo::VoxelGridInfo& g = result->grid;
       const double dx3 = g.dx;
@@ -1618,7 +1706,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
     // above) reuses the same CAD pick and the same plate-bbox datum. The camera is rebuilt
     // through the SAME frameCamera the raster used this frame, so the pick cannot drift
     // from the picture. All the math lives in pick3d_model (ImGui-free, its own ctest).
-    if (cadPreview && !state.ruler.enabled && navigationButton < 0 && canvasHovered &&
+    if (cadPreview && !rulerArmed && navigationButton < 0 && canvasHovered &&
         !ImGui::IsMouseDragging(ImGuiMouseButton_Left) && size.x > 0 && size.y > 0) {
       if (frameCamera) {
         const cryostudio::OrbitCamera& camCad = *frameCamera;
@@ -1665,26 +1753,8 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
         }
       }
     }
-    if(!geometry.station)drawViewportContextMenu(state,cache,geometry,deps);
-    else {
-      state.contextRevision.reset();state.contextBodyIndex.reset();
-      if(ImGui::BeginPopup("CAD load actions")){ImGui::CloseCurrentPopup();ImGui::EndPopup();}
-    }
-    if (!geometry.station && state.selectionInspectorOpen && state.directEdit.selected && !state.directEdit.drag && !state.ruler.enabled &&
-        state.editor.tool == PlacementTool::Orbit && pickCutoff < 0 &&
-        (mode == 2 || mode == 3 || mode == 4)) {
-      const auto savedCursor = ImGui::GetCursorScreenPos();
-      ImGui::SetCursorScreenPos(inspectorPosition);
-      ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.04f, 0.06f, 0.09f, 0.96f));
-      ImGui::BeginChild("##viewport_selection_inspector", inspectorSize, ImGuiChildFlags_Borders);
-      drawViewportEditInspector(state, cache, geometry, deps);
-      ImGui::EndChild();
-      ImGui::PopStyleColor();
-      ImGui::SetCursorScreenPos(savedCursor);
-      // Register the restored layout position; ImGui requires an item after manually moving
-      // the cursor beyond the child overlay's last item.
-      ImGui::Dummy(ImVec2(0, 0));
-    }
+    if (!geometry.station) drawViewportContextMenu(state, geometry, deps);
+    else state.contextRevision.reset();
   } else {
     ImGui::TextUnformatted("Run a solve to see the temperature field.");
   }

@@ -7,6 +7,10 @@
 #include <set>
 #include <string>
 
+#include <imgui.h>
+#include <imgui_internal.h>
+
+#include "ui/chrome_state.hpp"
 #include "ui/view_registry.hpp"
 #include "window_view_transition.hpp"
 
@@ -38,7 +42,8 @@ bool hasAction(const WindowViewTransitionPlan& plan, WindowViewAction wanted) {
 void registryContract() {
   const auto& registry = cryostudio::ui::viewRegistry();
   check(registry.size() == kViews.size(), "view registry is exhaustive");
-  const std::array<const char*, 4> labels{"Builder", "Workshop", "Plate Lab", "Results"};
+  const std::array<const char*, 4> labels{"Builder", "Workshop", "Plate Lab", "Cycle results"};
+  const std::array<const char*, 4> dockTitles{"Builder", "Workshop", "Plate Lab", "Results"};
   std::set<std::string> keys;
   for (std::size_t i = 0; i < registry.size(); ++i) {
     check(registry[i].view == kViews[i], "view registry preserves canonical tab order");
@@ -46,13 +51,113 @@ void registryContract() {
           "view registry preserves byte-exact tab labels");
     check(std::string(registry[i].stableKey) == cryo::app::toString(registry[i].view),
           "stable dock key matches the AppView serialization key");
-    check(std::string(registry[i].windowTitle) == labels[i],
+    check(std::string(registry[i].windowTitle) == dockTitles[i],
           "dock window title remains byte-pinned");
     keys.insert(registry[i].stableKey);
     check(&cryostudio::ui::viewDescriptor(registry[i].view) == &registry[i],
           "view lookup returns its registry descriptor");
   }
   check(keys.size() == registry.size(), "stable view keys are unique");
+}
+
+void workspaceHeaderContract() {
+  using cryo::app::EngineAvailability;
+  using cryo::app::EngineJobKind;
+  using cryo::app::EngineJobToken;
+  cryo::app::AppState app;
+  app.engineCoordinator.availability = EngineAvailability::Ready;
+  cryostudio::ui::ChromeActions actions;
+  actions.documentName = std::string(200, 'A');
+  actions.modified = true;
+  std::string invoked;
+  actions.onRunPlate = [&] { invoked += "plate"; };
+  actions.onRunCycle = [&] { invoked += "cycle"; };
+  actions.onCancelPlate = [&] { invoked += "cancel"; };
+
+  // Render the actual header with ImGui's in-memory input queue. No OS window, GPU or solver.
+  ImGui::CreateContext();
+  auto& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  io.DisplaySize = ImVec2(1280, 800);
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+  const auto frame = [&] {
+    ImGui::NewFrame();
+    cryostudio::ui::drawTopBar(app, actions);
+    ImGui::Render();
+  };
+  const auto click = [&](ImVec2 point) {
+    invoked.clear();
+    io.AddMousePosEvent(point.x, point.y);
+    frame();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMouseButtonEvent(0, false);
+    frame();
+  };
+  frame();
+  frame();
+  ImGuiWindow* header = ImGui::FindWindowByName("##CryoTopBar");
+  const auto clickPrimary = [&] {
+    click(ImVec2(header->InnerRect.Max.x - 24, header->InnerRect.GetCenter().y));
+  };
+
+  for (AppView workspace : {AppView::Builder, AppView::Workshop, AppView::Results}) {
+    app.setView(workspace);
+    clickPrimary();
+    check(invoked == "cycle", "cycle workspace Run dispatches exactly one cycle solve");
+  }
+  app.setView(AppView::Platelab);
+  clickPrimary();
+  check(invoked.empty(), "Plate Lab without a mesh never dispatches a cycle or plate solve");
+  app.plate.mesh = std::make_shared<cryo::TriangleMesh>();
+  clickPrimary();
+  check(invoked == "plate", "Plate Lab Run dispatches exactly one plate solve");
+  app.plate.discretization.emplace().version = 99;
+  clickPrimary();
+  check(invoked.empty(), "Plate Lab refuses an unsupported discretization policy");
+  app.plate.discretization.reset();
+  actions.documentBusy = true;
+  clickPrimary();
+  check(invoked.empty(), "a pending document action disables Run");
+  actions.documentBusy = false;
+  actions.solverBusy = true;
+  clickPrimary();
+  check(invoked.empty(), "a draining solver disables Run");
+  app.engineCoordinator.active = EngineJobToken{EngineJobKind::Plate, 7};
+  clickPrimary();
+  check(invoked.empty(), "Plate Lab cannot cancel a plate token owned by a sweep");
+  app.plate.running = true;
+  clickPrimary();
+  check(invoked == "cancel", "a running Plate Lab job dispatches cancellation");
+  app.engineCoordinator.active = EngineJobToken{EngineJobKind::Cycle, 8};
+  clickPrimary();
+  check(invoked.empty(), "a stale plate running flag cannot cancel another job kind");
+  app.engineCoordinator.active = EngineJobToken{EngineJobKind::Plate, 9};
+  app.setView(AppView::Builder);
+  clickPrimary();
+  check(invoked.empty(), "switching to Builder cannot cancel the active plate job");
+  app.engineCoordinator.active.reset();
+  app.plate.running = false;
+  actions.solverBusy = false;
+
+  io.DisplaySize = ImVec2(380, 720);
+  ImGui::GetStyle().FontScaleMain = 1.5f;
+  app.setView(AppView::Platelab);
+  frame();
+  frame();
+  clickPrimary();
+  check(invoked == "plate", "Run plate stays clickable at compact width and 150% font scale");
+  click(ImVec2(header->InnerRect.Min.x + 24, header->InnerRect.GetCenter().y));
+  const auto& popups = ImGui::GetCurrentContext()->OpenPopupStack;
+  check(popups.Size == 1 && popups[0].Window, "compact header opens the workspace chooser");
+  if (popups.Size == 1 && popups[0].Window) {
+    const auto& popup = *popups[0].Window;
+    click(ImVec2(popup.InnerRect.Min.x + 32, popup.InnerRect.Min.y + 15));
+    check(app.view == AppView::Builder, "compact chooser selects Builder");
+    clickPrimary();
+    check(invoked == "cycle", "compact header follows the newly selected workspace");
+  }
+  ImGui::DestroyContext();
 }
 
 void firstMountPreservesStaging() {
@@ -156,6 +261,7 @@ void transientWindowOpenAndCloseEdges() {
 
 int main() {
   registryContract();
+  workspaceHeaderContract();
   firstMountPreservesStaging();
   transitionMatrix();
   leaveFirstOrdering();

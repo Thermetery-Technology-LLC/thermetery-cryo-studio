@@ -82,6 +82,7 @@ add_executable(cryostudio
   ui/platelab/results_panel_model.cpp
   ui/platelab/plate_lab_view_model.cpp
   ui/platelab/plate_panel_widgets.cpp
+  ui/platelab/plate_model_tree.cpp
   ui/platelab/geometry_panel.cpp
   ui/platelab/controls_panel.cpp
   ui/platelab/results_panel.cpp
@@ -727,11 +728,12 @@ if(CRYO_BUILD_TESTS)
 
   add_executable(cryostudio_window_view_transition_test
     tests/window_view_transition_test.cpp
+    ui/top_bar.cpp
     ui/view_registry.cpp
     window_view_transition.cpp)
   target_include_directories(cryostudio_window_view_transition_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_window_view_transition_test PRIVATE cryo_app)
+  target_link_libraries(cryostudio_window_view_transition_test PRIVATE cryo_app imgui)
   cryo_target_warnings(cryostudio_window_view_transition_test)
   cryo_fp_strict(cryostudio_window_view_transition_test)
   add_test(NAME "cryostudio::window_view_transition"

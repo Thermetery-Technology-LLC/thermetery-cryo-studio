@@ -138,6 +138,11 @@ void refreshPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& res
 void refreshPlateRegionCells(PlateViewportCache& cache, const PlateViewportGeometry& geometry,
                              const PlateViewportDeps& deps);
 
+/// Render the active CAD tool or selected object in the properties rail. Returns false when
+/// there is no selection or tool to inspect. Reacquire geometry after viewport edit callbacks.
+bool drawPlateCadInspector(const PlateViewportGeometry& geometry, PlateViewportState& state,
+                           PlateViewportCache& cache, const PlateViewportDeps& deps);
+
 /// Draw controls, field image, legend, orbit interaction, the 2D per-voxel hover probe, and the
 /// optional heat-flux streamline overlay (`materialK` = plate material conductivity, W/(m·K),
 /// passed at the call boundary for q = -k·∇T). Renders the derived CAD surface pre-solve and offers

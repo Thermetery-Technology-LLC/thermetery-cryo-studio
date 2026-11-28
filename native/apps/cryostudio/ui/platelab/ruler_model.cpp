@@ -81,9 +81,7 @@ void endRulerDrag(PlateRulerState& state, bool cancel) {
 }
 
 void clearRuler(PlateRulerState& state) {
-  const bool enabled = state.enabled;
   state = PlateRulerState{};
-  state.enabled = enabled;
 }
 
 }  // namespace cryostudio::ui
