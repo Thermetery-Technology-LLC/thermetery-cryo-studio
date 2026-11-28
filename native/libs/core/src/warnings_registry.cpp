@@ -83,6 +83,13 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"IHS_TIM_SPLIT_IGNORED", {kWarn}, "plate/ihs/warnings.ts"},        // split TIMs / lumped R″ mismatch placement
       {"IHS_THIN_GRID", {kWarn}, "plate/ihs/warnings.ts"},               // slab < 2 voxel layers
 
+      // ---- E18 / spec 2C thin-feature check (D-E18-4): native thin_features.cpp (native-only) ----
+      // Once per result, like IHS_THIN_GRID. Measured on the plate mesh; LOST = the grid dropped
+      // (or filled) a feature under 2 cells across, UNRESOLVED = it survives with fewer than 2.
+      {"THIN_FEATURE_LOST", {kWarn}, "native thin_features.cpp"},          // t + tol < 2h, wrong occupancy
+      {"THIN_FEATURE_UNRESOLVED", {kWarn}, "native thin_features.cpp"},    // t + tol < 2h, feature survives
+      {"THIN_FEATURE_CHECK_SKIPPED", {kInfo}, "native thin_features.cpp"}, // triangle-test budget spent
+
       // ---- E13/P0 source bodies (D-E13-1..5): native simulate_prep.hpp (native-only) ----
       // MODE_UNSUPPORTED / RECT_OVERLAP refuse the solve; the rest are once per offending body.
       {"SOURCE_BODY_MODE_UNSUPPORTED", {kCrit}, "native simulate_prep.hpp"},  // bodies + IHS/channels/TEC/solve-for/flooded/bath
@@ -241,6 +248,9 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"SP_PROPS_RANGE", {kCrit}, "plate/channels/singlePhase/warnings.ts"},    // LiquidPropTable build fail → uniform-h fallback
       {"SP_BOILING_ONSET", {kWarn}, "plate/channels/singlePhase/warnings.ts"},  // local T_w > Tsat(P): coolant boiling
       {"SP_HIGH_EXIT_DT", {kInfo}, "plate/channels/singlePhase/warnings.ts"},   // exit ΔT a large fraction of subcooling
+      // E18 2D.8 ([F] ruling 44, D-E18-6): native-only. A connected channel whose section between
+      // the ports holds N > 1 parallel legs; shape per leg, equal split, header losses not modelled.
+      {"SP_PARALLEL_LEGS", {kInfo}, "native singlePhase/warnings.cpp"},         // N > 1 legs, not branched
 
       // ---- E7γ TEC (Peltier) stage: plate/tec/warnings.ts ----
       // Code SET frozen at γ.0 (D-E7-14), extended by one post-γ-review (D-E7-14 rev.):

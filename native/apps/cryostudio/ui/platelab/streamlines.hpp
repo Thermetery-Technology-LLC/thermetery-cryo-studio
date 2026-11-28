@@ -16,8 +16,10 @@
 // intensity (seedMag − lo)/(hi − lo), in which k cancels again. Do not expect changing k to change
 // the picture.
 //
-// The arithmetic is expression-for-expression identical to the web module and byte-gated
-// cross-engine via sliceStreamlines.parity.json; k and dx are passed in at the call boundary
+// The arithmetic began as an expression-for-expression copy of the web module and is gated by the
+// native-owned reference native/tests/fixtures/sliceStreamlines.json (ctest
+// cryostudio::slice_streamlines_parity; copied from the web file on 2026-11-24, and a deliberate
+// change to this mathematics re-baselines it); k and dx are passed in at the call boundary
 // (no solver constants live here). Deterministic — no time/randomness primitives.
 // ============================================================================================
 #pragma once

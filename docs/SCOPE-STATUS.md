@@ -28,13 +28,14 @@ must not be read as the current roadmap by themselves.
   the lateral-protrusion boundary) as detailed in
   [the E14 status record](design/e14-load-placement-status.md).
 
-- **E15 secondary coolant loop is a PROPOSED epic** (`PLAN-E15-kickoff.md`, 2026-10-30): a
-  pumped single-phase loop between the chiller's evaporator and the cold plate with a
-  fluid-agnostic property source (water, glycol and alcohol brines through CoolProp's
-  incompressible backend, isopropanol from a native table, user-defined knots), grown out of the
-  E13/P2 loop of plates. It is design work only until its status record
-  ([e15-coolant-loop-status.md](design/e15-coolant-loop-status.md)) records adoption; the owner's
-  five decisions in the kickoff precede M1.
+- **E15 secondary coolant loop is an adopted epic** (`PLAN-E15-kickoff.md`, proposed 2026-10-30,
+  adoption recorded 2026-11-24): a pumped single-phase loop between the chiller's evaporator and the
+  cold plate with a fluid-agnostic property source (water, glycol and alcohol brines through
+  CoolProp's incompressible backend, isopropanol from a native table, user-defined fluids), grown
+  out of the E13/P2 loop of plates. M0 to M4 are on `main`. M5, the Plate Lab loop panel, is built
+  on the E17/E18 integration branch as E18 spec 2F; its web note is on hold, and its walkthrough has
+  not been run, so nothing of the panel has been seen on screen. Evidence is in
+  [e15-coolant-loop-status.md](design/e15-coolant-loop-status.md).
 
 - Adopted execution epics **E1–E5** and **E7–E10** are closed.
 - **E6 is an unadopted, unimplemented product draft.** It now proposes only RP-948-qualified

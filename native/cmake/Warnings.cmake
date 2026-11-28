@@ -5,7 +5,8 @@
 #   cryo_fp_strict(<target>)            -> deterministic FP: no contraction, precise.
 #
 # FP policy (binding, D-N2 / cross-track reconciliation 4):
-#   GCC : -O2 -std=c++20 -ffp-contract=off
+#   GCC : -std=c++20 -ffp-contract=off, on top of CMake's default Release flags (-O3 -DNDEBUG);
+#         the GCC presets set no optimisation level of their own
 #   MSVC: /O2 /std:c++20 /fp:precise + a forced-include pragma header (fp_contract off)
 
 function(cryo_target_warnings tgt)

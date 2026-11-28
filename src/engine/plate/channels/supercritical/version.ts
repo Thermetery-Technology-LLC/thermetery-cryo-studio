@@ -11,4 +11,4 @@
  * `bath/version.ts` / `singlePhase/version.ts` precedent) so the contracts (ζ.0) and the validation
  * provenance gate can reference it before the engine exists.
  */
-export const E7_SC_ENGINE_VERSION = 'e7-sc-0.1.0';
+export const E7_SC_ENGINE_VERSION = 'e7-sc-0.2.0';

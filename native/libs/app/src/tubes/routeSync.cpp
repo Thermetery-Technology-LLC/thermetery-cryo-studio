@@ -62,7 +62,7 @@ void syncRoutesToEngine(const RouteSyncArgs& args) {
     if (gauge == nullptr) gauge = gaugeById("3/8");
 
     std::vector<std::array<double, 3>> wps = route->waypoints;
-    if (route->autoRouted) {
+    if (route->autoRouted && args.regenerateAutoRoutes) {  // E17 ruling 35: false keeps wps
       DefaultRouteInput input;
       input.start = ports->start;
       input.end = ports->end;

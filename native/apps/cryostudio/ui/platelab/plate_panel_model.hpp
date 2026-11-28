@@ -15,6 +15,7 @@
 #include "cryo/app/loadmap.hpp"  // E13/P2: BodyInterfaceView (the TIM-half advisory's input)
 #include "cryo/app/plate_material.hpp"
 #include "cryo/app/voxel_advisor.hpp"  // E14 (D-E14-24): VoxelSizeRecommendation / VoxelCapToRaise
+#include "ui/platelab/port_placement_model.hpp"  // E18 2B.5: PortEnd (typed port fields)
 
 namespace cryostudio::ui {
 
@@ -231,11 +232,65 @@ struct ChannelsCardPresentation {
   bool canAutoPropose{false};
   bool canClearPorts{false};
   bool showPortsIncompleteWarning{false};
+  /// E18 2B (spec 2B "Generator lock"): the argument echoed. While a 2A generator drives the
+  /// plate it is the only port writer, so every port writer below is false.
+  bool generatorActive{false};
+  /// The typed port fields (and every other port writer) accept edits.
+  bool canEditPorts{true};
 };
 
+/// `generatorActive` (E18 2B): 2A passes plate.generator.has_value(); until then every call site
+/// keeps the default false, so the lock is in place and dormant. When true, canAutoPropose,
+/// canClearPorts and canEditPorts are false and every disabled port writer shows
+/// kPortGeneratorLockTooltip ("Detach the generator to edit ports").
 ChannelsCardPresentation channelsCardPresentation(
     cryo::WettedMode wettedMode, const cryo::app::PlateChannelsUI& channels,
-    bool hasMesh, bool hasCycle);
+    bool hasMesh, bool hasCycle, bool generatorActive = false);
+
+/// E18 2B.5: one typed port field of the Channels card. Box ports edit min/max x, y, z; sphere
+/// ports (old files) edit centre x, y, z and radius. Values are plate-local, typed in mm.
+enum class PortField : std::uint8_t {
+  MinX, MinY, MinZ, MaxX, MaxY, MaxZ,
+  CentreX, CentreY, CentreZ, Radius,
+};
+
+struct PortFieldEdit {
+  /// intent.ports now carries the edited region (the panel's epilogue publishes it).
+  bool applied{false};
+  /// The value was refused (max not above min, a radius not above zero, a non-finite value, or a
+  /// field of the other port shape): nothing changed and nothing was marked. The card flags it.
+  bool rejected{false};
+  std::string message;
+};
+
+/// The typed-field reducer behind the Channels card's port NumberFields, a user mutator: a
+/// change marks the open document transaction (AppState::markUserEdit, "Edit inlet port" /
+/// "Edit outlet port") and writes the edited region into `intent.ports`, so the panel's one
+/// per-frame publish makes one committed field exactly one undo step. The region edited is
+/// `intent.ports` when an earlier field already set it this frame, else the stored port.
+/// `valueMm` is millimetres; the store gets `valueMm / 1000.0`. An end without a port, or a value
+/// equal to the stored one, is neither applied nor rejected.
+PortFieldEdit withPortField(cryo::app::AppState& st, PlateControlIntent& intent, PortEnd end,
+                            PortField field, double valueMm);
+
+/// E18 2B.5: a refused typed port value as the Channels card keeps it (PlateLabUiState). It names
+/// the plate revision and the stored ports it was refused against, so the card drops it once the
+/// ports change by any route: Ctrl+Z / Ctrl+Y, a viewport pick, a design or preset load, as well
+/// as an accepted field, Auto-propose or Clear.
+struct PortFieldRejection {
+  std::string message;
+  std::uint64_t plateInputRevision{0};
+  std::optional<cryo::PortRegion> inlet;
+  std::optional<cryo::PortRegion> outlet;
+};
+
+/// The rejection for `edit` against the current store (call it when edit.rejected).
+PortFieldRejection portFieldRejection(const cryo::app::AppState& st, const PortFieldEdit& edit);
+
+/// Clears `rejection` when it no longer describes the store: the plate revision moved or either
+/// stored port differs from the one it was refused against. Writes no AppState.
+void dropStalePortFieldRejection(std::optional<PortFieldRejection>& rejection,
+                                 const cryo::app::AppState& st);
 
 // E15/M0 (D-E15-4): the channels-card coolant selector model — every string lives here (the
 // renderer owns widget order only). One option per cryo::coolantLibrary() row, Water first with
@@ -505,5 +560,143 @@ struct VoxelAdvisorPresentationCache {
 const VoxelAdvisorCard& cachedVoxelAdvisorCard(VoxelAdvisorPresentationCache& cache,
     const cryo::app::PlateLabState& plate, std::uint64_t plateInputRevision,
     const std::optional<std::uint64_t>& dismissedRevision);
+
+// --------------------------------------------------------------------------------------------
+// E18 / spec 2A (step 2A.4): the "Cold plate parameters" card. Pure presentation: every label,
+// unit, limit text, readout, enable rule, error and hint the card draws comes from here, so
+// cryostudio::plate_panel_model checks the card without a window. Limits and derived values come
+// from the generator's own constants and functions (cold_plate_generator.hpp) and the two-cell
+// rule from 2C's thin_features.hpp; nothing here does generator arithmetic. Values are SI in and
+// mm (or a count) out.
+// --------------------------------------------------------------------------------------------
+
+/// One numeric field of the card, in display units (mm, or a count for the channel count).
+struct ColdPlateCardField {
+  cryo::plate::ColdPlateField field{cryo::plate::ColdPlateField::LengthX};
+  std::string label;    ///< "Length", "Channel count", ...
+  std::string unit;     ///< "mm", or empty for the count
+  double value{0};      ///< the draft's value in display units
+  int digits{3};        ///< NumberField display digits (0 for the count)
+  std::string limits;   ///< the generator's limit for the field, e.g. "at least 0.5 mm"
+  bool enabled{true};
+  /// The generator's validation message when this field is the one it names.
+  std::optional<std::string> error;
+};
+
+/// One of the two choices (inlet end; first pass for a serpentine of more than one pass).
+struct ColdPlateCardChoice {
+  cryo::plate::ColdPlateField field{cryo::plate::ColdPlateField::InletEnd};
+  std::string label;
+  std::vector<std::string> options;  ///< index 0 and 1, in the enum's order
+  int selected{0};
+  bool enabled{true};
+};
+
+struct ColdPlateCardReadout {
+  std::string label;
+  std::string value;  ///< "6 mm"
+};
+
+struct ColdPlateCardPresentation {
+  std::string title{"Cold plate parameters"};
+  std::string patternLabel;  ///< "Parallel bores" / "Serpentine"; empty when read-only
+  /// The block cannot be read as version 1: no field is shown and `readOnlyReason` says why.
+  bool readOnly{false};
+  std::string readOnlyReason;
+  std::vector<ColdPlateCardField> fields;
+  std::vector<ColdPlateCardChoice> choices;
+  /// Derived dimensions of the shown spec, present only when it validates. Pitch is left out for
+  /// one channel, where it means nothing (cold_plate_generator.hpp, ColdPlateDerived::pitch).
+  std::vector<ColdPlateCardReadout> readouts;
+  /// The generator's validation message for the shown spec (also on its field when the field is
+  /// shown). Set while the user's refused draft is shown, or when a file's parameters are invalid.
+  std::optional<std::string> error;
+  std::optional<cryo::plate::ColdPlateField> errorField;
+  /// D-E18-4's soft rule: the thinnest feature spans fewer than kMinCellsAcross cells of the
+  /// active cell size. A hint, never an error.
+  std::optional<std::string> twoCellHint;
+  /// Adaptive grades its cells, so its run can warn about a wall the minimum-cell hint passes.
+  std::optional<std::string> adaptiveCellNote;
+  /// D-E18-5 for a serpentine: Uniform grid, pressure drop a lower bound.
+  std::optional<std::string> serpentineNotice;
+  /// The port bands are seals, not bores (spec 2A risks table).
+  std::string portHint;
+  /// The generalised void invariant's refusal on the current state.
+  std::optional<std::string> voidRefusal;
+  /// plate.generatorNotice (an overhang list, a mismatch or a load notice).
+  std::optional<std::string> notice;
+  bool canDetach{true};
+  std::string detachLabel{"Detach"};
+  std::string detachTooltip{
+      "Keep the plate, its loads and its ports and drop these parameters. The port tools "
+      "return, starting from the current bands."};
+  /// Regenerate is shown only while the plate differs from readable, valid parameters.
+  bool showRegenerate{false};
+  std::string regenerateLabel{"Regenerate"};
+  std::string regenerateTooltip{
+      "Rebuild the plate from these parameters. Loads keep their offset from the plate centre."};
+};
+
+struct ColdPlateCardInput {
+  /// The stored block; the card is drawn only while one is set.
+  cryo::app::ColdPlateGeneratorBlock block;
+  /// The user's draft when it differs from the stored spec: an edit the generator refused. The
+  /// card shows the draft and its error until the stored block changes.
+  std::optional<cryo::plate::ColdPlateSpec> draft;
+  /// The active cell size, m: Uniform voxelSize, Adaptive minCellSize.
+  double cellSize{0};
+  bool adaptive{false};
+  /// AppState::ColdPlateGeneratorStatus::matchesParameters.
+  bool plateMatchesParameters{true};
+  bool hasMesh{true};
+  /// The plate in use is the procedural sample the design names (meshName is kSampleMeshName and
+  /// nothing is imported): a read-only reason then says the sample is used, not an embedded mesh.
+  bool plateIsSample{false};
+  std::optional<std::string> voidRefusal;
+  std::optional<std::string> notice;
+};
+
+ColdPlateCardPresentation coldPlateCardPresentation(const ColdPlateCardInput& input);
+
+/// The spec with one numeric field set from its display value (mm, or the count). A count that is
+/// not a finite whole number in int range is passed on as is to validation (rounded, saturated).
+cryo::plate::ColdPlateSpec withColdPlateField(const cryo::plate::ColdPlateSpec& spec,
+                                              cryo::plate::ColdPlateField field,
+                                              double displayValue);
+/// The spec with one choice set (index into ColdPlateCardChoice::options).
+cryo::plate::ColdPlateSpec withColdPlateChoice(const cryo::plate::ColdPlateSpec& spec,
+                                               cryo::plate::ColdPlateField field, int option);
+
+/// The refused draft the card keeps, and the written block it was refused against. It is dropped
+/// once the stored block changes (undo, redo, a load, an accepted edit, Detach).
+struct ColdPlateCardDraft {
+  std::optional<cryo::plate::ColdPlateSpec> spec;
+  std::string blockText;
+};
+/// The written text of a block (writeColdPlateSpec, or the verbatim text): the identity the draft
+/// and the card's caches compare. Empty for no block.
+std::string coldPlateBlockText(const std::optional<cryo::app::ColdPlateGeneratorBlock>& block);
+void dropStaleColdPlateDraft(ColdPlateCardDraft& draft,
+                             const std::optional<cryo::app::ColdPlateGeneratorBlock>& block);
+/// The spec the next edit starts from: the refused draft when one is kept, else the stored spec.
+std::optional<cryo::plate::ColdPlateSpec> coldPlateEditBase(
+    const ColdPlateCardDraft& draft,
+    const std::optional<cryo::app::ColdPlateGeneratorBlock>& block);
+/// Record the outcome of one committed card edit: a refusal keeps `attempted` as the draft against
+/// the current block, an accepted edit clears the draft.
+void recordColdPlateEdit(ColdPlateCardDraft& draft,
+                         const std::optional<cryo::app::ColdPlateGeneratorBlock>& block,
+                         const cryo::plate::ColdPlateSpec& attempted, bool refused);
+/// What one committed card edit should do (E18 ruling 39 (i)). Unchanged when the attempt is the
+/// stored spec: every choice and count equal and every length within one picometre (the
+/// generator's own slack, so a value typed back from its mm display, which may differ from the
+/// stored double in the last bit, counts as the same). The card then calls no mutator: no
+/// "Edit cold plate" undo step is recorded and the result is kept; it only drops the refused
+/// draft, which the attempt has returned to the stored block. Apply otherwise, and for a block
+/// that is absent or cannot be read (the card is read-only then and offers no edit).
+enum class ColdPlateEditOutcome : std::uint8_t { Unchanged, Apply };
+ColdPlateEditOutcome coldPlateEditOutcome(
+    const std::optional<cryo::app::ColdPlateGeneratorBlock>& block,
+    const cryo::plate::ColdPlateSpec& attempted);
 
 }  // namespace cryostudio::ui

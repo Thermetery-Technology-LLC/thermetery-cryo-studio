@@ -7,9 +7,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
+#include <exception>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -19,9 +23,13 @@
 
 #include "cli_options.hpp"
 #include "cryo/app/app_state.hpp"
+#include "export_stamp.hpp"
+#include "export_tables.hpp"
+#include "export_write.hpp"
 #include "headless_app_source.hpp"
 #include "json_adapters.hpp"
 #include "solver_thread.hpp"
+#include "submission_fingerprint.hpp"
 #include "workshop_cli.hpp"
 
 #ifdef CRYO_HAVE_COOLPROP
@@ -35,6 +43,49 @@
 
 namespace cryostudio {
 namespace {
+
+// ---- E17 1C.3: --export-dir / --export-time ------------------------------------------------
+// The headless twin of File > Export for a cycle run; every file comes from a 1C.2 builder.
+
+#ifdef CRYO_HAVE_COOLPROP
+/// The wall clock in UTC as YYYY-MM-DDTHH:MM:SSZ, used only when --export-time is absent (the
+/// same code as window_app.cpp's exportCsv lambda). The _WIN32 branch is compile-checked only.
+std::string utcNowText() {
+  const std::time_t utcNow = std::time(nullptr);
+  std::tm utc{};
+#ifdef _WIN32
+  gmtime_s(&utc, &utcNow);
+#else
+  gmtime_r(&utcNow, &utc);
+#endif
+  char utcText[24] = {0};
+  std::strftime(utcText, sizeof(utcText), "%Y-%m-%dT%H:%M:%SZ", &utc);
+  return utcText;
+}
+
+/// Writes `content` unchanged to <dir>/<tableId>.csv (binary: the builders emit LF and the BOM).
+bool writeExportFile(const std::string& dir, const char* tableId, const std::string& content) {
+  const std::string path = dir + '/' + tableId + ".csv";
+  // E17 1C.7: a temporary file and a rename, so a failed write keeps the earlier file.
+  // The arguments are in the ANSI code page on Windows (parseWindowsCommandLine) and
+  // writeExportFileAtomic reads UTF-8: nativeArgToUtf8 decodes with MultiByteToWideChar(CP_ACP)
+  // and encodes UTF-8 there, and keeps the bytes on POSIX. `path` stays as given in the messages.
+  std::string error;
+  const std::optional<std::string> utf8Path = cryostudio::nativeArgToUtf8(path);
+  if (!utf8Path) {
+    std::fprintf(stderr, "run-cycle: export write failed for '%s': %s\n", path.c_str(),
+                 "the path is not valid in the ANSI code page");
+    return false;
+  }
+  if (!cryostudio::writeExportFileAtomic(*utf8Path, content, error)) {
+    std::fprintf(stderr, "run-cycle: export write failed for '%s': %s\n", path.c_str(),
+                 error.c_str());
+    return false;
+  }
+  std::printf("run-cycle: wrote %s\n", path.c_str());
+  return true;
+}
+#endif
 
 // Plain nlohmann::json intentionally sorts object keys, matching cryoparity/cycle goldens.
 #ifdef CRYO_HAVE_COOLPROP
@@ -184,6 +235,13 @@ bool gateCycleGolden(const nlohmann::json& gotResult, const nlohmann::json& expe
 }  // namespace
 
 int runCycleCommand(const Options& opts) {
+  if (!opts.exportDir.empty()) {
+    if (!cryostudio::exportDirectoryExists(opts.exportDir)) {
+      std::fprintf(stderr, "run-cycle: --export-dir '%s' is not an existing directory\n",
+                   opts.exportDir.c_str());
+      return 1;
+    }
+  }
   cryo::app::AppState app;
   std::string loadError;
   if (!loadHeadlessAppSource(app, opts.loadDemo, opts.openPath, loadError)) {
@@ -200,6 +258,9 @@ int runCycleCommand(const Options& opts) {
   }
   app.engineReady({});
   std::optional<cryo::app::CycleRunRequest> cycleRun = app.beginRunCycle();
+  // E17 1C.3: the input hash is the request's, taken right after admission.
+  const std::string cycleFingerprint =
+      (cycleRun && !opts.exportDir.empty()) ? submissionFingerprint(*cycleRun) : std::string();
   std::optional<cryo::SystemSpec> spec =
       cycleRun ? std::optional<cryo::SystemSpec>(cycleRun->spec) : std::nullopt;
   if (!spec.has_value()) {
@@ -296,11 +357,33 @@ int runCycleCommand(const Options& opts) {
     std::printf("run-cycle: wrote %s\n", opts.dumpResultsJson.c_str());
   }
 
+  // E17 1C.3: export the ok async result after the gates and the dump, before --check-golden.
+  // The CLI never calls finishRunCycle, so app.cycleResult stays null: the result is current
+  // exactly as the GUI's "cycleResult ok and !cycleStale" reads right after a run.
+  if (!opts.exportDir.empty()) {
+    ExportStamp stamp = buildIdentityStamp();
+    stamp.exportedUtc = opts.exportTime.empty() ? utcNowText() : opts.exportTime;
+    stamp.engineVersion = engineStamp(async);
+    stamp.inputHash = cycleFingerprint;
+    stamp.inputsCurrent = async.ok && !app.cycleStale;
+    stamp.mesh = kStampMeshNone;
+    if (!writeExportFile(opts.exportDir, kTableCycleStatePoints,
+                         cycleStatePointsCsv(async, stamp)) ||
+        !writeExportFile(opts.exportDir, kTableCycleSummary, cycleSummaryCsv(async, stamp))) {
+      return 1;
+    }
+  }
+
   if (!opts.checkGolden.empty()) {
 #ifdef CRYO_HAVE_TEST_SUPPORT
     nlohmann::json expectedDocument;
     try {
-      expectedDocument = cryo::testing::loadJsonFile(opts.checkGolden);
+      // E17 1A.7: loadJsonFile takes a std::filesystem::path; the narrow argument is decoded
+      // once and given as UTF-8 (mingw reads path(narrow) in the C locale, not the ANSI page).
+      const std::optional<std::string> goldenUtf8 = cryostudio::nativeArgToUtf8(opts.checkGolden);
+      if (!goldenUtf8.has_value()) throw std::runtime_error("cannot open " + opts.checkGolden);
+      expectedDocument = cryo::testing::loadJsonFile(
+          std::filesystem::path(std::u8string(goldenUtf8->begin(), goldenUtf8->end())));
     } catch (const std::exception& error) {
       std::fprintf(stderr, "run-cycle: cannot load --check-golden fixture: %s\n", error.what());
       return 1;

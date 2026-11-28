@@ -30,6 +30,7 @@
 #include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed (E7α bath interior cavity)
 #include "cryo/plate/contact_materials.hpp"  // ContactLayer, contactLayerResistance (E13/P1 TIM)
 #include "cryo/plate/heat_region.hpp"     // E14/M1 (D-E14-3): partitionBodyRegions
+#include "cryo/plate/thin_features.hpp"   // E18/2C: measureThinFeatures, uniformThinFeatureWarnings, the 2C.5b cache
 #include "cryo/plate/voxelize.hpp"        // voxelize, VoxelGrid, IHS helpers
 #include "cryo/types.hpp"
 #include "faces.hpp"    // cryo::conduction::{GridView, LoadRect, WettedMode, classifyVoids, ...}
@@ -483,9 +484,13 @@ struct PreparedPlate {
   const VoxelGrid& grid() const { return useAugmented ? gridStorage : vox.grid; }
 };
 
+/// `thinFeatureCache` (step 2C.5b): the measurement shared by the repeated preparations of one
+/// solve-for or one cycle-coupled search. Null (the default) measures in place, the behaviour
+/// before the cache. Either way the measurement is classified against this preparation's own grid.
 inline PreparedPlate preparePlate(
     const cryo::PlateSimInput& input, const std::optional<cryo::SatTable>& table,
-    const std::function<void(double, const std::string&)>& progress) {
+    const std::function<void(double, const std::string&)>& progress,
+    ThinFeatureMeasurementCache* thinFeatureCache = nullptr) {
   PreparedPlate p;
   if (auto refusal = discretizationRefusal(input)) {
     p.refusal = std::move(refusal);
@@ -519,6 +524,22 @@ inline PreparedPlate preparePlate(
   if (!vox.ok) {
     p.refusal = emptyResult(vox.error, std::move(warnings));
     return p;
+  }
+  // E18 / spec 2C (D-E18-4): thin-feature check. Measure the plate mesh itself (grid-independent)
+  // and classify against the grid this solve just built, BEFORE the NO_SOLID_VOXELS guard so a
+  // plate thinner than one voxel refuses with THIN_FEATURE_LOST beside it. Warning/Info only, once
+  // per code; temperatures and every numeric result field are untouched. A cache serves the
+  // measurement of a mesh it has already measured (2C.5b); the classification and text below run
+  // per preparation, so the warnings are the same bytes with or without it.
+  {
+    const auto classify = [&](const ThinFeatureMeasurement& thin) {
+      for (auto& w : uniformThinFeatureWarnings(input, thin, classifyThinFeatures(thin, vox.grid)))
+        warnings.push_back(std::move(w));
+    };
+    if (thinFeatureCache != nullptr)
+      classify(*thinFeatureCache->measure(input.mesh));
+    else
+      classify(measureThinFeatures(input.mesh));
   }
   if (vox.solidCount == 0) {
     warnings.push_back(W("NO_SOLID_VOXELS", WarningSeverity::Critical, "No solid voxels."));

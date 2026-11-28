@@ -20,6 +20,7 @@ class AppState;
 namespace cryostudio {
 
 struct Options;
+struct WindowDocumentSession;
 
 struct WindowStagingResult {
   bool ok{false};
@@ -29,6 +30,14 @@ struct WindowStagingResult {
   /// Complete stdout marker lines, without trailing newlines.
   std::vector<std::string> notices;
 };
+
+/// E17 1A.7 ([F] ruling 53): open the design a command-line flag (--open, --plate-demo) names.
+/// `argPath` is in the native argument encoding (the ANSI code page on Windows, bytes on POSIX);
+/// it is decoded once with nativeArgToUtf8 and handed to openWindowDesign, which reads UTF-8. A
+/// path that cannot be decoded fails with "cannot open design file: <argPath>", and a failed open
+/// names `argPath` as given.
+bool openStartupDesign(cryo::app::AppState& app, WindowDocumentSession& session,
+                       const std::string& argPath, std::string& error);
 
 /// Validate and execute the window-only startup staging encoded by `opts`.
 ///

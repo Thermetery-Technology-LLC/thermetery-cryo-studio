@@ -1,9 +1,13 @@
 #include "cryo/plate/adaptive_channels.hpp"
 
+#include "double_double.hpp"
+
 #include "cryo/plate/channels/flowSplit.hpp"
 #include "cryo/plate/channels/hField.hpp"
 #include "cryo/plate/channels/label.hpp"
 #include "cryo/plate/channels/march.hpp"
+#include "cryo/plate/channels/singlePhase/couple.hpp"  // E7_SP_ENGINE_VERSION_NATIVE (E18 2D.4)
+#include "cryo/plate/channels/singlePhase/duct.hpp"    // DuctShape, ductShapeFromSection (E18 2D.4, 2D.8)
 #include "cryo/plate/channels/singlePhase/flowSplit.hpp"
 #include "cryo/plate/channels/singlePhase/hField.hpp"
 #include "cryo/plate/channels/singlePhase/warnings.hpp"
@@ -29,6 +33,10 @@ namespace cryo::plate {
 namespace {
 using Box=conduction::adaptive::Box;
 using Face=conduction::adaptive::Face;
+// CAD shell volumes and curved-channel sections are evaluated in portable
+// double-double, never long double, so they are bit-identical on every
+// platform (E17 P2, D-E17-12, docs/design/e17-long-double-audit.md).
+using Real=detail::DoubleDouble;
 constexpr size_t maxChannels=128,maxSegments=2'000'000,maxPartitionCells=1'000'000;
 struct Refusal {AdaptiveChannelStatus status;std::string message;};
 [[noreturn]] void reject(AdaptiveChannelStatus status,const char* message){throw Refusal{status,message};}
@@ -77,12 +85,12 @@ void curvedCenterline(AdaptiveChannelGeometry& channel,const TriangleMesh& mesh,
   for(const auto& [edge,list]:edgeTriangles){(void)edge;if(list.size()!=2){for(size_t t:list)closed[t]=0;}else{adjacent[list[0]].push_back(list[1]);adjacent[list[1]].push_back(list[0]);}}
   std::vector<CadShell> matches;
   for(size_t start=0;start<triangles.size();++start)if(!visited[start]) {
-    CadShell shell;std::vector<size_t> stack{start};bool manifold=true;long double signedVolume=0;
+    CadShell shell;std::vector<size_t> stack{start};bool manifold=true;Real signedVolume=0;
     bool first=true;
     while(!stack.empty()){checkpoint(cancel);const size_t t=stack.back();stack.pop_back();if(visited[t])continue;visited[t]=1;manifold=manifold&&closed[t];shell.triangles.push_back(triangles[t]);
       auto a=vertices[triangles[t][0]],b=vertices[triangles[t][1]],c=vertices[triangles[t][2]];
       for(size_t d=0;d<3;++d){a[d]-=origin[d];b[d]-=origin[d];c[d]-=origin[d];}
-      signedVolume+=(static_cast<long double>(a[0])*(static_cast<long double>(b[1])*c[2]-static_cast<long double>(b[2])*c[1])+static_cast<long double>(a[1])*(static_cast<long double>(b[2])*c[0]-static_cast<long double>(b[0])*c[2])+static_cast<long double>(a[2])*(static_cast<long double>(b[0])*c[1]-static_cast<long double>(b[1])*c[0]))/6;
+      signedVolume+=(static_cast<Real>(a[0])*(static_cast<Real>(b[1])*c[2]-static_cast<Real>(b[2])*c[1])+static_cast<Real>(a[1])*(static_cast<Real>(b[2])*c[0]-static_cast<Real>(b[0])*c[2])+static_cast<Real>(a[2])*(static_cast<Real>(b[0])*c[1]-static_cast<Real>(b[1])*c[0]))/6;
       for(size_t v:triangles[t]){if(first){shell.bounds.min=shell.bounds.max=vertices[v];first=false;}else for(size_t d=0;d<3;++d){shell.bounds.min[d]=std::min(shell.bounds.min[d],vertices[v][d]);shell.bounds.max[d]=std::max(shell.bounds.max[d],vertices[v][d]);}}
       for(size_t next:adjacent[t])if(!visited[next])stack.push_back(next);
     }
@@ -107,21 +115,35 @@ void curvedCenterline(AdaptiveChannelGeometry& channel,const TriangleMesh& mesh,
   }
   size_t triangleQueries=0;
   const auto sectionAt=[&](double coordinate)->Section {
-    std::map<std::pair<size_t,size_t>,size_t> crossing;std::vector<std::array<long double,2>> points;
-    std::vector<std::vector<size_t>> links;
+    std::map<std::pair<size_t,size_t>,size_t> crossing;std::vector<std::array<Real,2>> points;
+    std::vector<std::vector<size_t>> links;Real pointScale=0; // max |u|,|v| over endpoints of crossed edges
     // Avoid an exact vertex section while keeping displacement at one double ULP.
     for(const auto& tri:shell.triangles)for(size_t id:tri)if(vertices[id][axis]==coordinate)coordinate=std::nextafter(coordinate,shell.bounds.max[axis]);
     for(const auto& tri:shell.triangles) {
       checkpoint(cancel);if(++triangleQueries>5'000'000)reject(AdaptiveChannelStatus::BudgetExceeded,"Physical curved-channel section query budget exceeded.");
       std::vector<size_t> cut;
       for(size_t edge=0;edge<3;++edge) {
-        size_t a=tri[edge],b=tri[(edge+1)%3];if(a>b)std::swap(a,b);
+        // Orient every crossed edge from its lower axial end (vertex id only
+        // breaks ties, and an edge with equal axial ends never crosses). The
+        // crossing is interpolated from endpoint a, so edges whose endpoint
+        // coordinates coincide (the rungs and diagonals of one ruled wall
+        // quad) evaluate the identical expression and give bit-identical
+        // points. Ordering by id alone interpolated
+        // some of them from the opposite end: equal in exact arithmetic, one
+        // ulp apart after rounding, which the turn test below read as a real
+        // concave corner (aarch64 binary128 failed plate::adaptive_channels;
+        // x87 passed by luck). The orientation is a function of the unordered
+        // pair, so the (a,b) crossing key stays unique per edge.
+        size_t a=tri[edge],b=tri[(edge+1)%3];
+        if(vertices[a][axis]>vertices[b][axis]||(vertices[a][axis]==vertices[b][axis]&&a>b))std::swap(a,b);
         const double xa=vertices[a][axis],xb=vertices[b][axis];
         if(!((xa<coordinate&&xb>coordinate)||(xb<coordinate&&xa>coordinate)))continue;
         const auto key=std::pair{a,b};auto it=crossing.find(key);
         if(it==crossing.end()) {
-          const long double fraction=(static_cast<long double>(coordinate)-xa)/(static_cast<long double>(xb)-xa);
-          const std::array<long double,2> p{vertices[a][u]+fraction*(static_cast<long double>(vertices[b][u])-vertices[a][u]),vertices[a][v]+fraction*(static_cast<long double>(vertices[b][v])-vertices[a][v])};
+          const Real fraction=(static_cast<Real>(coordinate)-xa)/(static_cast<Real>(xb)-xa);
+          const std::array<Real,2> p{vertices[a][u]+fraction*(static_cast<Real>(vertices[b][u])-vertices[a][u]),vertices[a][v]+fraction*(static_cast<Real>(vertices[b][v])-vertices[a][v])};
+          pointScale=std::max({pointScale,detail::abs(static_cast<Real>(vertices[a][u])),detail::abs(static_cast<Real>(vertices[b][u])),
+                               detail::abs(static_cast<Real>(vertices[a][v])),detail::abs(static_cast<Real>(vertices[b][v]))});
           const size_t id=points.size();points.push_back(p);links.emplace_back();it=crossing.emplace(key,id).first;
         }
         cut.push_back(it->second);
@@ -135,13 +157,31 @@ void curvedCenterline(AdaptiveChannelGeometry& channel,const TriangleMesh& mesh,
     std::vector<size_t> loop;size_t current=0,previous=std::numeric_limits<size_t>::max();
     do {if(loop.size()>=points.size())reject(AdaptiveChannelStatus::UnsupportedTopology,"Curved channel section contour repeats before closing.");loop.push_back(current);const auto& list=links[current];const size_t next=list[0]==previous?list[1]:list[0];previous=current;current=next;}while(current!=0);
     if(loop.size()!=points.size())reject(AdaptiveChannelStatus::UnsupportedTopology,"Curved channel forks or contains multiple section contours.");
-    long double twiceArea=0,cx=0,cy=0,turnSign=0;
-    for(size_t i=0;i<loop.size();++i){const auto& a=points[loop[i]];const auto& b=points[loop[(i+1)%loop.size()]];const auto& c=points[loop[(i+2)%loop.size()]];const long double cross=a[0]*b[1]-b[0]*a[1];twiceArea+=cross;cx+=(a[0]+b[0])*cross;cy+=(a[1]+b[1])*cross;
-      const long double turn=(b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0]);
-      const long double roundoff=512*std::numeric_limits<long double>::epsilon()*(std::abs((b[0]-a[0])*(c[1]-b[1]))+std::abs((b[1]-a[1])*(c[0]-b[0])));
-      if(std::abs(turn)>roundoff){if(turnSign!=0 && turn*turnSign<0)reject(AdaptiveChannelStatus::UnsupportedTopology,"Curved channel section is nonconvex; branch/pocket topology is unqualified.");turnSign=turn;}}
+    Real twiceArea=0,cx=0,cy=0,turnSign=0;
+    for(size_t i=0;i<loop.size();++i){const auto& a=points[loop[i]];const auto& b=points[loop[(i+1)%loop.size()]];const auto& c=points[loop[(i+2)%loop.size()]];const Real cross=a[0]*b[1]-b[0]*a[1];twiceArea+=cross;cx+=(a[0]+b[0])*cross;cy+=(a[1]+b[1])*cross;
+      const Real turn=(b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0]);
+      const Real roundoff=512*Real::relativeError*(detail::abs((b[0]-a[0])*(c[1]-b[1]))+detail::abs((b[1]-a[1])*(c[0]-b[0])));
+      // roundoff covers rounding inside the turn only; pointError covers the
+      // error already in the points. eps=Real::relativeError bounds the
+      // relative error of one DoubleDouble operation. Each coordinate
+      // p=pa+f*(pb-pa) takes six roundings (pb-pa, coordinate-xa, xb-xa, the
+      // quotient, the product, the sum), so |p'-p| <= eps*(|p|+5|f*(pb-pa)|)
+      // <= 11*eps*S to first order, with S=pointScale (|p|<=S, |pb-pa|<=2S).
+      // Moving a, b and c by at most d per coordinate moves the exact turn by
+      // at most 2d*(|b-a|_1+|c-b|_1)+8d^2, i.e. 22*eps*S*(|b-a|_1+|c-b|_1). 64
+      // leaves about 3x margin. This matters where orientation alone cannot
+      // make collinear points bit-identical: a tilted but exactly coplanar wall
+      // measured up to 0.034*eps*S*(...) in DoubleDouble on the repo's swept
+      // ducts (P1 measured up to 0.48 in binary128 and double over 60 diamond
+      // variants) and was refused until the term was added. A real reflex corner turns by about the product of its two
+      // section edges (2.5e-7 to 5.6e-7 m^2 in L-shaped ducts with 1 to 1.5 mm
+      // arms): over 1e27 times roundoff+pointError, so real concavity is still
+      // refused. Both constants are the same on every platform (E17 P2).
+      const Real pointError=64*Real::relativeError*pointScale*
+        (detail::abs(b[0]-a[0])+detail::abs(b[1]-a[1])+detail::abs(c[0]-b[0])+detail::abs(c[1]-b[1]));
+      if(detail::abs(turn)>roundoff+pointError){if(turnSign!=0 && turn*turnSign<0)reject(AdaptiveChannelStatus::UnsupportedTopology,"Curved channel section is nonconvex; branch/pocket topology is unqualified.");turnSign=turn;}}
     if(twiceArea==0)reject(AdaptiveChannelStatus::UnsupportedTopology,"Zero-area curved channel section.");
-    Section out;out.center[axis]=coordinate;out.center[u]=static_cast<double>(cx/(3*twiceArea));out.center[v]=static_cast<double>(cy/(3*twiceArea));out.area=static_cast<double>(std::abs(twiceArea)*0.5);return out;
+    Section out;out.center[axis]=coordinate;out.center[u]=static_cast<double>(cx/(3*twiceArea));out.center[v]=static_cast<double>(cy/(3*twiceArea));out.area=static_cast<double>(detail::abs(twiceArea)*0.5);return out;
   };
   // Topology cannot change between consecutive triangle-vertex axial events;
   // inspect every event interval, not only a few regularly spaced samples.
@@ -402,6 +442,9 @@ bool saturationTable(const SatTable& t) {
 struct FluidChannel {
   std::vector<double> P,h,T,G,x;
   double exitH{0},exitP{0},exitT{0},exitSuperheat{0},dP{0},charge{0};
+  // E18 2D.4: the single-phase march's dP parts as charged (0 on the two-phase and supercritical
+  // marches, which have no split).
+  double dpFriction{0},dpPorts{0},dpAccel{0};
   std::optional<double> exitQuality;
   bool pressureFloored{false};
 };
@@ -418,6 +461,7 @@ template<class March> FluidChannel fluidState(const March& m) {
   FluidChannel c;c.P=m.P;c.h=m.h;c.G=m.G;c.exitH=m.exit.h;c.exitP=m.exit.P;c.dP=m.dP;c.charge=m.charge;c.pressureFloored=m.pressureFloored;
   if constexpr(std::is_same_v<March,MarchResult>){c.T=m.Tf;c.x=m.x;c.exitSuperheat=m.exit.superheat;c.exitQuality=m.exit.quality;c.exitT=c.T.empty()?0:c.T.back();}
   else {c.T=m.T;c.exitT=m.exit.T;}
+  if constexpr(std::is_same_v<March,SinglePhaseMarchResult>){c.dpFriction=m.dpFriction;c.dpPorts=m.dpPorts;c.dpAccel=m.dpAccel;}
   return c;
 }
 template<class Split> void copySplit(Closure& closure,const Split& split) {
@@ -471,6 +515,20 @@ PlateSimResult solveChannels(const AdaptivePlatePreparation& prep,const std::opt
       faceCell[i].push_back(static_cast<int32_t>(cell));faceBin[i].push_back(segment.bin);}
     areas[i]=g.bins.volume/g.bins.L;
   }
+  // E18 2D.4 (spec 2D "Duct shape"): one duct shape per channel, extraLength 0 (the cut-cell L
+  // already spans the channel), borrowed by the single-phase march and h field.
+  // E18 2D.8 ([F] ruling 44, point iv): the section and the leg count, by the rule that fits the
+  // cut-cell data. Section: A_c = V/L. L is the CAD length between the two port mouths, which the
+  // ports must cover in full (prepare), and no port cell is a geodesic seed, so the depth of a port
+  // box cannot move A_c; V/L is the mean CAD section. Legs: N = 1. curvedCenterline refuses a
+  // channel with more than one section contour anywhere along it ("forks or contains multiple
+  // section contours", checked between every pair of CAD vertex planes), so every channel that
+  // reaches this line is one leg; a headered manifold is refused, never run at a flat-duct shape.
+  // The per-bin flux stays: the bin areas are CAD sections (the march's channelFlux stays false).
+  std::vector<DuctShape> ducts;
+  if(phase==ChannelPhase::SinglePhase)for(const auto& g:geometry.channels){
+    DuctSection section;section.areaC=g.bins.volume/g.bins.L;section.legs=1;section.stations=g.bins.nBins;section.measured=true;
+    ducts.push_back(ductShapeFromSection(g.bins,0.0,section));}
   std::vector<double> lastMdot;
   const auto closureAt=[&]()->Closure {
     checkpoint(cancel);Closure out;SplitOptions options;if(!lastMdot.empty())options.initialMdot=lastMdot;
@@ -482,9 +540,9 @@ PlateSimResult solveChannels(const AdaptivePlatePreparation& prep,const std::opt
       const auto hf=evaluateHField(packs,opts);out.correlationRange=hf.correlationRangeHit;out.kandFallback=hf.kandlikarFallback;
       for(const auto& c:hf.channels){out.h.push_back(c.h);out.Tf.push_back(c.Tf);out.dryout.push_back(c.dryout);}
     } else if(phase==ChannelPhase::SinglePhase) {
-      auto split=splitFlowSinglePhase(spec.mdotTotal,areas,[&](int channel,double mdot){checkpoint(cancel);const size_t i=static_cast<size_t>(channel);return marchSinglePhaseChannel({mdot,&geometry.channels[i].bins,spec.inletPressure,inletH,Q[i],liquidInterp.get(),pFloor});},options);
+      auto split=splitFlowSinglePhase(spec.mdotTotal,areas,[&](int channel,double mdot){checkpoint(cancel);const size_t i=static_cast<size_t>(channel);return marchSinglePhaseChannel({mdot,&geometry.channels[i].bins,spec.inletPressure,inletH,Q[i],liquidInterp.get(),pFloor,&ducts[i]});},options);
       copySplit(out,split);std::vector<SinglePhaseFieldPack> packs;
-      for(size_t i=0;i<count;++i)packs.push_back({&geometry.channels[i].bins,&split.results[i],&faceCell[i],&faceBin[i]});
+      for(size_t i=0;i<count;++i)packs.push_back({&geometry.channels[i].bins,&split.results[i],&faceCell[i],&faceBin[i],&ducts[i]});
       const auto hf=evaluateSinglePhaseHField(packs,{liquidInterp.get()});for(const auto& c:hf.channels){out.h.push_back(c.h);out.Tf.push_back(c.Tf);}
     } else {
       auto split=splitFlowSupercritical(spec.mdotTotal,areas,[&](int channel,double mdot){checkpoint(cancel);const size_t i=static_cast<size_t>(channel);return marchSupercriticalChannel({mdot,&geometry.channels[i].bins,spec.inletPressure,inletH,Q[i],scInterp.get(),pFloor});},options);
@@ -607,6 +665,10 @@ PlateSimResult solveChannels(const AdaptivePlatePreparation& prep,const std::opt
       const auto& d=accepted.dryout[i];c.dryout=d.flag;c.dryoutS=d.onsetS;c.dryoutMarginK=d.marginK;
       if(d.flag)result.warnings.push_back(dryoutRisk(static_cast<int>(i),d.onsetS,d.exitOnly,d.marginK));
     } else c.phase=phase;
+    // E18 2D.4 ([F] ruling 30(c)): the single-phase dP split, post-assigned only where the floor did
+    // not act and the drop was not clamped at zero, so the three parts sum to c.dP.
+    if(phase==ChannelPhase::SinglePhase && !fluid.pressureFloored && spec.inletPressure-fluid.exitP>=0)
+      c.dPParts=ChannelDpParts{fluid.dpFriction,fluid.dpPorts,fluid.dpAccel};
     if(fluid.pressureFloored)result.warnings.push_back(marchPressureFloor(static_cast<int>(i)));
     mixedH+=c.mdot*fluid.exitH;mixedT+=c.mdot*fluid.exitT;mixedSuperheat+=c.mdot*fluid.exitSuperheat;
     marchedDuty+=c.mdot*(fluid.exitH-inletH);
@@ -653,9 +715,16 @@ PlateSimResult solveChannels(const AdaptivePlatePreparation& prep,const std::opt
     finite=finite&&std::isfinite(c.length)&&std::isfinite(c.volume)&&std::isfinite(c.avgHydraulicDiameter)&&
         std::isfinite(c.mdot)&&std::isfinite(c.dP)&&finiteOptional(c.exitQuality)&&std::isfinite(c.exitSuperheat)&&
         finiteOptional(c.dryoutS)&&std::isfinite(c.dryoutMarginK)&&std::isfinite(c.hMean)&&std::isfinite(c.charge)&&
-        finiteVector(c.s)&&finiteVector(c.h)&&finiteVector(c.x)&&finiteVector(c.P)&&finiteVector(c.Tf)&&finiteVector(c.qpp);
+        finiteVector(c.s)&&finiteVector(c.h)&&finiteVector(c.x)&&finiteVector(c.P)&&finiteVector(c.Tf)&&finiteVector(c.qpp)&&
+        (!c.dPParts||(std::isfinite(c.dPParts->friction)&&std::isfinite(c.dPParts->ports)&&std::isfinite(c.dPParts->acceleration)));
   if(!finite)return refusalResult("Derived adaptive channel observables are not representable; no field was published.","E16_FIELD_INVALID");
-  result.channels=std::move(channels);return result;
+  result.channels=std::move(channels);
+  // E18 2D.4 (spec 2D "Placement and versioning"): Adaptive keeps its algorithmVersion in
+  // engineVersion and names the single-phase closure beside it, present IFF single-phase channels
+  // ran (the tecEngineVersion precedent). Stamped here, not in adaptive_plate.cpp, so the fixed-mesh
+  // loop-station evaluator (libs/coupled adaptive_station.cpp) stamps it as well.
+  if(phase==ChannelPhase::SinglePhase && result.provenance)result.provenance->channelsEngineVersion=E7_SP_ENGINE_VERSION_NATIVE;
+  return result;
 }
 } // namespace
 

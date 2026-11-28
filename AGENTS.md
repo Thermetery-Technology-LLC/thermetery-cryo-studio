@@ -25,12 +25,19 @@ npm run goldens:gen           # regenerate goldens (refuses to overwrite without
 npm run gates:web             # web CORRECTNESS battery in gate order (typecheck→lint→test→goldens); ~15 min
 ```
 
+A fresh clone has no `node_modules` (dependencies are preinstalled on the Windows box, and `npm
+install` stays forbidden everywhere). On a fresh clone, including the Linux build machine, run
+`npm ci`: it installs exactly what `package-lock.json` pins and does not change it.
+`goldens:check` reads each expected file's minting environment (`platform`, `nodeMajor`) back
+from the file. It compares bytes in the environment that minted the file and applies the case's
+`toleranceGates` anywhere else; the 48 expected files were minted on linux/node22.
+
 `npm test` alone does not typecheck (vitest transpiles without checking), which is how a type error
 confined to a test file sat red on `main` — `pretest` now runs `tsc -b` for exactly that reason. Run
 `gates:web` before closing a gate. It is the CORRECTNESS half only: `check:licenses`, `build`,
 `check:bundle` and `bench:validate` run CI-side (`.github/workflows/ci.yml`).
 
-Native (PowerShell; the only local compiler is w64devkit GCC — **PATH must include the
+Native on Windows (PowerShell; the compiler there is w64devkit GCC — **PATH must include the
 toolchain bin in a shell whose children inherit it**, or g++ dies with `cannot execute 'as'`):
 
 ```powershell
@@ -43,12 +50,31 @@ ctest --test-dir build\dev-w64devkit-full --output-on-failure
 ctest --test-dir build\dev-w64devkit-full -R "plate::system"   # single test; labels: -L cpu|plate|app|coolprop|gpu
 ```
 
+Native on Linux (aarch64, system GCC; x86-64 unverified; supported platform per D-E17-12; the
+packages it needs are listed in `native/README.md`, "Build on Linux"):
+
+```bash
+git submodule update --init --recursive native/third_party/CoolProp   # once per clone
+cd native
+cmake --preset dev-linux-gcc               # CoolProp ON, committed SPIR-V, same FP policy
+ninja -C build/dev-linux-gcc -j 8
+ctest --test-dir build/dev-linux-gcc --output-on-failure
+ctest --test-dir build/dev-linux-gcc -R 'plate::system'   # single test; labels: -L cpu|plate|app|coolprop|gpu
+```
+
+`cmake --preset check-mingw-cross` then `cmake --build --preset check-mingw-cross -j 8`, from
+`native/`, compile-check the `_WIN32` branches from Linux (compile only, nothing runs; see
+`native/README.md`). Natively, the floodedPool transient goldens use their tolerance tier on
+every machine unless `-DCRYO_GOLDEN_BYTE_REFERENCE=ON`, and the other native goldens stay
+byte-gated.
+`gpu` tests need a Vulkan device with `shaderFloat64`.
+
 **Running the apps.** Web: `npm run dev` (Vite, port 5173; launch config `cryobench-dev` in
 `.claude/launch.json` — prefer the preview harness over a bare shell so HMR + the console are
-visible). Native: run the built `native/build/<preset>/apps/cryostudio/cryostudio.exe` — it is
-self-contained (no PATH/DLL setup, double-clickable). Most verification never opens the window:
-the `--run-plate`/`--plate-async`/`--dump-plate-json`/`--check-*` headless flags (below) are the
-ctest surface.
+visible). Native: run the built `native/build/<preset>/apps/cryostudio/cryostudio.exe` (no `.exe`
+on Linux) — it is self-contained (no PATH/DLL setup, double-clickable). Most verification never
+opens the window: the `--run-plate`/`--plate-async`/`--dump-plate-json`/`--check-*` headless flags
+(below) are the ctest surface.
 
 `gpu`-labeled ctests run locally only; `scripts/native/run-gpu-gates.ps1` is mandatory for PRs
 touching `native/shaders/**` or `libs/conduction/src/vk/**`. Fresh clones need
@@ -72,6 +98,19 @@ Any in-flight solve in that instance is lost, which is accepted.
 continue to evolve independently: the former web-first physics, 1:1 transliteration, UI twin,
 and twin-commit rules remain retired, and native features need no exception to diverge. See the
 2026-10-31 amendment in `docs/PLAN-v2.md` and `docs/legal/license-posture.md`.
+
+**Web app frozen (2026-11-24, user decision).** The web app (`src/`) is frozen: it gets no new
+feature and no work to keep it level with the native app, which is the product. It is not
+deleted; `src/`, its tests, its goldens and `npm run gates:web` stay. Do not add web features,
+web/native parity work, or new tests of native behaviour or of repository documents under `src/`;
+new checks go into the native ctest battery. A change under `src/` is limited to the web freeze
+track of `docs/PLAN-E17-kickoff.md` and to repairs the owner asks for, and it still runs
+`gates:web`. Since E17 W2 no test under `src/` reads a file under `native/` and no native test
+reads a file under `src/`: a change confined to `native/` does not run `gates:web`, and a change
+under `validation/`, which both trees read, runs both batteries.
+The 48 web expected files were last minted on linux/node22 (E18 2B.1);
+`goldens:check` byte-gates a file in the environment that minted it and tolerance-gates it
+elsewhere. See the 2026-11-24 amendment in `docs/PLAN-v2.md`.
 
 What still binds (per-engine, not cross-engine):
 
@@ -154,8 +193,9 @@ Determinism rules that gate merges (per-engine):
 ## Validation / goldens
 
 `validation/golden/cases/*.json` are hand-authored inputs (each embeds `toleranceGates`);
-`expected/wasm-cpu/*.json` are machine-generated on win32/node24 (byte-gated there,
-tolerance-gated off-platform); `modules/` are per-module port fixtures. Adding a system case:
+`expected/wasm-cpu/*.json` are machine-generated and record their minting environment
+(`platform`, `nodeMajor`; linux/node22 today), byte-gated there and tolerance-gated elsewhere;
+`modules/` are per-module port fixtures. Adding a system case:
 author the case JSON, `npm run goldens:gen` (writes only missing expected files), and bump the
 count guard in `src/engine/validation/goldens.test.ts`. Extending
 `native/libs/plate/tests/system_test.cpp` (its `buildInput` parses fields explicitly) or the
@@ -187,6 +227,66 @@ additive-only within an epic. Bench/measured-data comparisons run through
   store changes). Native counterpart: `libs/core/src/design_file.cpp` (reads via ADL adapters) +
   the hand-rolled writer `loadMapToOjson` in `libs/app/src/app_state.cpp` (must learn new
   optional keys explicitly).
+- **Document state** (native, `libs/app`; read this before you add a persisted field). The rules
+  below are a list: later steps add their sentences to it, not a second block.
+  - The document key. `AppState::documentKey()` is one canonical JSON string of what
+    `serializeDesign` writes, in four named sections: graph (`graph_io::graphKey`, positions in),
+    ambient, workshop (`graph_io::workshopSectionToOjson`) and plate (`plateDocumentKey`; the
+    plate geometry enters as a pointer token, not as its triangles). The design is modified
+    when its key differs from the key at the last save or load:
+    `documentDirty()` compares the two, `markDocumentSaved()` takes the key (`loadDesign` and
+    `newDesign` call it, and the shell calls it after a successful save) and
+    `markDocumentUnsaved()` forgets it. Modified is a comparison of values, never a flag a
+    mutator sets, so a value edited back to its saved state reads clean. Solver runs, view and
+    selection changes are not in the key.
+  - A new persisted field is added where it is saved, compared and undone from one place. A plate
+    field joins `copyPlateAuthoring` and `plateSectionToOjson` in `app_state.cpp`: the plate
+    section of the key and the plate undo slice are built from them. Persisted state outside the
+    plate joins a named section of `documentKey`, with its writer in `serializeDesign`. A field
+    in neither place is not saved, not compared and not undone. The same change adds a row to the
+    mutation-family test in `libs/app/tests/document_revision_test.cpp`, which holds
+    `documentDirty()` equal to `serializeDesign() != the bytes at the last save` and makes each
+    row's edit inside a transaction, as the shell makes it, so that an edit which changes those
+    bytes must also be an undo step (`canUndo()`).
+  - A user edit is marked where it is made. A mutator that carries out a user's edit calls
+    `markUserEdit(label)` inside a document transaction (`beginDocumentEdit` to
+    `commitDocumentEdit`, `cryo/app/app_state.hpp`). The label names the step ("Delete
+    condenser"), the first label of a transaction wins, and outside a transaction the call does
+    nothing, so headless paths record nothing. A commit pushes one undo step when a mark is set
+    and the graph, ambient or workshop changed by value, or when the authored plate changed,
+    mark or not; any other change is absorbed into the present state. A new user mutator marks
+    itself, because an unmarked edit merges silently into the next step.
+  - A write of document data advances its input revision. `commitDocumentEdit` compares the
+    graph and the plate by value only past a cheap gate: the graph when `cycleInputRevision`
+    moved or its node ids, positions or edge ids changed, the plate when `plateInputRevision`
+    moved or `samePlateMetadata` fails (`plateUnchangedCheap`). So every write of a persisted
+    plate field advances `plateInputRevision` (`markPlateInputChanged`), and every write of
+    graph data advances `cycleInputRevision`. Plate metadata that must not stale results (a
+    component name, the mesh name) joins `samePlateMetadata` instead. A marked write that does
+    neither is saved and reads modified, but it makes no undo step, and it is reverted together
+    with the next plate step.
+  - `setGraph` and document replacement (`loadDesign`, `newDesign`) do not mark. `setGraph`
+    replaces the graph in bulk and is not a user edit; a replacement of the document clears the
+    undo history.
+  - A writer of derived state never marks a user edit. Something computed from the design, such
+    as a solver result, a preview, a cache or a route settle, does not call a user-edit marker
+    and does not touch the saved state. If it changes a saved value, the key changes and the
+    design reads modified; that is the key doing its job, not the writer's.
+  - The run history sidecar (`<design path>.cryoruns`, `cryo/app/run_record.hpp`) is outside
+    the design file and outside the document key. Writing it never makes the design modified.
+  - A label quoted in `docs/user` is checked against the native sources by
+    `cryostudio::help_docs`: every bold span in a guide must be a string literal in the app.
+    A change to such a label updates the guide in the same commit, or the test fails.
+  - Channel ports are plate-local. `ChannelFlowSpec` inlet and outlet are metres from the plate
+    mesh's bounding-box minimum, in every writer (typed fields, click-to-place, the carry on hide
+    and show). Every solve resolves them through `resolveChannelPorts` (`libs/plate`,
+    `channels/label.hpp`) with `meshBounds(input.mesh).min`, never `grid.origin`, which body and
+    IHS layers move; a new couple path or a new port writer does not test a port against world
+    coordinates or the raw grid origin.
+  - A stamped engine version string has one definition. The native single-phase stamp
+    `E7_SP_ENGINE_VERSION_NATIVE` (`libs/plate/.../singlePhase/couple.hpp`) is an alias of
+    `cryo::E7_SP_ENGINE_VERSION` in `cryo/types.hpp` (today `e7-sp-native-1.1.0`) and has no
+    literal of its own; a bump is made once, in `types.hpp`, and reaches the stamp.
 - **Native app** (`apps/cryostudio/`): one `SolverThread` worker services coalescing plate /
   plate-auto / cycle mailboxes; UI polls per frame, never blocks. Headless CLI flags
   (`--run-plate`, `--plate-async`, `--dump-plate-json`, `--check-*`) are the ctest surface —

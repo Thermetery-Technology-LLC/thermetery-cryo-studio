@@ -10,6 +10,7 @@
 //   ImGui_ImplVulkanH select-format/present-mode → createOrResizeSwapchain.
 // ============================================================================================
 #include "gpu_window.hpp"
+#include "png_write.hpp"
 
 #include <GLFW/glfw3.h>
 
@@ -109,6 +110,7 @@ std::unique_ptr<GpuWindow> GpuWindow::create(int width, int height, const char* 
     reason = "glfwCreateWindow failed";
     return nullptr;
   }
+  w->title_ = title != nullptr ? title : "";
 
   // ---- instance: GLFW-required extensions + surface/win32 ----------------------------------
   uint32_t nGlfwExt = 0;
@@ -264,15 +266,37 @@ void GpuWindow::createOrResizeSwapchain(int fbWidth, int fbHeight) {
   if (fbWidth <= 0 || fbHeight <= 0) return;  // minimized — skip; the loop guards on this too.
   // The helper destroys the old swapchain (after an internal device-idle), rebuilds it,
   // re-creates per-image command pools/buffers/fences and the acquire/present semaphores.
-  ImGui_ImplVulkanH_CreateOrResizeWindow(instance_, physical_, device_, &window_, queueFamily_,
-                                         nullptr, fbWidth, fbHeight, minImageCount_,
-                                         /*image_usage=*/0);
+  // E17 1C.6: add TRANSFER_SRC when the surface supports it, so File > Export PNG can copy the
+  // presented image (the helper always adds COLOR_ATTACHMENT). It changes nothing that is
+  // rendered. Without it, or if the query fails, the PNG items are disabled with the reason.
+  VkSurfaceCapabilitiesKHR caps{};
+  transferSrc_ = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_, surface_, &caps) == VK_SUCCESS &&
+                 (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+  ImGui_ImplVulkanH_CreateOrResizeWindow(
+      instance_, physical_, device_, &window_, queueFamily_, nullptr, fbWidth, fbHeight,
+      minImageCount_,
+      /*image_usage=*/transferSrc_ ? VkImageUsageFlags{VK_IMAGE_USAGE_TRANSFER_SRC_BIT} : 0);
   window_.FrameIndex = 0;
+}
+
+bool GpuWindow::canCapture() const {
+  return transferSrc_ && window_.Swapchain != VK_NULL_HANDLE &&
+         captureFormatSupported(window_.SurfaceFormat.format);
 }
 
 bool GpuWindow::shouldClose() const {
   return glfwWindowShouldClose(glfwWindow_) == GLFW_TRUE;
 }
+
+void GpuWindow::setTitle(const std::string& title) {
+  if (title == title_) return;
+  glfwSetWindowTitle(glfwWindow_, title.c_str());
+  title_ = title;
+}
+
+void GpuWindow::cancelClose() { glfwSetWindowShouldClose(glfwWindow_, GLFW_FALSE); }
+
+void GpuWindow::requestClose() { glfwSetWindowShouldClose(glfwWindow_, GLFW_TRUE); }
 
 GpuWindow::~GpuWindow() {
   if (device_ != VK_NULL_HANDLE) {

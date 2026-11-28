@@ -1,0 +1,10 @@
+[0/1] Re-running CMake...
+-- Including Win32 support
+-- cryo: glslang = C:/Users/Administrator.COPEGE/cryo-multicore-audit/tools/glslang/bin/glslang.exe (spirv_current byte-compare enabled)
+-- cryo: CRYO_GIT_SHA = 650b880fd9d887e2336328659f2f54b5dd0bface
+-- cryo: CRYO_APP_VERSION = dev
+-- Configuring done (1.4s)
+-- Generating done (0.5s)
+-- Build files have been written to: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full
+[1/3] Building CXX object CMakeFiles/shader_fp_contract_test.dir/tests/shader_fp_contract_test.cpp.obj
+[2/3] Linking CXX executable shader_fp_contract_test.exe

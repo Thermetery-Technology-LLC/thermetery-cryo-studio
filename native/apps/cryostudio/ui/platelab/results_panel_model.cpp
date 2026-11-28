@@ -13,6 +13,7 @@
 #include "cryo/app/units.hpp"
 #include "cryo/plate/bath_outputs.hpp"  // BATH_CHF_WARN_RATIO / BATH_CHF_CRIT_RATIO (ui F1)
 #include "cryo/plate/channels/jetChf.hpp"  // E12β: kJetChfMultiplierCap (the cap is NEVER retyped)
+#include "cryo/plate/channels/singlePhase/duct.hpp"  // E18 2D.7: kDuctModelTooltip (never retyped)
 #include "ui/platelab/plate_panel_model.hpp"  // bathSelectionLabel (the ε bath title, single-sourced)
 #include "ui/platelab/plate_warning_codes.hpp"  // warning-code constants (ui NOTE 7)
 
@@ -61,6 +62,33 @@ PlateResultRow row(std::string label, std::string value,
                         tooltipOnValue};
 }
 
+/// E18 2D.7: a channel pressure drop with its unit. Pa below 1 kPa, where the kPa figure of a
+/// waterblock channel (tens of Pa) rounds to "0.1"; fmtDeltaP's kPa from there. The threshold sits
+/// at 999.95 Pa so a value that rounds to 1000.0 Pa is written "1 kPa", never "1,000 Pa".
+/// E18 2D.8 (phase-2 review notes): a value that rounds to zero prints without a sign ("0 Pa",
+/// never "-0 Pa", which fmt gives for a tiny negative acceleration).
+std::string fmtChannelDeltaP(double Pa) {
+  if (std::isfinite(Pa) && std::abs(Pa) < 999.95) {
+    std::string s = fmt(Pa, 1);
+    if (!s.empty() && s[0] == '-' && s.find_first_of("123456789") == std::string::npos) s.erase(0, 1);
+    return s + " Pa";
+  }
+  return fmtDeltaP(Pa);
+}
+
+/// E18 2D.7: the single-phase engine version the result was stamped with, for the accuracy chip's
+/// tooltip: Adaptive stamps it beside its algorithm version (channelsEngineVersion), Uniform as
+/// provenance.engineVersion. A result with neither falls back to the compiled version.
+std::string singlePhaseEngineVersion(const cryo::PlateSimResult& result) {
+  if (result.provenance.has_value()) {
+    if (result.provenance->channelsEngineVersion.has_value())
+      return *result.provenance->channelsEngineVersion;
+    if (!result.adaptive && !result.provenance->engineVersion.empty())
+      return result.provenance->engineVersion;
+  }
+  return cryo::E7_SP_ENGINE_VERSION;
+}
+
 /// Is `code` on this result's warning list? (E12β: a tooltip may only point at a warning that
 /// actually fired — review A3/UB-2.)
 bool hasWarning(const std::vector<cryo::SimWarning>& warnings, std::string_view code) {
@@ -72,14 +100,16 @@ bool hasWarning(const std::vector<cryo::SimWarning>& warnings, std::string_view 
 
 PlateChannelsView presentChannels(
     const cryo::PlateChannelsResult& channels,
-    const cryo::app::PlateResultPresentationProvenance* provenance) {
+    const cryo::app::PlateResultPresentationProvenance* provenance,
+    const std::string& singlePhaseVersion) {
   PlateChannelsView view;
+  // Result-level phase: the rows and the accuracy hint. E7ζ: the supercritical march is sensible
+  // too (exit TEMPERATURE, no superheat/quality).
   const bool isSinglePhase =
       channels.phase.has_value() && *channels.phase == cryo::ChannelPhase::SinglePhase;
-  // E7ζ: the supercritical march is sensible too (exit TEMPERATURE, no superheat/quality).
   const bool isSupercritical =
       channels.phase.has_value() && *channels.phase == cryo::ChannelPhase::Supercritical;
-  const bool isSensible = isSinglePhase || isSupercritical;
+  const bool isSensible = isSensiblePhase(channels.phase);
   view.rows.push_back(row("Plate duty", fmtQ(channels.duty)));
 
   const std::optional<cryo::app::PlateChannelCycleContext> context =
@@ -97,7 +127,32 @@ PlateChannelsView presentChannels(
   view.rows.push_back(row("Convergence", channels.converged ? "converged" : "not converged",
                           channels.converged ? PlateResultTone::Ok : PlateResultTone::Warning,
                           std::nullopt, true));
-  view.rows.push_back(row("Total " + kDelta + "P", fmtDeltaP(channels.totalDP)));
+  // E18 2D.8: the channel rule (Pa below 1 kPa), like the split row under it and the table.
+  view.rows.push_back(row("Total " + kDelta + "P", fmtChannelDeltaP(channels.totalDP)));
+  // E18 2D.7 (spec 2D "Results and user interface"): the pressure-drop split of the channel with
+  // the highest ΔP (the first one on a tie), read from its dPParts. A channel without dPParts shows
+  // no split, and no other channel stands in for it: a floored channel keeps its
+  // CHANNEL_MARCH_PRESSURE_FLOOR warning and nothing else ([F] rulings 30(c), 37).
+  {
+    const cryo::ChannelResult* highest = nullptr;
+    for (const cryo::ChannelResult& channel : channels.channels)
+      if (highest == nullptr || channel.dP > highest->dP) highest = &channel;
+    if (highest != nullptr) {
+      if (const auto split = channelDpSplit(*highest)) {
+        std::string value;
+        for (const ChannelDpSplitPart& part : *split) {
+          if (!value.empty()) value += " " + kMiddleDot + " ";
+          value += std::string(part.label) + " " + fmtChannelDeltaP(part.pascals);
+        }
+        view.rows.push_back(row(
+            kDelta + "P split", value, PlateResultTone::Default,
+            "Channel " + std::to_string(highest->id) + ", the channel with the highest " + kDelta +
+                "P (" + fmtChannelDeltaP(highest->dP) +
+                "): friction, inlet and outlet port losses and acceleration, which sum to its " +
+                kDelta + "P."));
+      }
+    }
+  }
   // E7β single-phase / E7ζ supercritical: the meaningful output is the mixed exit TEMPERATURE
   // (no superheat/quality).
   if (isSensible) {
@@ -119,21 +174,28 @@ PlateChannelsView presentChannels(
   view.table.reserve(channels.channels.size());
   for (const cryo::ChannelResult& channel : channels.channels) {
     // E7β single-phase / E7ζ supercritical: exit column is the sensible exit temperature
-    // (Tf.back()); dryout is inert.
+    // (Tf.back()); dryout is inert. Decided per channel (the shared rule, effectiveChannelPhase),
+    // which equals the result-level answer for every engine result.
+    const std::optional<cryo::ChannelPhase> phase = effectiveChannelPhase(channel, channels);
+    const bool sensible = isSensiblePhase(phase);
+    const bool channelSupercritical =
+        phase.has_value() && *phase == cryo::ChannelPhase::Supercritical;
+    const bool channelSinglePhase =
+        phase.has_value() && *phase == cryo::ChannelPhase::SinglePhase;
     const std::string exit =
-        isSensible
+        sensible
             ? fmt(channel.Tf.empty() ? std::nan("") : channel.Tf.back(), 1) + " K"
         : channel.exitQuality.has_value()
             ? "x " + fmt(*channel.exitQuality, 2)
             : "SH " + fmt(channel.exitSuperheat, 1) + " K";
-    const bool dryoutChip = !isSensible && channel.dryout;
+    const bool dryoutChip = !sensible && channel.dryout;
     view.table.push_back(PlateChannelTableRow{
         std::to_string(channel.id), fmt(cryo::app::toGs(channel.mdot), 2),
-        fmt(channel.dP / 1e3, 1), exit,
+        fmtChannelDeltaP(channel.dP), exit,
         dryoutChip ? "dryout" : kEmDash,
         channel.dryout ? PlateResultTone::Warning : PlateResultTone::Default,
-        isSupercritical ? "supercritical — no dryout"
-        : isSinglePhase ? "single-phase — no dryout"
+        channelSupercritical ? "supercritical — no dryout"
+        : channelSinglePhase ? "single-phase — no dryout"
                         : "dryout margin " + fmt(channel.dryoutMarginK, 1) + " K",
         dryoutChip, fmt(channel.hMean, 0), fmt(channel.charge * 1e3, 3)});
   }
@@ -148,11 +210,13 @@ PlateChannelsView presentChannels(
             "warnings as part of the answer.",
         true};
   } else if (isSinglePhase) {
+    // E18 2D.7: the native duct-shape and entrance model (D-E18-6). The tooltip's model,
+    // uncertainty and lower-bound text is duct.hpp's constant; this file adds only the engine
+    // version the result carries. Native only: the web keeps its fully developed chip.
     view.accuracy = PlateResultHint{
-        "single-phase h: fully-developed laminar (conservative)",
-        "Single-phase waterblock h uses the fully-developed laminar Nusselt number " + kEmDash +
-            " it under-predicts h in short entrance-dominated channels, so the die temperature is "
-            "over-predicted (conservative).",
+        "single-phase h: developing laminar, duct shape",
+        std::string(cryo::plate::kDuctModelTooltip) + " Single-phase engine " +
+            singlePhaseVersion + ".",
         true};
   } else if (provenance == nullptr || !provenance->channelsCorrelation.has_value()) {
     view.accuracy = PlateResultHint{
@@ -232,6 +296,30 @@ std::string noResultMessage(bool running, std::string_view noPlateReason) {
 }
 
 }  // namespace
+
+std::optional<cryo::ChannelPhase> effectiveChannelPhase(const cryo::ChannelResult& channel,
+                                                        const cryo::PlateChannelsResult& channels) {
+  return channel.phase.has_value() ? channel.phase : channels.phase;
+}
+
+bool isSensiblePhase(const std::optional<cryo::ChannelPhase>& phase) {
+  return phase.has_value() && (*phase == cryo::ChannelPhase::SinglePhase ||
+                               *phase == cryo::ChannelPhase::Supercritical);
+}
+
+bool isSensibleChannel(const cryo::ChannelResult& channel,
+                       const cryo::PlateChannelsResult& channels) {
+  return isSensiblePhase(effectiveChannelPhase(channel, channels));
+}
+
+std::optional<std::array<ChannelDpSplitPart, 3>> channelDpSplit(const cryo::ChannelResult& channel) {
+  if (!channel.dPParts.has_value()) return std::nullopt;
+  const cryo::ChannelDpParts& parts = *channel.dPParts;
+  return std::array<ChannelDpSplitPart, 3>{
+      ChannelDpSplitPart{"dP_friction", "friction", parts.friction},
+      ChannelDpSplitPart{"dP_ports", "ports", parts.ports},
+      ChannelDpSplitPart{"dP_accel", "acceleration", parts.acceleration}};
+}
 
 PlateResultsView presentPlateResults(
     const cryo::PlateSimResult* result, bool running,
@@ -553,7 +641,8 @@ PlateResultsView presentPlateResults(
   }
 
   if (result->channels.has_value()) {
-    view.channels = presentChannels(*result->channels, provenance);
+    view.channels =
+        presentChannels(*result->channels, provenance, singlePhaseEngineVersion(*result));
   }
 
   if (result->flooded.has_value()) {

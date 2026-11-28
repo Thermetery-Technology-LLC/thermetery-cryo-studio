@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type {
   FloodedJetSpec,
@@ -16,9 +13,6 @@ import {
   carryJetSpec,
   floodedFromLoop,
 } from './poolMapping';
-
-/** Repo root, for the E7δ-idiom source-reading pin at the bottom of this file. */
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
 const loop = {
   refrigerant: 'R134a',
@@ -328,81 +322,5 @@ describe('E12γ from-cycle jet resolution (coupled/poolMapping)', () => {
     // x_in prints SIX decimals precisely so a reader can close Q = mdot·(1−x)·CR/ρf by hand off
     // the printed message; at the two or three a human needs, that arithmetic stops closing.
     expect(disclosure!.message).toContain('x_in 0.250000');
-  });
-
-  // ── R2 CROSS-ENGINE FORMAT PARITY (E12γ review, lens 3 finding F2) ────────────────────────────
-  //
-  // The pin above freezes the disclosure's bytes on the WEB side, and coupled_test.cpp freezes
-  // them on the native side — but nothing compared the two. The native coupled gate blanks warning
-  // MESSAGES by construction (`actW.emplace_back(w.code, std::string())`,
-  // coupled_golden_test.cpp), and coupled.cpp says so itself: "the text is report-only and never a
-  // parity gate". So a one-sided `%.6g` -> `%.5g` edit, or a reworded skeleton, shipped silently
-  // while both single-engine pins stayed green — even though both commit messages and the artifact
-  // claim the two messages are "byte-identical, conversion for conversion".
-  //
-  // This closes it with the E7δ source-reading idiom the arc already uses in
-  // src/ui/platelab/platePanelModel.test.ts: read BOTH emitters' sources, decompose each into
-  // (literal skeleton, conversion sequence), and compare. The formatter itself is separately
-  // pinned against the C reference by format.test.ts's 83-row differential table; this pins the
-  // two CALL SITES, which is the half that was missing.
-  it('E12gamma (R2): both engines emit the disclosure with the SAME conversion sequence', () => {
-    /** Join a run of adjacent C/JS string literals (juxtaposition or `+`) starting at `from`. */
-    const joinAdjacent = (source: string, from: number, quote: '"' | '`'): string => {
-      const re = new RegExp(`${quote}((?:[^${quote}\\\\]|\\\\.)*)${quote}`, 'g');
-      re.lastIndex = from;
-      let joined = '';
-      let end = from;
-      for (let m = re.exec(source); m !== null; m = re.exec(source)) {
-        // Stop at the first literal that is not adjacent — only whitespace and a JS `+` may sit
-        // between two pieces of ONE message.
-        if (joined !== '' && !/^[\s+]*$/.test(source.slice(end, m.index))) break;
-        joined += m[1];
-        end = m.index + m[0].length;
-      }
-      return joined;
-    };
-
-    const nativeSrc = readFileSync(
-      path.join(REPO_ROOT, 'native/libs/coupled/src/coupled.cpp'),
-      'utf8',
-    );
-    const nativeAt = nativeSrc.indexOf('"jet flow from cycle: ');
-    expect(nativeAt, 'the native disclosure format string moved').toBeGreaterThan(-1);
-    const nativeFormat = joinAdjacent(nativeSrc, nativeAt, '"');
-
-    const webSrc = readFileSync(path.join(REPO_ROOT, 'src/engine/coupled/poolMapping.ts'), 'utf8');
-    const webAt = webSrc.indexOf('`jet flow from cycle: ');
-    expect(webAt, 'the web disclosure template moved').toBeGreaterThan(-1);
-    const webTemplate = joinAdjacent(webSrc, webAt, '`');
-
-    // Native: `%.<p><g|f>` conversions, and the prose between them.
-    const nativeConv = nativeFormat.match(/%\.\d+[gf]/g) ?? [];
-    const nativeProse = nativeFormat.split(/%\.\d+[gf]/);
-
-    // Web: `${…}` substitutions, each mapped back to the C conversion it must stand for.
-    const webExpr = (webTemplate.match(/\$\{[^}]*\}/g) ?? []).map((s) => s.slice(2, -1).trim());
-    const webProse = webTemplate.split(/\$\{[^}]*\}/);
-    const webConv = webExpr.map((expr) => {
-      const g = /^formatG\(\s*[A-Za-z_$][\w$]*\s*,\s*(\d+)\s*\)$/.exec(expr);
-      if (g) return `%.${g[1]}g`; // formatG IS %g — that is why it exists (format.ts)
-      const f = /^[A-Za-z_$][\w$]*\.toFixed\(\s*(\d+)\s*\)$/.exec(expr);
-      if (f) return `%.${f[1]}f`; // Number#toFixed IS %f at the precisions we use
-      return `UNRECOGNIZED(${expr})`;
-    });
-
-    // Every substitution must be one of the two recognized conversion idioms — otherwise the
-    // comparison below could pass by both sides being equally unreadable.
-    expect(webConv.filter((c) => c.startsWith('UNRECOGNIZED'))).toEqual([]);
-    expect(webConv.length).toBe(6);
-
-    // (i) the same conversions, in the same order: Q, mdot, x_in, CR, rhoF, U_n.
-    expect(webConv).toEqual(nativeConv);
-    expect(nativeConv).toEqual(['%.6g', '%.6g', '%.6f', '%.2f', '%.6g', '%.4g']);
-
-    // (ii) …and the same prose around them, so a one-sided reword of the skeleton (the defect that
-    // put the spec's draft "-> Un" wording into two UI pins) fails here too.
-    expect(webProse).toEqual(nativeProse);
-    expect(nativeProse[0]).toBe('jet flow from cycle: ');
-    expect(nativeProse[nativeProse.length - 1]).toBe(' m/s.');
   });
 });

@@ -7,14 +7,18 @@
 // Fixed dispatch 1024×256, grid-stride, elementwise, no reductions, NO atomics.
 // See CG_KERNELS.md (Chebyshev section).
 #extension GL_ARB_gpu_shader_fp64 : require
+// All floating-point destinations, including SSBO/shared values, are precise.
+// shader::fp_contract verifies NoContraction on the compiled arithmetic.
+// Keep preconditioner arithmetic ordered and non-contracted across invocations.
+// The host C++ FP flags do not constrain SPIR-V; precise is required here too.
 
 layout(local_size_x = 256) in;
 
-layout(std430, binding = 1) readonly buffer RBuf { double R[]; };
-layout(std430, binding = 2) writeonly buffer ZBuf { double Z[]; };
-layout(std430, binding = 5) readonly buffer DiagBuf { double DIAG[]; };
-layout(std430, binding = 9) readonly buffer ScalBuf { double SCAL[]; };
-layout(std430, binding = 10) writeonly buffer ChebBuf { double CHEB[]; };
+layout(std430, binding = 1) readonly buffer RBuf { precise double R[]; };
+layout(std430, binding = 2) writeonly buffer ZBuf { precise double Z[]; };
+layout(std430, binding = 5) readonly buffer DiagBuf { precise double DIAG[]; };
+layout(std430, binding = 9) readonly buffer ScalBuf { precise double SCAL[]; };
+layout(std430, binding = 10) writeonly buffer ChebBuf { precise double CHEB[]; };
 
 layout(push_constant) uniform PC {
     uint n;
@@ -25,9 +29,9 @@ layout(push_constant) uniform PC {
 
 void main() {
     uint gsize = gl_NumWorkGroups.x * 256u;
-    double cInit = SCAL[8];
+    precise double cInit = SCAL[8];
     for (uint i = gl_GlobalInvocationID.x; i < pc.n; i += gsize) {
-        double z1 = (R[i] / DIAG[i]) * cInit;
+        precise double z1 = (R[i] / DIAG[i]) * cInit;
         if (pc.mode == 0u) {
             Z[i] = z1;
         } else {

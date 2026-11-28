@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>   // stderr orphan-profile warning (review F-6)
+#include <functional>  // E17 1B.7: writeDesignWith
 #include <limits>
 #include <stdexcept>
 #include <set>
@@ -25,7 +26,7 @@
 #include "secondary_loop_json.hpp"  // E15/M1: plate.loop.{lines, pump, sink} parse / write
 
 #include "cryo/app/compile.hpp"     // compileGraph (beginRunCycle)
-#include "cryo/app/loadmap.hpp"     // totalPlatePower, carrySideLoadsWithDatum
+#include "cryo/app/loadmap.hpp"     // totalPlatePower, carryPlateItemsWithDatum
 #include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed/labelComponents (F10 load guard)
 #include "cryo/plate/design_lower.hpp"    // kSampleMeshName (the E12β pool presets' sentinel mesh)
 #include "cryo/plate/adaptive_plate.hpp"
@@ -37,6 +38,7 @@
 #include "json_adapters.hpp"        // to_json for PlateMaterial / LoadMap / PortRegion
 #include "plate_document_patch.hpp"  // ownership-aware merge of the persisted plate section
 #include "geometry_document_json.hpp"
+#include "edit_history.hpp"        // E17 1B.1: DocumentHistory and its slices
 
 namespace cryo::app {
 
@@ -200,6 +202,17 @@ ojson meshImportToOjson(const MeshImportSettings& m) {
   for (int i : m.hiddenBodies) hidden.push_back(i);
   j["hiddenBodies"] = std::move(hidden);
   return j;
+}
+
+// E18 / spec 2A (2A.2): the `plate.generator` block. A readable version-1 block is written from
+// its spec (cryo::plate::writeColdPlateSpec, the one writer lowering and loadDesign share); any
+// other block is written back from its verbatim text, unchanged. nullopt only for a block that
+// carries neither (no loader produces one), which then writes no key.
+std::optional<ojson> generatorBlockToOjson(const ColdPlateGeneratorBlock& block) {
+  if (block.spec.has_value()) return ojson(cryo::plate::writeColdPlateSpec(*block.spec));
+  ojson parsed = ojson::parse(block.verbatim, nullptr, /*allow_exceptions=*/false);
+  if (parsed.is_discarded()) return std::nullopt;
+  return parsed;
 }
 
 // Whole plate section -> ordered_json in serializeDesign's key order (material, hCoolant,
@@ -783,6 +796,11 @@ ojson plateSectionToOjson(const PlateLabState& p) {
   const auto& persistedMeshName = !p.mesh && !p.rawImport && p.expectedMeshName ? p.expectedMeshName : p.meshName;
   j["meshName"] = persistedMeshName.has_value() ? ojson(*persistedMeshName) : ojson(nullptr);
   j["meshImport"] = meshImportToOjson(p.meshImport);
+  // E18 / spec 2A: the generator block sits after meshImport and before geometry, present IFF
+  // set (absent ⇒ no key ⇒ byte-identical to every design before it).
+  if (p.generator.has_value()) {
+    if (std::optional<ojson> block = generatorBlockToOjson(*p.generator)) j["generator"] = std::move(*block);
+  }
   if ((p.rawImport && !p.rawImport->positions.empty()) || (p.mesh && !p.mesh->positions.empty()))
     j["geometry"] = projectGeometryToJson(p);
   j["channels"] = channelsToOjson(p.channels);
@@ -857,18 +875,10 @@ std::optional<std::string> firstCompressorRefrigerant(const std::vector<PartNode
 
 }  // namespace
 
-struct PlateEditHistory {
-  // These PlateLabState values are populated ONLY by copyPlateAuthoring below. Runtime
-  // result/progress/running/provenance and derived body meshes remain empty defaults.
-  std::shared_ptr<const PlateLabState> pending;
-  std::shared_ptr<const PlateLabState> current;
-  uint64_t pendingRevision{0};
-  uint64_t currentRevision{0};
-  std::vector<std::shared_ptr<const PlateLabState>> undo;
-  std::vector<std::shared_ptr<const PlateLabState>> redo;
-  PlateEditHistoryStats stats;
-};
-
+// E17 1B.1: the Plate Lab history (PlateEditHistory) became the document history in
+// edit_history.{hpp,cpp}. The plate slice is still populated ONLY by copyPlateAuthoring below
+// (through capturePlateAuthoring): runtime result/progress/running/provenance and derived body
+// meshes remain empty defaults.
 namespace {
 void copyPlateAuthoring(PlateLabState& target, const PlateLabState& source) {
 #define CRYO_COPY_PLATE_FIELD(field) target.field = source.field
@@ -886,9 +896,15 @@ void copyPlateAuthoring(PlateLabState& target, const PlateLabState& source) {
   CRYO_COPY_PLATE_FIELD(maxTotalCells); CRYO_COPY_PLATE_FIELD(maxSolidCells);
   CRYO_COPY_PLATE_FIELD(transient); CRYO_COPY_PLATE_FIELD(transientProfiles);
   CRYO_COPY_PLATE_FIELD(loop); CRYO_COPY_PLATE_FIELD(meshImport);
+  CRYO_COPY_PLATE_FIELD(generator);  // E18 2A.2 (generatorNotice is UI state: not copied)
   CRYO_COPY_PLATE_FIELD(rawImport); CRYO_COPY_PLATE_FIELD(geometryComponentNames);
   CRYO_COPY_PLATE_FIELD(geometryUnresolvedBindings); CRYO_COPY_PLATE_FIELD(geometryImportNotice);
 #undef CRYO_COPY_PLATE_FIELD
+  // generatorNotice describes the edit or load that wrote it (a carry's overhang list, a load's
+  // Regenerate notice). Copying authored fields lands on another state (undo, redo, cancel, a
+  // fresh design), for which that text is stale, so it is dropped here, once for every caller
+  // (E18 2A.3 review). The history keeps no notice, so redo does not bring one back.
+  target.generatorNotice.reset();
 }
 
 PlateLabState capturePlateAuthoring(const PlateLabState& source) {
@@ -899,7 +915,12 @@ PlateLabState capturePlateAuthoring(const PlateLabState& source) {
   return snapshot;
 }
 
-ojson plateAuthoringKey(const PlateLabState& source) {
+// The plate section of documentKey (E17 1A.1): everything the plate part of serializeDesign
+// writes, plus the metadata that rides the saved geometry block, minus the two runtime-only
+// fields plateAuthoringKey adds back (`_solveFor`, `_geometryNotice`: never saved). Geometry is
+// not serialized here (that would walk megabytes per key); it enters as a pointer token, the
+// samePlateAuthoring rule: rawImport, else mesh.
+ojson plateDocumentKey(const PlateLabState& source) {
   PlateLabState config = capturePlateAuthoring(source);
   config.rawImport.reset();
   config.mesh.reset();
@@ -907,15 +928,22 @@ ojson plateAuthoringKey(const PlateLabState& source) {
   ojson key = plateSectionToOjson(config);
   key["_actualMeshName"] = source.meshName ? ojson(*source.meshName) : ojson(nullptr);
   key["_expectedMeshName"] = source.expectedMeshName ? ojson(*source.expectedMeshName) : ojson(nullptr);
-  key["_solveFor"] = {source.solveFor.enabled, source.solveFor.label, source.solveFor.maxJunctionTemp};
   key["_componentNames"] = source.geometryComponentNames;
-  key["_geometryNotice"] = source.geometryImportNotice;
   key["_unresolved"] = ojson::array();
   for (const auto& binding : source.geometryUnresolvedBindings)
     key["_unresolved"].push_back({binding.bodyId, binding.fingerprint, binding.reason});
   key["_profiles"] = ojson::array();
   for (const auto& profile : source.transientProfiles)
     key["_profiles"].push_back({profile.label, profile.breakpoints});
+  const TriangleMesh* geometry = source.rawImport ? source.rawImport.get() : source.mesh.get();
+  key["_geometry"] = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(geometry));
+  return key;
+}
+
+ojson plateAuthoringKey(const PlateLabState& source) {
+  ojson key = plateDocumentKey(source);
+  key["_solveFor"] = {source.solveFor.enabled, source.solveFor.label, source.solveFor.maxJunctionTemp};
+  key["_geometryNotice"] = source.geometryImportNotice;
   return key;
 }
 
@@ -938,36 +966,116 @@ bool samePlateMetadata(const PlateLabState& a, const PlateLabState& b) {
           });
 }
 
-std::shared_ptr<const PlateLabState> historySnapshot(PlateEditHistory& history,
+// --- E17 1B.1: capture, compare and labels for the document history ----------------------
+
+std::shared_ptr<const PlateSlice> capturePlateSlice(DocumentHistory& history,
                                                     const PlateLabState& source) {
   ++history.stats.captures;
-  return std::shared_ptr<const PlateLabState>(new PlateLabState(capturePlateAuthoring(source)));
+  auto slice = std::make_shared<PlateSlice>();
+  slice->authoring = capturePlateAuthoring(source);
+  slice->bytes = estimatePlateBytes(slice->authoring);
+  return slice;
 }
 
-void rememberCurrentPlate(PlateEditHistory& history, const PlateLabState& plate, uint64_t revision) {
-  if (!history.current || history.currentRevision != revision ||
-      !samePlateMetadata(*history.current, plate)) {
-    history.current = historySnapshot(history, plate);
-    history.currentRevision = revision;
+std::shared_ptr<const AmbientSlice> captureAmbientSlice(DocumentHistory& history,
+                                                        const AppState::Ambient& ambient) {
+  ++history.stats.captures;
+  return std::make_shared<AmbientSlice>(AmbientSlice{ambient.T, ambient.relHumidity});
+}
+
+std::shared_ptr<const WorkshopSlice> captureWorkshop(DocumentHistory& history,
+                                                     const AppState& st) {
+  ++history.stats.captures;
+  return captureWorkshopSlice(st.workshop.transforms, st.workshop.routes);
+}
+
+std::string buildGraphKey(DocumentHistory& history, const std::vector<PartNode>& nodes,
+                          const std::vector<PartEdge>& edges) {
+  ++history.stats.keyBuilds;
+  return graph_io::graphKey(nodes, edges, /*includePositions=*/true);
+}
+
+std::shared_ptr<const GraphSlice> captureGraph(DocumentHistory& history,
+                                               const std::vector<PartNode>& nodes,
+                                               const std::vector<PartEdge>& edges,
+                                               std::string key) {
+  ++history.stats.captures;
+  return captureGraphSlice(nodes, edges, std::move(key));
+}
+
+// The idle-frame checks: input revisions, node ids and positions, edge ids, the two ambient
+// numbers and the plate metadata. No key is built and nothing is copied. Every graph data edit
+// advances cycleInputRevision (the header's staleness rule), so an equal revision with an equal
+// shape means an equal graph.
+bool graphUnchangedCheap(const GraphSlice& slice, const AppState& st, uint64_t cycleRevision) {
+  return st.cycleInputRevision == cycleRevision && sameGraphShape(slice, st.nodes, st.edges);
+}
+// No revision covers the workshop records, so the idle-frame check is the value compare itself
+// (E17 1B.3): two walks over the records, no copy, no key.
+bool workshopUnchanged(const WorkshopSlice& slice, const AppState& st) {
+  return sameWorkshopValue(slice, st.workshop.transforms, st.workshop.routes);
+}
+bool plateUnchangedCheap(const PlateSlice& slice, const AppState& st, uint64_t plateRevision) {
+  return st.plateInputRevision == plateRevision && samePlateMetadata(slice.authoring, st.plate);
+}
+
+// The doc companion (E17 1B.2) for the state that becomes `current`: nothing is read while the
+// backing document has not moved since the present companion was taken (every idle frame);
+// once it has, the subtrees are compared token for token and copied only when they differ, so
+// a save that changed nothing in them keeps the pointer.
+void refreshDocSlice(DocumentHistory& h, std::shared_ptr<const DocSlice>& slot,
+                     const ojson& document, uint64_t docGeneration) {
+  if (slot && h.currentDocGeneration == docGeneration) return;
+  if (!slot || !sameDocSlice(*slot, document)) {
+    ++h.stats.captures;
+    slot = captureDocSlice(document);
   }
+  h.currentDocGeneration = docGeneration;
 }
 
-void trimPlateHistory(PlateEditHistory& history) {
-  constexpr std::size_t kEntries = 64;
-  constexpr std::size_t kBytes = 128 * 1024 * 1024;
-  auto geometryBytes = [&]() {
-    std::set<const TriangleMesh*> meshes;
-    std::size_t bytes = 0;
-    auto count = [&](const auto& snapshots) { for (const auto& snapshot : snapshots) {
-      const auto& mesh = snapshot->rawImport ? snapshot->rawImport : snapshot->mesh;
-      if (mesh && meshes.insert(mesh.get()).second) bytes += mesh->positions.size() * sizeof(float);
-    }};
-    count(history.undo); count(history.redo);
-    return bytes;
-  };
-  while (history.undo.size() > kEntries || (history.undo.size() > 1 && geometryBytes() > kBytes))
-    history.undo.erase(history.undo.begin());
+// Bring the present state up to date in place: a slice whose cheap check fails is compared by
+// value (graph, ambient) or recaptured (plate, the rememberCurrentPlate rule); the doc companion
+// follows the backing document's generation. Keeps the label, the view and the serial: a
+// refresh never makes a step.
+void refreshCurrent(DocumentHistory& h, const AppState& st, const ojson& document,
+                    uint64_t docGeneration) {
+  if (!h.current) {
+    HistoryEntry e;
+    e.snapshot.graph = captureGraph(h, st.nodes, st.edges, buildGraphKey(h, st.nodes, st.edges));
+    e.snapshot.ambient = captureAmbientSlice(h, st.ambient);
+    e.snapshot.workshop = captureWorkshop(h, st);
+    e.snapshot.plate = capturePlateSlice(h, st.plate);
+    refreshDocSlice(h, e.snapshot.doc, document, docGeneration);
+    e.view = st.view;
+    e.serial = h.serial;
+    h.current = std::move(e);
+  } else {
+    DocumentSnapshot& s = h.current->snapshot;
+    if (!graphUnchangedCheap(*s.graph, st, h.currentCycleRevision)) {
+      std::string key = buildGraphKey(h, st.nodes, st.edges);
+      if (key != s.graph->key) s.graph = captureGraph(h, st.nodes, st.edges, std::move(key));
+    }
+    if (!sameAmbientValue(*s.ambient, st.ambient.T, st.ambient.relHumidity))
+      s.ambient = captureAmbientSlice(h, st.ambient);
+    if (!workshopUnchanged(*s.workshop, st)) s.workshop = captureWorkshop(h, st);
+    if (!plateUnchangedCheap(*s.plate, st, h.currentPlateRevision))
+      s.plate = capturePlateSlice(h, st.plate);
+    refreshDocSlice(h, s.doc, document, docGeneration);
+  }
+  h.currentCycleRevision = st.cycleInputRevision;
+  h.currentPlateRevision = st.plateInputRevision;
 }
+
+// A transaction is open and has no mark yet: only then is a label worth building (the first
+// label wins, and outside a transaction markUserEdit is a no-op anyway).
+bool markWanted(const std::unique_ptr<DocumentHistory>& h) {
+  return h && h->pending && !h->markLabel;
+}
+
+// partNoun and nodeNoun (the Builder and Workshop label nouns) live in edit_history.cpp.
+
+// Label of a step whose plate changed with no mark (today's Plate Lab history has none).
+constexpr const char* kPlateEditLabel = "Plate edit";
 }  // namespace
 
 // loadFaceRotation (web engine/plate/stl.ts table consumed by plateMeshState.ts):
@@ -1064,19 +1172,41 @@ DerivedImport deriveImportedMesh(const TriangleMesh& raw, const MeshImportSettin
 NativePlateCreationMethod nativePlateTemplateCreationMethod(const PlateSimInput& input,const std::string& presetId) {
   NativePlateCreationMethod result;
   const auto issue=cryo::plate::adaptivePlateCapabilityIssue(input);
-  if(issue || presetId=="sco2-block") {
+  // E18 / spec 2A (2A.3): the two generated cold plates. "cold-plate-serpentine" is one
+  // multi-pass void, which Adaptive refuses (several section contours), so it is created Uniform
+  // with a notice (D-E18-5); createColdPlate sets 0.5 mm.
+  // E17 1D.9 ([F] ruling 52; owner decision of 2026-11-24): the Waterblock and
+  // "cold-plate-parallel" are created Uniform too, at 0.25 mm (loadPlateDesignPreset) and 0.5 mm
+  // (createColdPlate). No Adaptive policy measured meets the 0.2 K target on either plate within
+  // the default budgets, and Uniform at these sizes is closer to a finer run and far faster. The
+  // notice states the measured accuracy and that a Uniform run has no Resolution check, which is
+  // the only reason the first run carries no resolution warning.
+  const bool serpentine=presetId=="cold-plate-serpentine";
+  const bool waterblock=presetId=="waterblock";
+  const bool parallel=presetId=="cold-plate-parallel";
+  if(issue || presetId=="sco2-block" || serpentine || waterblock || parallel) {
     result.discretization=DiscretizationSpec{1,DiscretizationMode::Uniform,std::nullopt};
     result.notice=issue?"This new template uses Uniform/manual: "+*issue:
+        serpentine?"This new serpentine cold plate uses Uniform/manual at 0.5 mm: Adaptive coupling does not qualify a multi-pass channel, so the solve is coarser and slower than a parallel-bore plate's. Its pressure drop leaves out the turn losses and is a lower bound.":
+        waterblock?"This new waterblock uses Uniform/manual at 0.25 mm. Its peak temperature was measured about 0.2 K below a run at half the voxel size (0.125 mm), and the finer run is not the limit either. A Uniform run has no Resolution check, so no resolution warning appears and the result carries no evidence of its own accuracy. Adaptive did not reach its 0.2 K target on this plate within the default budgets.":
+        parallel?"This new parallel cold plate uses Uniform/manual at 0.5 mm. Its peak temperature was measured about 0.15 K below a run at half the voxel size (0.25 mm), and the finer run is not the limit either. A Uniform run has no Resolution check, so no resolution warning appears and the result carries no evidence of its own accuracy. Adaptive did not reach its 0.2 K target on this plate within the default budgets.":
         "This new experimental supercritical CO2 template uses Uniform/manual: its operating point has not qualified Adaptive coupling within the default budgets. Explicit Adaptive remains available for qualified operating points.";
   } else {
     AdaptiveDiscretizationPolicy policy;
-    if(presetId=="waterblock")policy.minCellSize=.0005;
+    // E17 1D.8 ([F] ruling 51): the four bath templates mark at half the target, to a 0.125 mm
+    // floor in 5 passes, so their first run meets the Resolution check. By preset id, not by
+    // wetted mode: the 404a is a pool template too and keeps today's policy.
+    if(presetId=="ln2-pot" || presetId=="dry-ice-pot" || presetId=="novec-immersion" ||
+        presetId=="water-vacuum-bath") {
+      policy.minCellSize=.000125;policy.maxRefinementPasses=5;policy.markingFraction=.5;
+    }
     result.discretization=DiscretizationSpec{1,DiscretizationMode::Adaptive,policy};
   }
   return result;
 }
 
-AppState::AppState(PlateCreationPolicy creationPolicy) {
+AppState::AppState(PlateCreationPolicy creationPolicy)
+    : history_(std::make_unique<DocumentHistory>()) {
   // Composite plate defaults (header comments defer these to app_state.cpp).
   plate.material = PlateMaterial{"Copper", 390};
   plate.wettedMode = WettedMode::InternalChannels;
@@ -1109,6 +1239,12 @@ AppState::AppState(PlateCreationPolicy creationPolicy) {
   // open() sanitizes + adopts the document (no nodes ⇒ trivially valid). This wires the typed
   // views so a later serializeDesign patches a well-formed base.
   doc_->open(doc.dump());
+
+  // E17 1A.1 ([F] ruling 2026-11-17): a freshly constructed AppState reads clean, the same as
+  // after newDesign. Last statement of the only constructor, so every member documentKey()
+  // reads (nodes, edges, ambient, workshop, plate) is initialised. It needs no engine, no
+  // props and no geometry, and for an empty design it serializes a few hundred bytes.
+  markDocumentSaved();
 }
 
 AppState::~AppState() = default;
@@ -1120,6 +1256,7 @@ AppState::~AppState() = default;
 
 // onNodesChange(position) analogue — never marks stale (graphActions.ts non-structural branch).
 void AppState::moveNode(const std::string& id, Vec2 position) {
+  if (markWanted(history_)) markUserEdit("Move " + nodeNoun(nodes, id));  // E17 1B.1
   for (PartNode& n : nodes) {
     if (n.id == id) {
       n.position = position;
@@ -1130,6 +1267,7 @@ void AppState::moveNode(const std::string& id, Vec2 position) {
 
 // onEdgesChange(remove) analogue — marks stale (graphActions.ts structural branch).
 void AppState::deleteEdge(const std::string& id) {
+  if (markWanted(history_)) markUserEdit("Delete wire");  // E17 1B.1
   // Detach from caller storage: `id` may alias the very edge this erase shifts/destroys (the
   // remove_if predicate keeps reading it while elements move), e.g. a caller passing edge.id.
   const std::string edgeId = id;
@@ -1143,6 +1281,10 @@ void AppState::deleteEdge(const std::string& id) {
 // onConnect (graphActions.ts connectGraph): id template + one-edge-per-(source,handle)-AND-per-
 // (target,handle) replacement filter, defaults 'out'/'in' in the comparison. Marks stale.
 void AppState::onConnect(const Connection& connection) {
+  if (markWanted(history_)) {  // E17 1B.1
+    markUserEdit("Connect " + nodeNoun(nodes, connection.source) + " to " +
+                 nodeNoun(nodes, connection.target));
+  }
   const std::string sh = connection.sourceHandle.value_or("out");
   const std::string th = connection.targetHandle.value_or("in");
 
@@ -1173,6 +1315,7 @@ void AppState::onConnect(const Connection& connection) {
 // addPart (graphActions.ts addGraphPart): id `{kind}-{counter++}` with defaultPartData, selects it,
 // marks stale. Returns the new id.
 std::string AppState::addPart(PartKind kind, Vec2 position) {
+  if (markWanted(history_)) markUserEdit("Add " + partNoun(kind));  // E17 1B.1
   std::string id = std::string(toString(kind)) + "-" + std::to_string(nodeCounter_++);
   PartNode node;
   node.id = id;
@@ -1214,6 +1357,7 @@ void AppState::setEdgeLine(const std::string& edgeId, const std::optional<LineSp
 // updateNodeData (graphActions.ts updateGraphNodeData): replace the node's data (kind unchanged by contract).
 // Marks stale.
 void AppState::updateNodeData(const std::string& id, const PartData& data) {
+  if (markWanted(history_)) markUserEdit("Edit " + nodeNoun(nodes, id));  // E17 1B.1
   for (PartNode& n : nodes) {
     if (n.id == id) {
       n.data = data;
@@ -1227,6 +1371,7 @@ void AppState::updateNodeData(const std::string& id, const PartData& data) {
 // deleteNode (graphActions.ts deleteGraphNode): remove the node + its edges; clear selection if it pointed
 // here. Marks stale.
 void AppState::deleteNode(const std::string& id) {
+  if (markWanted(history_)) markUserEdit("Delete " + nodeNoun(nodes, id));  // E17 1B.1
   // Detach from caller storage: `id` may alias the erased node's own id string (the Inspector's
   // Delete-part passes node->id) — the node erase would leave it dangling for the edge-cascade
   // filter and the selection compare below (UB; N6 gate fix).
@@ -1285,6 +1430,7 @@ void AppState::engineFailed(const std::string& message) {
 
 // setAmbient (cycleSlice.ts): patch T/relHumidity; stale IFF a cycleResult exists.
 void AppState::setAmbient(std::optional<double> T, std::optional<double> relHumidity) {
+  markUserEdit("Edit ambient");  // E17 1B.1
   if (T.has_value()) ambient.T = *T;
   if (relHumidity.has_value()) ambient.relHumidity = *relHumidity;
   cycleStale = (cycleResult != nullptr);
@@ -1295,17 +1441,23 @@ void AppState::setAmbient(std::optional<double> T, std::optional<double> relHumi
 // spec. A valid spec still returns nullopt when availability is not ready or another job owns
 // the serial worker. Success returns the spec with its generation claim.
 std::optional<CycleRunRequest> AppState::beginRunCycle() {
-  CompileOutput out = compileGraph(nodes, edges);
+  CompileOutput out = cycleRunInputs();
   compileErrors = out.errors;
   if (!out.spec.has_value()) return std::nullopt;
 
   SystemSpec spec = std::move(*out.spec);
-  spec.ambient = AmbientConditions{ambient.T, ambient.relHumidity};
   const auto started = startEngineJob(engineCoordinator, EngineJobKind::Cycle);
   if (!started.has_value()) return std::nullopt;
   engineCoordinator = started->coordinator;
   activeCycleInputRevision_ = cycleInputRevision;
   return CycleRunRequest{std::move(spec), started->token};
+}
+
+// E18 2E.2 (spec 2E "Validity"): beginRunCycle's compile without the claim or the compileErrors
+// write. The ambient attach is compileGraphForRun's (E18 2E.8: its one definition, shared with
+// the cycle sweep), so the request and the current-state fingerprint cannot disagree about it.
+CompileOutput AppState::cycleRunInputs() const {
+  return compileGraphForRun(nodes, edges, AmbientConditions{ambient.T, ambient.relHumidity});
 }
 
 // finishRunCycle (cycleSlice.ts success completion): only the owning token with the captured
@@ -1603,18 +1755,13 @@ namespace {
 // seals its enclosed channel with the two ports and is an open slab, so only count == 1 with interior
 // cells is required. false when voxelization fails. Mirror of designPresets.ts
 // presetVoidClassificationHolds.
-bool presetVoidClassificationHolds(const PlateDesignPreset& preset, const TriangleMesh& mesh,
-                                   double voxelSize) {
-  PortRegion sealA;
-  PortRegion sealB;
-  const bool isBath = preset.wettedMode == WettedMode::Bath;
-  if (isBath) {
-    sealA = bathPotSeal(preset.px, preset.py, preset.pz, preset.wall);
-    sealB = sealA;
-  } else {
-    sealA = preset.chInlet;
-    sealB = preset.chOutlet;
-  }
+//
+// E18 / spec 2A (2A.3) generalises the count: a generated cold plate seals its channels with its
+// derived inlet and outlet bands and must classify exactly `expectedComponents` enclosed cavities
+// (channelCount separate bores for Parallel, one multi-pass void for Serpentine). The presets keep
+// expecting exactly one, through the wrapper below, unchanged.
+bool voidClassificationHolds(const TriangleMesh& mesh, double voxelSize, const PortRegion& sealA,
+                             const PortRegion& sealB, int expectedComponents, bool sealed) {
   const cryo::plate::VoxelizeOutcome vox = cryo::plate::voxelize(mesh, voxelSize);
   if (!vox.ok) return false;
   const std::vector<std::uint8_t> cls = cryo::plate::classifyVoidsSealed(vox.grid, sealA, sealB);
@@ -1624,11 +1771,57 @@ bool presetVoidClassificationHolds(const PlateDesignPreset& preset, const Triang
     if (c == 2) ++internal;       // VOID_INTERNAL=2 (channels/label.hpp)
     else if (c == 1) ++outside;   // VOID_OUTSIDE=1
   }
-  if (cryo::plate::labelComponents(vox.grid, cls).count != 1 || internal == 0) return false;
-  return isBath ? outside == 0 : true;  // sealed pot has no reachable exterior void; open slab does
+  if (cryo::plate::labelComponents(vox.grid, cls).count != expectedComponents || internal == 0)
+    return false;
+  return sealed ? outside == 0 : true;  // sealed pot has no reachable exterior void; open slab does
+}
+
+bool presetVoidClassificationHolds(const PlateDesignPreset& preset, const TriangleMesh& mesh,
+                                   double voxelSize) {
+  const bool isBath = preset.wettedMode == WettedMode::Bath;
+  if (isBath) {
+    const PortRegion seal = bathPotSeal(preset.px, preset.py, preset.pz, preset.wall);
+    return voidClassificationHolds(mesh, voxelSize, seal, seal, 1, true);
+  }
+  return voidClassificationHolds(mesh, voxelSize, preset.chInlet, preset.chOutlet, 1, false);
+}
+
+// The failed-result refusal the F10 load-path guard sets: no solve has run and the error says
+// why. Shared by loadPlateDesignPreset and the generated cold plate (E18 2A.3).
+std::shared_ptr<PlateSimResult> voidClassificationRefusal(std::string error) {
+  constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+  auto r = std::make_shared<PlateSimResult>();
+  r->ok = false;
+  r->grid = VoxelGridInfo{0, 0, 0, 0, {0, 0, 0}};
+  r->Tmax = kNaN;
+  r->TmaxLocation = {0, 0, 0};
+  r->TbaseAvg = kNaN;
+  r->Rjc = kNaN;
+  r->totalPower = 0;
+  r->wettedArea = 0;
+  r->energyBalance = PlateSimResult::EnergyBalance{0, 0, kNaN};
+  r->iterations = 0;
+  r->residual = kNaN;
+  r->error = std::move(error);
+  return r;
 }
 
 }  // namespace
+
+// E17 1D.9 ([F] ruling 52): the Waterblock template's Uniform voxel size, m. Its 542,720 solid
+// voxels sit about 10% under the default solid cap of 600,000 (voxelize.hpp MAX_SOLID_CELLS).
+constexpr double kWaterblockTemplateVoxelSize = 0.25e-3;
+// E17 1D.9: the Waterblock template's authored solid-cell cap, twice MAX_SOLID_CELLS. D-V4-7
+// (docs/PLAN-v0.4-batch.md) records the 600,000 default as a latency guard of the web era, not a
+// correctness limit. The template's measured run at 542,720 solid voxels takes about 2 s; with the
+// default cap it sits 10% under it and its own grid note (a 240 x 80 x 32 = 614,400-cell box) warns
+// that it may exceed the cap. The template does not depend on the raised cap: its first run is
+// also accepted at the default (cryostudio::e16_defaults).
+constexpr int64_t kWaterblockTemplateMaxSolidCells = 1'200'000;
+// E17 1D.9 (third part; ruling 55): the voxel size of a fresh state, which every plate design
+// preset other than the Waterblock created Uniform authors. Read from the member initializer so
+// the value is written once.
+const double kFreshPlateVoxelSize = PlateLabState{}.voxelSize;
 
 // loadPlateDesignPreset (plateSlice.ts): seed mesh (via setPlateMesh — clears the stale result +
 // resets import state, one revision bump) then the plate config + channels-UI bath keys. Unknown
@@ -1726,10 +1919,25 @@ void AppState::loadPlateDesignPreset(const std::string& id,PlateCreationPolicy c
   }
 
   if(creationPolicy==PlateCreationPolicy::NativeQualifiedDefaults) {
+    // E17 1D.9 (third part; ruling 55): a template creation authors the whole discretization of
+    // the new plate, so a template as created does not depend on what was created before it: the
+    // voxel size a fresh state has and no cell cap, unless the template authors its own below.
+    // Set before the void-classification guard, which then checks the cavity at the size that will
+    // run. (LegacyUniform keeps the state's voxel size and caps: it mirrors the frozen web store.)
+    plate.voxelSize=kFreshPlateVoxelSize;
+    plate.maxSolidCells.reset();
+    plate.maxTotalCells.reset();
     const auto input=plateInput();
     if(input) {
       const auto method=nativePlateTemplateCreationMethod(*input,id);
       plate.discretization=method.discretization;plate.creationMethodNotice=method.notice;
+      // E17 1D.9 ([F] ruling 52): the Waterblock template runs Uniform at 0.25 mm. Its solid-cell
+      // cap is authored beside the voxel size (saved present-iff-set, part of the document key and
+      // of the undo snapshot like any user-set cap).
+      if(id=="waterblock" && plate.discretization->mode==DiscretizationMode::Uniform) {
+        plate.voxelSize=kWaterblockTemplateVoxelSize;
+        plate.maxSolidCells=kWaterblockTemplateMaxSolidCells;
+      }
     } else {
       plate.discretization=DiscretizationSpec{1,DiscretizationMode::Uniform,std::nullopt};
       plate.creationMethodNotice="This new template uses Uniform/manual: geometry is unresolved; review its physical assignments.";
@@ -1752,23 +1960,10 @@ void AppState::loadPlateDesignPreset(const std::string& id,PlateCreationPolicy c
   if ((!plate.discretization || plate.discretization->mode==DiscretizationMode::Uniform) &&
       preset->wettedMode != WettedMode::FloodedPool && plate.mesh &&
       !presetVoidClassificationHolds(*preset, *plate.mesh, plate.voxelSize)) {
-    constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
-    auto r = std::make_shared<PlateSimResult>();
-    r->ok = false;
-    r->grid = VoxelGridInfo{0, 0, 0, 0, {0, 0, 0}};
-    r->Tmax = kNaN;
-    r->TmaxLocation = {0, 0, 0};
-    r->TbaseAvg = kNaN;
-    r->Rjc = kNaN;
-    r->totalPower = 0;
-    r->wettedArea = 0;
-    r->energyBalance = PlateSimResult::EnergyBalance{0, 0, kNaN};
-    r->iterations = 0;
-    r->residual = kNaN;
-    r->error = "Design preset \"" + preset->name +
-               "\" does not classify exactly one enclosed cavity at the current voxel size; the "
-               "wetted set would be wrong. Adjust the voxel size (supported <= 2 mm) before solving.";
-    plate.result = std::move(r);
+    plate.result = voidClassificationRefusal(
+        "Design preset \"" + preset->name +
+        "\" does not classify exactly one enclosed cavity at the current voxel size; the "
+        "wetted set would be wrong. Adjust the voxel size (supported <= 2 mm) before solving.");
   }
 }
 
@@ -1780,6 +1975,7 @@ void AppState::loadPlateDesignPreset(const std::string& id,PlateCreationPolicy c
 // v5SchemaRoundTrips stays green.
 void AppState::setPlateMesh(std::shared_ptr<const TriangleMesh> mesh,
                             std::optional<std::string> name) {
+  plateDatumCarry = PlateDatumCarryMemo{};  // E18 2A.7: the plate is replaced as a whole
   plate.mesh = mesh;
   plate.meshName = name;
   plate.meshTriangles = mesh ? static_cast<int>(mesh->positions.size() / 9) : 0;
@@ -1807,6 +2003,11 @@ void AppState::setPlateMesh(std::shared_ptr<const TriangleMesh> mesh,
     body.component.reset();
   }
   plate.meshImport = MeshImportSettings{};
+  // E18 / spec 2A (2A.3), clear-on-replace: the generator block describes the mesh it built, so a
+  // replaced mesh drops it and its notice. applyColdPlateGenerator re-assigns the block after
+  // this call; the preset loader, "Use sample plate" and the CLI sample staging leave it cleared.
+  plate.generator.reset();
+  plate.generatorNotice.reset();
   ++plateInputRevision;
 }
 
@@ -1833,6 +2034,7 @@ static void separateSourceComponents(PlateLabState& plate) {
 void AppState::importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const std::string& name) {
   std::string meshError;
   if (mesh && !validProjectMesh(*mesh, meshError)) throw std::invalid_argument(meshError);
+  plateDatumCarry = PlateDatumCarryMemo{};  // E18 2A.7: a new import replaces the plate
   const bool hadGeometry = plate.rawImport != nullptr;
   const bool legacyNamed = !hadGeometry && plate.expectedMeshName == std::optional(name);
   const auto previous = hadGeometry ? cryo::plate::splitComponents(*plate.rawImport) : std::vector<TriangleMesh>{};
@@ -1890,7 +2092,263 @@ void AppState::importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const s
   plate.resultPresentationProvenance.reset();
   resetLoopResult();  // E13/P2: a loop readout must never outlive the plate it was solved on
   plate.expectedMeshName = std::nullopt;
+  plate.generator.reset();  // E18 2A.3, clear-on-replace: an imported mesh is not generated
+  plate.generatorNotice.reset();
   ++plateInputRevision;
+}
+
+// --------------------------------------------------------------------------------------------
+// E18 / spec 2A (step 2A.3): create, apply and carry. Both mutators are user mutators (one
+// markUserEdit each, so one committed edit is one undo step, which restores the old block and the
+// old mesh pointer through copyPlateAuthoring). Everything they derive (the port bands, the
+// carry, the creation method, the invariant's refusal) is a derived write and marks nothing.
+// --------------------------------------------------------------------------------------------
+namespace {
+
+constexpr const char* kColdPlateMeshName = "Cold plate";
+
+// generatorNotice for one carry: loads that now overhang the plate and side-face loads that were
+// not moved (spec 2A "Geometry and stable identities"). nullopt when neither list has a name.
+std::optional<std::string> footprintCarryNotice(const FootprintCarryReport& report) {
+  auto list = [](const std::vector<std::string>& names) {
+    std::string text;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      if (i > 0) text += ", ";
+      text += "\"" + names[i] + "\"";
+    }
+    return text;
+  };
+  std::string notice;
+  if (!report.overhanging.empty())
+    notice = "Loads keep their offset from the plate centre; " + list(report.overhanging) +
+             (report.overhanging.size() == 1 ? " now overhangs" : " now overhang") +
+             " the plate.";
+  if (!report.unmoved.empty()) {
+    if (!notice.empty()) notice += " ";
+    notice += "Side-face loads were not moved: " + list(report.unmoved) + ".";
+  }
+  if (notice.empty()) return std::nullopt;
+  return notice;
+}
+
+}  // namespace
+
+// E18 2A.7 (F1-apply-carry-from-params): the footprint a generator carry measures from, shared by
+// applyColdPlateGenerator and regenerateColdPlate, so both measure the plate the user sees: loads
+// keep their offset from the centre of the plate they were placed on (D-E18-1). `spec` is the new
+// spec and `generatedMesh` the mesh it builds.
+//   * The plate in place is the one its readable block builds (positions byte-equal): its
+//     footprint is exactly the block's lengthX x widthY, so the carry takes those doubles and an
+//     edit of a matching plate moves loads by exactly half the change (no float noise).
+//   * Otherwise (an embedded plate that differs from its block, the sample a design names, an
+//     import, no readable block): read from the meshes. Both footprints come from float meshes
+//     (the replaced one and the generated one), so the shift is their difference: a plate whose
+//     extent equals the new one moves nothing, and the carry takes it as an old footprint against
+//     the spec's.
+//   * No mesh in place, or nothing generated: nothing to carry from (nullopt).
+static std::optional<std::array<double, 2>> generatorCarryFootprint(
+    const PlateLabState& plate, const cryo::plate::ColdPlateSpec& spec,
+    const TriangleMesh& generatedMesh) {
+  if (!plate.mesh || !plate.meshBounds || generatedMesh.positions.empty()) return std::nullopt;
+  if (plate.generator && plate.generator->spec && !plate.rawImport) {
+    const cryo::plate::ColdPlateSpec& old = *plate.generator->spec;
+    const cryo::plate::GeneratedColdPlate built = cryo::plate::generateColdPlate(old);
+    if (built.ok() && built.mesh.positions == plate.mesh->positions)
+      return std::array<double, 2>{old.lengthX, old.widthY};
+  }
+  const auto& b = *plate.meshBounds;
+  const auto g = meshBoundsOf(generatedMesh);
+  return std::array<double, 2>{spec.lengthX + ((b[1][0] - b[0][0]) - (g[1][0] - g[0][0])),
+                               spec.widthY + ((b[1][1] - b[0][1]) - (g[1][1] - g[0][1]))};
+}
+
+// E18 2A.7 (F1-apply-keeps-sentinel-name): the name a generated plate takes on apply and on
+// Regenerate. A name the user's generated plate already carries is kept; an import's file name,
+// the sample's sentinel (which would make a save without embedded geometry reopen as the sample,
+// ruling 35 (d)) and the name of a plate that was not generated are not, and "Cold plate" is used.
+static std::string generatedPlateName(const PlateLabState& plate) {
+  const bool keep = plate.generator && plate.meshName && !plate.rawImport &&
+                    *plate.meshName != cryo::plate::kSampleMeshName;
+  return keep ? *plate.meshName : std::string(kColdPlateMeshName);
+}
+
+// The part of create and apply after validation: replace the mesh (setPlateMesh clears the block
+// and bumps the input revision once), then assign the block and the derived ports with no second
+// bump, and carry when an old footprint is given. A private helper so neither public mutator
+// calls the other (each marks once, with its own label).
+static void installGeneratedColdPlate(AppState& st, const cryo::plate::ColdPlateSpec& spec,
+                                      cryo::plate::GeneratedColdPlate generated, std::string name,
+                                      std::optional<std::array<double, 2>> oldFootprint) {
+  st.setPlateMesh(std::make_shared<const TriangleMesh>(std::move(generated.mesh)), std::move(name));
+  st.plate.generator = ColdPlateGeneratorBlock{spec, {}};
+  st.plate.channels.inlet = PortRegion{generated.inlet};
+  st.plate.channels.outlet = PortRegion{generated.outlet};
+  if (oldFootprint.has_value()) {
+    const FootprintCarryReport report =
+        carryFootprintByCentre(st, *oldFootprint, {spec.lengthX, spec.widthY});
+    st.plate.generatorNotice = footprintCarryNotice(report);
+  }
+}
+
+// The generalised void invariant (the F10 load-path guard) on a generated plate: under Uniform
+// with InternalChannels it must classify channelCount enclosed cavities (Parallel) or one
+// (Serpentine) at the current voxel size, else the failed-result refusal is set. Only a channel
+// solve reads the sealed cavity (the E12β pool exemption's reasoning), so under another wetted
+// mode the generator still rebuilds the mesh and ports and nothing is refused.
+//
+// E18 2A.4 (E18 [F] ruling 35, third carried item): the check is a function of the current state
+// (generatedVoidRefusal), not a record kept in plate.result. apply and create still publish its
+// refusal at once, as the spec says, and coldPlateGeneratorStatus() re-derives it for the card
+// and for Run, so undo, redo and a later change of the cell size or method are checked again.
+static std::optional<std::string> generatedVoidRefusal(const PlateLabState& plate,
+                                                       const cryo::plate::ColdPlateSpec& spec) {
+  const bool uniform =
+      !plate.discretization || plate.discretization->mode == DiscretizationMode::Uniform;
+  if (!uniform || plate.wettedMode != WettedMode::InternalChannels || !plate.mesh ||
+      !plate.channels.inlet || !plate.channels.outlet)
+    return std::nullopt;
+  const int expected =
+      spec.pattern == cryo::plate::ColdPlatePattern::Parallel ? spec.channelCount : 1;
+  if (voidClassificationHolds(*plate.mesh, plate.voxelSize, *plate.channels.inlet,
+                              *plate.channels.outlet, expected, false))
+    return std::nullopt;
+  const std::string cavities = expected == 1 ? std::string("one enclosed channel")
+                                             : std::to_string(expected) + " enclosed channels";
+  return "The cold plate does not classify exactly " + cavities +
+         " at the current voxel size; the wetted set would be wrong. Reduce the voxel size "
+         "before solving.";
+}
+
+static void checkGeneratedVoids(AppState& st, const cryo::plate::ColdPlateSpec& spec) {
+  if (std::optional<std::string> refusal = generatedVoidRefusal(st.plate, spec))
+    st.plate.result = voidClassificationRefusal(std::move(*refusal));
+}
+
+AppState::ColdPlateGeneratorStatus AppState::coldPlateGeneratorStatus() const {
+  ColdPlateGeneratorStatus out;
+  if (!plate.generator || !plate.generator->spec) return out;
+  out.readable = true;
+  if (!plate.mesh || plate.rawImport) return out;
+  const cryo::plate::GeneratedColdPlate generated =
+      cryo::plate::generateColdPlate(*plate.generator->spec);
+  if (!generated.ok() || generated.mesh.positions != plate.mesh->positions) return out;
+  out.matchesParameters = true;
+  // Only the plate the parameters build is held to their channel count: an embedded mesh that
+  // differs (or the sample a design names) is solved as it stands, like any other mesh.
+  out.voidRefusal = generatedVoidRefusal(plate, *plate.generator->spec);
+  return out;
+}
+
+void AppState::createColdPlate(cryo::plate::ColdPlatePattern pattern) {
+  markUserEdit("New cold plate");
+  const cryo::plate::ColdPlateSpec spec = cryo::plate::defaultColdPlateSpec(pattern);
+  cryo::plate::GeneratedColdPlate generated = cryo::plate::generateColdPlate(spec);
+  if (!generated.ok()) return;  // the default specs always generate (plate::cold_plate_generator)
+  // Seed the plate once (the waterblock preset's channel keys): single-phase water, Manual.
+  plate.wettedMode = WettedMode::InternalChannels;
+  plate.channels.enabled = true;
+  plate.channels.source = ChannelsSource::Manual;
+  plate.channels.phase = ChannelPhase::SinglePhase;
+  plate.channels.fluid.reset();  // the fixed-Water derive, as the presets seed it (D-E15-11)
+  plate.channels.inletTemperature = 300;
+  plate.channels.mdotManual = 0.02;
+  plate.channels.inletPressureManual = 2e5;
+  if (plate.load.sources.empty()) {
+    HeatSourceRect die;
+    die.x = (spec.lengthX - 0.02) / 2;
+    die.y = (spec.widthY - 0.02) / 2;
+    die.w = 0.02;
+    die.d = 0.02;
+    die.power = 200;
+    die.label = "die";
+    plate.load.sources.push_back(die);
+  }
+  installGeneratedColdPlate(*this, spec, std::move(generated), kColdPlateMeshName, std::nullopt);
+  const std::string id = pattern == cryo::plate::ColdPlatePattern::Parallel
+                             ? "cold-plate-parallel"
+                             : "cold-plate-serpentine";
+  if (const std::optional<PlateSimInput> input = plateInput()) {
+    const NativePlateCreationMethod method = nativePlateTemplateCreationMethod(*input, id);
+    plate.discretization = method.discretization;
+    plate.creationMethodNotice = method.notice;
+  } else {
+    plate.discretization = DiscretizationSpec{1, DiscretizationMode::Uniform, std::nullopt};
+    plate.creationMethodNotice = "This new template uses Uniform/manual: geometry is unresolved; "
+                                 "review its physical assignments.";
+  }
+  // 0.5 mm (kMinGeneratedWall, the thinnest wall the generator builds): both patterns are created
+  // Uniform (a serpentine, D-E18-5; the parallel plate, E17 1D.9), as is a plate a capability
+  // issue forces Uniform. E17 1D.9 (third part; ruling 55): the creation authors the whole
+  // discretization, so the voxel size is set whatever the mode and both cell caps are cleared; the
+  // new plate does not depend on what was open before it.
+  plate.voxelSize = cryo::plate::kMinGeneratedWall;
+  plate.maxSolidCells.reset();
+  plate.maxTotalCells.reset();
+  checkGeneratedVoids(*this, spec);
+}
+
+std::optional<cryo::plate::ColdPlateSpecError> AppState::applyColdPlateGenerator(
+    const cryo::plate::ColdPlateSpec& spec) {
+  cryo::plate::GeneratedColdPlate generated = cryo::plate::generateColdPlate(spec);
+  if (!generated.ok()) return generated.error;  // an invalid spec never replaces the plate
+  markUserEdit("Edit cold plate");
+  // E18 2A.7 (F1-apply-carry-from-params, F1-apply-keeps-sentinel-name): the carry and the name
+  // follow Regenerate's rules, through the same two helpers.
+  const std::optional<std::array<double, 2>> oldFootprint =
+      generatorCarryFootprint(plate, spec, generated.mesh);
+  std::string name = generatedPlateName(plate);
+  installGeneratedColdPlate(*this, spec, std::move(generated), std::move(name), oldFootprint);
+  checkGeneratedVoids(*this, spec);
+  return std::nullopt;
+}
+
+// Run's side of the invariant (E18 2A.4): a generated plate that fails it is not solved. The
+// refusal is published as the failed result, exactly as apply publishes it, and the caller takes
+// no claim on the engine. Absent generator: nothing is generated or voxelized.
+static bool refuseGeneratedVoidsAtRun(AppState& st) {
+  if (!st.plate.generator) return false;
+  std::optional<std::string> refusal = st.coldPlateGeneratorStatus().voidRefusal;
+  if (!refusal) return false;
+  st.plate.result = voidClassificationRefusal(std::move(*refusal));
+  st.plate.resultPresentationProvenance.reset();
+  return true;
+}
+
+void AppState::detachColdPlateGenerator() {
+  if (!plate.generator) return;
+  markUserEdit("Detach cold plate");
+  // The mesh, its name, the loads and the ports stay as they are: the ports were the derived
+  // bands and are now ordinary authored ports. Nothing the solve reads changes, but the block is
+  // authored plate state, and under the store contract every authored plate write advances the
+  // revision (the history's cheap unchanged-check reads it), so it moves once.
+  plate.generator.reset();
+  plate.generatorNotice.reset();
+  ++plateInputRevision;
+}
+
+std::optional<cryo::plate::ColdPlateSpecError> AppState::regenerateColdPlate() {
+  if (!plate.generator || !plate.generator->spec) return std::nullopt;
+  const cryo::plate::ColdPlateSpec spec = *plate.generator->spec;
+  cryo::plate::GeneratedColdPlate generated = cryo::plate::generateColdPlate(spec);
+  if (!generated.ok()) return generated.error;  // never replaces the plate
+  markUserEdit("Regenerate cold plate");
+  // The plate being replaced is not the one the parameters build, so the carry measures from the
+  // mesh actually there (generatorCarryFootprint, shared with apply).
+  const std::optional<std::array<double, 2>> oldFootprint =
+      generatorCarryFootprint(plate, spec, generated.mesh);
+  std::string name = generatedPlateName(plate);
+  installGeneratedColdPlate(*this, spec, std::move(generated), std::move(name), oldFootprint);
+  checkGeneratedVoids(*this, spec);
+  return std::nullopt;
+}
+
+void AppState::stageSamplePlate() {
+  if (plate.generator && plate.mesh && !plate.rawImport &&
+      plate.meshName == std::optional<std::string>(cryo::plate::kSampleMeshName) &&
+      plate.mesh->positions == cryo::plate::generateSamplePlate().positions)
+    return;  // loadDesign staged the sample the design names; keep the block (ruling 35)
+  setPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateSamplePlate()),
+               std::string(cryo::plate::kSampleMeshName));
 }
 
 void AppState::resolveGeometryBinding(const std::string& bodyId) {
@@ -1953,91 +2411,320 @@ static void rederivePlateImport(PlateLabState& plate) {
   plate.loopStationSelected = 0;
 }
 
-void AppState::beginPlateEdit() {
-  if (!plateEditHistory_) plateEditHistory_ = std::make_unique<PlateEditHistory>();
-  auto& history = *plateEditHistory_;
-  if (history.pending) return;
-  rememberCurrentPlate(history, plate, plateInputRevision);
-  history.pending = history.current;
-  history.pendingRevision = plateInputRevision;
+// --------------------------------------------------------------------------------------------
+// Document edit history (E17 1B.1, spec 1B). Bookkeeping lives in edit_history.cpp; capture,
+// compare and restore live here because they read the plate registry and private state.
+// --------------------------------------------------------------------------------------------
+namespace {
+// The open transaction would push a step if committed now (cheap checks only: it may say yes
+// for a revision bump whose values turn out equal, as canUndoPlateEdit always did).
+bool pendingMayPush(const DocumentHistory& h, const AppState& st) {
+  if (!h.pending) return false;
+  const DocumentSnapshot& was = h.before.snapshot;
+  if (!plateUnchangedCheap(*was.plate, st, h.pendingPlateRevision)) return true;
+  return h.markLabel.has_value() &&
+         (!graphUnchangedCheap(*was.graph, st, h.pendingCycleRevision) ||
+          !sameAmbientValue(*was.ambient, st.ambient.T, st.ambient.relHumidity) ||
+          !workshopUnchanged(*was.workshop, st));
+}
+}  // namespace
+
+void AppState::beginDocumentEdit() {
+  DocumentHistory& h = *history_;
+  if (h.pending) return;
+  refreshCurrent(h, *this, doc_->document(), docGeneration_);
+  h.pending = true;
+  h.before = *h.current;  // shared slices: no copy of document data
+  h.pendingCycleRevision = h.currentCycleRevision;
+  h.pendingPlateRevision = h.currentPlateRevision;
+  h.markLabel.reset();
 }
 
-bool AppState::commitPlateEdit() {
-  if (!plateEditHistory_ || !plateEditHistory_->pending) return false;
-  auto& history = *plateEditHistory_;
-  auto before = std::move(history.pending);
-  if (history.pendingRevision == plateInputRevision && samePlateMetadata(*before, plate)) {
-    ++history.stats.unchangedCommits;
+bool AppState::commitDocumentEdit() {
+  DocumentHistory& h = *history_;
+  if (!h.pending) return false;
+  h.pending = false;
+  HistoryEntry before = std::move(h.before);
+  h.before = HistoryEntry{};
+  const std::optional<std::string> label = std::move(h.markLabel);
+  h.markLabel.reset();
+
+  const DocumentSnapshot& was = before.snapshot;
+  const bool graphCheap = graphUnchangedCheap(*was.graph, *this, h.pendingCycleRevision);
+  const bool ambientChanged = !sameAmbientValue(*was.ambient, ambient.T, ambient.relHumidity);
+  const bool plateCheap = plateUnchangedCheap(*was.plate, *this, h.pendingPlateRevision);
+  const bool workshopChanged = !workshopUnchanged(*was.workshop, *this);
+  if (graphCheap && !ambientChanged && !workshopChanged && plateCheap) {
+    ++h.stats.unchangedCommits;
     return false;
   }
-  ++history.stats.jsonComparisons;
-  if (samePlateAuthoring(*before, plate)) {
-    history.current = std::move(before);
-    history.currentRevision = plateInputRevision;
+
+  DocumentSnapshot after = was;  // an unchanged slice keeps its pointer
+  bool graphChanged = false;
+  if (!graphCheap) {
+    std::string key = buildGraphKey(h, nodes, edges);
+    if (key != was.graph->key) {
+      graphChanged = true;
+      after.graph = captureGraph(h, nodes, edges, std::move(key));
+    }
+  }
+  if (ambientChanged) after.ambient = captureAmbientSlice(h, ambient);
+  if (workshopChanged) after.workshop = captureWorkshop(h, *this);
+  bool plateChanged = false;
+  if (!plateCheap) {
+    ++h.stats.jsonComparisons;
+    if (!samePlateAuthoring(was.plate->authoring, plate)) {
+      plateChanged = true;
+      after.plate = capturePlateSlice(h, plate);
+    }
+  }
+  h.currentCycleRevision = cycleInputRevision;
+  h.currentPlateRevision = plateInputRevision;
+
+  // The doc companion never decides a step: it follows the backing document (a save inside
+  // the transaction moved it), and `before` keeps the companion the transaction began with.
+  refreshDocSlice(h, after.doc, doc_->document(), docGeneration_);
+
+  // A step needs a mark and a value change (graph, ambient or workshop), or an authored plate
+  // change (the Plate Lab rule, whose panels do not mark). Anything else is a derived or
+  // unmarked write (syncToGraph, routeSync's setRoute, a writeback tick): absorb it into the
+  // present state, keeping its label, view and serial.
+  if (!(plateChanged || (label && (graphChanged || ambientChanged || workshopChanged)))) {
+    h.current->snapshot = std::move(after);
     return false;
   }
-  history.undo.push_back(std::move(before));
-  history.redo.clear();
-  rememberCurrentPlate(history, plate, plateInputRevision);
-  trimPlateHistory(history);
+  HistoryEntry next;
+  next.snapshot = std::move(after);
+  next.label = label ? *label : std::string(kPlateEditLabel);
+  next.view = label ? h.markView : view;
+  h.push(std::move(before), std::move(next));
   return true;
 }
 
-bool AppState::canUndoPlateEdit() const {
-  return plateEditHistory_ && (!plateEditHistory_->undo.empty() ||
-      (plateEditHistory_->pending && (plateEditHistory_->pendingRevision != plateInputRevision ||
-          !samePlateMetadata(*plateEditHistory_->pending, plate))));
-}
-bool AppState::canRedoPlateEdit() const { return plateEditHistory_ && !plateEditHistory_->redo.empty(); }
-PlateEditHistoryStats AppState::plateEditHistoryStats() const {
-  return plateEditHistory_ ? plateEditHistory_->stats : PlateEditHistoryStats{};
+void AppState::markUserEdit(const std::string& label) {
+  DocumentHistory& h = *history_;
+  if (!h.pending || h.markLabel) return;  // outside a transaction: no-op; first label wins
+  h.markLabel = label;
+  h.markView = view;
 }
 
-void AppState::cancelPlateEdit() {
-  if (!plateEditHistory_ || !plateEditHistory_->pending) return;
-  auto before = std::move(plateEditHistory_->pending);
-  copyPlateAuthoring(plate, *before);
-  if (!plate.rawImport) plate.bodies.clear();
-  rederivePlateImport(plate);
-  plate.result.reset(); plate.resultPresentationProvenance.reset(); resetLoopResult();
-  applyLoadSources(*this, plate.load.sources);  // restores linked coldplate total power too
-  plateEditHistory_->current = std::move(before);
-  plateEditHistory_->currentRevision = plateInputRevision;
+bool AppState::hasPendingUserEdit() const {
+  return history_->pending && history_->markLabel.has_value();
+}
+
+bool AppState::canUndo() const {
+  return !history_->undo.empty() || pendingMayPush(*history_, *this);
+}
+bool AppState::canRedo() const { return !history_->redo.empty(); }
+
+std::string AppState::undoLabel() const {
+  const DocumentHistory& h = *history_;
+  if (pendingMayPush(h, *this)) return h.markLabel ? *h.markLabel : std::string(kPlateEditLabel);
+  if (!h.undo.empty() && h.current) return h.current->label;
+  return {};
+}
+std::string AppState::redoLabel() const {
+  return history_->redo.empty() ? std::string{} : history_->redo.back().label;
+}
+
+uint64_t AppState::documentEditSerial() const { return history_->serial; }
+
+EditHistoryStats AppState::editHistoryStats() const {
+  EditHistoryStats stats = history_->stats;
+  stats.undoDepth = history_->undo.size();
+  stats.redoDepth = history_->redo.size();
+  stats.geometryBytes = history_->geometryBytes();
+  stats.otherBytes = history_->otherBytes();
+  return stats;
+}
+
+RestoreReport AppState::undoEdit() { return restoreFromHistory(false); }
+RestoreReport AppState::redoEdit() { return restoreFromHistory(true); }
+
+RestoreReport AppState::restoreFromHistory(bool redo) {
+  RestoreReport report;
+  commitDocumentEdit();  // closes the transaction: nothing below can mark
+  DocumentHistory& h = *history_;
+  std::vector<HistoryEntry>& source = redo ? h.redo : h.undo;
+  std::vector<HistoryEntry>& sink = redo ? h.undo : h.redo;
+  if (source.empty()) return report;
+  // Derived writes since the last commit join the state we leave, and so does a save since
+  // then: the companion we leave holds the bytes that save wrote.
+  refreshCurrent(h, *this, doc_->document(), docGeneration_);
+
+  HistoryEntry leaving = std::move(*h.current);
+  leaving.serial = h.serial;
+  HistoryEntry target = std::move(source.back());
+  source.pop_back();
+  // Undo acts on the edit that produced the present state; redo on the one that produced the
+  // target.
+  const HistoryEntry& step = redo ? target : leaving;
+  report.label = step.label;
+  report.view = step.view;
+
+  const DocumentSnapshot& from = leaving.snapshot;
+  const DocumentSnapshot& to = target.snapshot;
+  const bool graphChanged = from.graph != to.graph && from.graph->key != to.graph->key;
+  const bool ambientChanged = from.ambient != to.ambient &&
+      !sameAmbientValue(*from.ambient, to.ambient->T, to.ambient->relHumidity);
+  // The workshop slice, by value (no revision covers it): the target's records against the
+  // live ones, since the present state may have absorbed derived writes after `from` was taken.
+  const bool workshopChanged = from.workshop != to.workshop && !workshopUnchanged(*to.workshop, *this);
+  bool plateChanged = false;
+  if (from.plate != to.plate) {
+    ++h.stats.jsonComparisons;
+    plateChanged = !samePlateAuthoring(from.plate->authoring, to.plate->authoring);
+  }
+  // The physics identity before anything is written (1B.4): graphKey without positions, plus
+  // ambient. Compared once with the same key after the settle, below.
+  ++h.stats.keyBuilds;
+  const PhysicsKey physicsBefore = physicsKey(nodes, edges, ambient.T, ambient.relHumidity);
+
+  // Restore order (spec 1B, "Restore, staleness and solves"): plate first, then graph, ambient,
+  // workshop and the doc companion, then the settle, then staleness once.
+  //
+  // Plate first, with today's Plate Lab sequence: authored fields, re-derived import, no revived
+  // result, and applyLoadSources. Its cold plate mirror writes the live graph (Q, a stale flag,
+  // revision bumps), so it runs before the graph restore, whose slice then wins: the restored
+  // graph is the target's exactly, whatever Q the mirror derived from the restored loads.
+  if (plateChanged) {
+    copyPlateAuthoring(plate, to.plate->authoring);
+    if (!plate.rawImport) plate.bodies.clear();
+    rederivePlateImport(plate);
+    plate.result.reset(); plate.resultPresentationProvenance.reset(); resetLoopResult();
+    applyLoadSources(*this, plate.load.sources);
+  }
+  // The graph: when its slice differs, and after any plate restore (the mirror may have written
+  // the live cold plate even when the two graph slices are equal).
+  if (graphChanged || plateChanged) {
+    nodes = to.graph->nodes;
+    edges = to.graph->edges;
+    advanceNodeCounter();  // only ever raises: ids stay monotonic across undo and redo
+    if (selectedNodeId && std::none_of(nodes.begin(), nodes.end(), [&](const PartNode& n) {
+          return n.id == *selectedNodeId;
+        })) {
+      selectedNodeId = std::nullopt;  // deleteNode's rule for a selection that no longer exists
+    }
+  }
+  if (ambientChanged) {
+    ambient.T = to.ambient->T;
+    ambient.relHumidity = to.ambient->relHumidity;
+  }
+  if (workshopChanged) {
+    workshop.transforms = to.workshop->transforms;
+    workshop.routes = to.workshop->routes;
+    // syncToGraph's selection rule: a selection that names nothing any more is cleared, or a
+    // stale waypoint index would freeze a route and make a bogus "Delete waypoint" step.
+    if (workshop.selected) {
+      const WorkshopSelection& sel = *workshop.selected;
+      bool names = false;
+      if (sel.kind == WorkshopSelection::Kind::Part) {
+        names = workshop.transforms.contains(sel.id);
+      } else if (const TubeRoute* r = workshop.routes.find(sel.id)) {
+        names = sel.kind == WorkshopSelection::Kind::Tube ||
+                (sel.waypointIndex && *sel.waypointIndex >= 0 &&
+                 static_cast<std::size_t>(*sel.waypointIndex) < r->waypoints.size());
+      }
+      if (!names) workshop.selected = std::nullopt;
+    }
+  }
+  // Doc companion (1B.2): put the target's backing subtrees back, so the next serializeDesign
+  // patches the document the target state was saved from. A node this undo re-adds keeps its
+  // old index and its unknown keys; the restored workshop subtree passes patchWorkshop's
+  // sanitize-compare guard untouched when the workshop state matches it.
+  if (to.doc && from.doc != to.doc) {
+    writeBackDocSlice(*to.doc, doc_->mutableDocument());
+    ++docGeneration_;
+  }
+  // Settle (1B.3): every restored state's edge lines match its routes. The transaction is
+  // closed, so nothing it writes can join a step; its writes land in the present state through
+  // the refresh below. A line it rewrites advances both input revisions (setEdgeLine).
+  settleWorkshopRoutes(*this);
+  // Staleness, once (1B.4). physicsChanged compares the physics key before the restore with the
+  // key after the settle, so a line the settle derived or a Q the plate mirror wrote counts, and
+  // a restore that moved only positions (Builder layout, Workshop transforms and waypoints whose
+  // lines are unchanged) does not. On a physics or plate change the revisions advance
+  // explicitly, so a solve captured before the restore cannot publish, and the cycle result is
+  // kept but marked stale (setAmbient's rule: stale only when a result exists). A layout-only
+  // restore bumps nothing: a running solve still publishes. Results are never revived: the plate
+  // restore above reset the plate result, and a kept cycle result is never made current here.
+  ++h.stats.keyBuilds;
+  const bool physicsChanged =
+      !(physicsKey(nodes, edges, ambient.T, ambient.relHumidity) == physicsBefore);
+  if (plateChanged || physicsChanged) {
+    markPlateInputChanged();
+    invalidateGraphInputs();
+    cycleStale = (cycleResult != nullptr);
+  }
+  report.plateChanged = plateChanged;
+  report.physicsChanged = physicsChanged;
+
+  sink.push_back(std::move(leaving));
+  h.serial = target.serial;
+  h.current = std::move(target);
+  h.currentCycleRevision = cycleInputRevision;
+  h.currentPlateRevision = plateInputRevision;
+  h.currentDocGeneration = docGeneration_;  // doc_ now holds the target's companion
+  // The present state follows what the settle wrote (a line it rewrote; it never re-routes).
+  // The plate mirror's writes need no refresh: the graph restore ran after them. By value, not
+  // by revision: the settle advanced cycleInputRevision and the code above just adopted it, so a
+  // revision check would call the slices current. Serial, label and view stay the target's.
+  if (!workshop.routes.empty()) {
+    std::string key = buildGraphKey(h, nodes, edges);
+    if (key != h.current->snapshot.graph->key)
+      h.current->snapshot.graph = captureGraph(h, nodes, edges, std::move(key));
+  }
+  if (!workshopUnchanged(*h.current->snapshot.workshop, *this))
+    h.current->snapshot.workshop = captureWorkshop(h, *this);
+  if (redo) h.trim();
+  return report;
+}
+
+// Plate Lab's history API: wrappers over the document history.
+void AppState::beginPlateEdit() { beginDocumentEdit(); }
+bool AppState::commitPlateEdit() { return commitDocumentEdit(); }
+bool AppState::canUndoPlateEdit() const { return canUndo(); }
+bool AppState::canRedoPlateEdit() const { return canRedo(); }
+PlateEditHistoryStats AppState::plateEditHistoryStats() const {
+  const EditHistoryStats& s = history_->stats;
+  return PlateEditHistoryStats{s.captures, s.jsonComparisons, s.unchangedCommits};
 }
 
 bool AppState::undoPlateEdit() {
-  commitPlateEdit();
-  if (!plateEditHistory_ || plateEditHistory_->undo.empty()) return false;
-  rememberCurrentPlate(*plateEditHistory_, plate, plateInputRevision);
-  plateEditHistory_->redo.push_back(plateEditHistory_->current);
-  auto snapshot = std::move(plateEditHistory_->undo.back());
-  plateEditHistory_->undo.pop_back();
-  copyPlateAuthoring(plate, *snapshot);
-  if (!plate.rawImport) plate.bodies.clear();
-  rederivePlateImport(plate);
-  plate.result.reset(); plate.resultPresentationProvenance.reset(); resetLoopResult();
-  applyLoadSources(*this, plate.load.sources);
-  plateEditHistory_->current = std::move(snapshot);
-  plateEditHistory_->currentRevision = plateInputRevision;
+  commitDocumentEdit();
+  if (history_->undo.empty()) return false;
+  (void)undoEdit();
   return true;
 }
 
 bool AppState::redoPlateEdit() {
-  commitPlateEdit();
-  if (!plateEditHistory_ || plateEditHistory_->redo.empty()) return false;
-  rememberCurrentPlate(*plateEditHistory_, plate, plateInputRevision);
-  plateEditHistory_->undo.push_back(plateEditHistory_->current);
-  auto snapshot = std::move(plateEditHistory_->redo.back());
-  plateEditHistory_->redo.pop_back();
-  copyPlateAuthoring(plate, *snapshot);
+  commitDocumentEdit();
+  if (history_->redo.empty()) return false;
+  (void)redoEdit();
+  return true;
+}
+
+// Plate-only, as before (only a test calls it): put back the plate fields the transaction began
+// with and close it without a step. Other slices keep their values; the next begin refreshes
+// the present state over them.
+void AppState::cancelPlateEdit() {
+  DocumentHistory& h = *history_;
+  if (!h.pending) return;
+  h.pending = false;
+  const std::shared_ptr<const PlateSlice> before = h.before.snapshot.plate;
+  h.before = HistoryEntry{};
+  h.markLabel.reset();
+  copyPlateAuthoring(plate, before->authoring);
   if (!plate.rawImport) plate.bodies.clear();
   rederivePlateImport(plate);
   plate.result.reset(); plate.resultPresentationProvenance.reset(); resetLoopResult();
-  applyLoadSources(*this, plate.load.sources);
-  plateEditHistory_->current = std::move(snapshot);
-  plateEditHistory_->currentRevision = plateInputRevision;
-  trimPlateHistory(*plateEditHistory_);
-  return true;
+  applyLoadSources(*this, plate.load.sources);  // restores linked coldplate total power too
+  // E18 2E.8 (review note N1): the plate inputs changed back, so the revision advances, which
+  // RunFingerprintCache relies on. applyLoadSources above advances it too; this one does not
+  // depend on that.
+  markPlateInputChanged();
+  h.current->snapshot.plate = before;
+  h.currentPlateRevision = plateInputRevision;
 }
 
 // The full re-derive. With unchanged import settings it reproduces plate.bodies exactly (they are
@@ -2064,8 +2751,31 @@ void AppState::setMeshImport(const MeshImportSettings& next) {
   // E14 (D-E14-7): hiding or showing a component moves the plate's bottom bbox plane (the
   // side-face z datum) exactly as tagging one does, so the Geometry card carries the side-face
   // loads too — each keeps its world position. Measured before the store changes.
+  // E18 2B (carry trigger table, loadmap.hpp): the same hide/show moves the plate's bbox minimum,
+  // which the plate-local ports are measured from, so the ports are carried beside the loads.
+  // E18 2A.7 ([F] ruling 44): one carry for every plate-local item, so one hide moves no load,
+  // IHS block, analytic body or jet target relative to the plate or to the ports.
   if (sanitized.hiddenBodies != plate.meshImport.hiddenBodies)
-    carrySideLoadsWithDatum(*this, plate.sourceBodies, sanitized.hiddenBodies);
+    carryPlateItemsWithDatum(*this, plate.sourceBodies, sanitized.hiddenBodies);
+  // E18 2B: a load-face change rotates a live import, so plate-local ports no longer name the
+  // same place. They are cleared (not rotated; spec 2B "Out of scope") with a notice, and Ctrl+Z
+  // restores them with the old load face. A centre toggle is a rigid shift and moves nothing.
+  // Without a live import nothing rotates now (the settings apply at the next import), so the
+  // ports stay. The sentence is appended to any notice already shown (a fresh import's -y default
+  // arrives here right after importPlateMesh set its own notice), and names no cause the user may
+  // not have taken: on that path the user changed nothing, and undo rolls back the whole import.
+  // The notice persists until the next import or load, so a second clear (ports re-placed, load
+  // face changed again) must not append the same sentence twice.
+  if (plate.rawImport && sanitized.loadFace != plate.meshImport.loadFace &&
+      (plate.channels.inlet.has_value() || plate.channels.outlet.has_value())) {
+    plate.channels.inlet.reset();
+    plate.channels.outlet.reset();
+    const std::string portsCleared =
+        "The load face changed, so the inlet and outlet ports were cleared; place them again.";
+    if (plate.geometryImportNotice.empty()) plate.geometryImportNotice = portsCleared;
+    else if (plate.geometryImportNotice.find(portsCleared) == std::string::npos)
+      plate.geometryImportNotice += " " + portsCleared;
+  }
   plate.meshImport = std::move(sanitized);
   rederivePlateImport(plate);
   ++plateInputRevision;
@@ -2113,11 +2823,45 @@ std::optional<PlateSimInput> AppState::plateInput() const {
   return in;
 }
 
-std::optional<PlateRunRequest> AppState::beginRunPlate() {
+// E18 2E.2 (spec 2E "Validity"): every request field beginRunPlate decides, without the claim.
+// beginRunPlate builds its request from this value, so the coolant and coupled routing rules
+// below exist once, and the current-state fingerprint hashes exactly what a Run would submit.
+std::optional<PlateRunInputs> AppState::plateRunInputs() const {
   std::optional<PlateSimInput> input = plateInput();
   if (!input.has_value()) return std::nullopt;
+  PlateRunInputs run{std::move(*input), std::nullopt, std::nullopt, std::nullopt};
+  // E15/M0 (D-E15-4): hand the authored coolant to the prep ONLY on a single-phase channels run
+  // (the typed value persists across a phase switch but never reaches a two-phase or sc prep).
+  if (run.input.channels.has_value() &&
+      run.input.channels->phase.value_or(ChannelPhase::TwoPhase) == ChannelPhase::SinglePhase) {
+    run.coolantFluid = plate.channels.fluid;
+  }
+  // Coupled routing (D-V5-2 / D-V6-3), mirror of plateSlice.ts runPlate: a From-cycle flooded pool is
+  // bound by the attached cycle, so the submit seam re-solves the CYCLE. AUTOMATIC (no toggle) when
+  // wettedMode floodedPool ∧ channels.source fromCycle ∧ the pool spec resolved (fromCycle needs a
+  // solved loops[0]). v0.6 DROPS the `solveFor` requirement so a plain FORWARD run also routes here
+  // (the coupled-forward mode: refuse if the loop cannot absorb the load, else the floated-pool solve
+  // + merged envelope warnings — D-V6-3). Compile the graph exactly as beginRunCycle does
+  // (cycleRunInputs: compileGraph + ambient attach); a graph that no longer compiles leaves
+  // coupledCycleSpec absent ⇒ plate path.
+  if (plate.wettedMode == WettedMode::FloodedPool &&
+      plate.channels.source == ChannelsSource::FromCycle && run.input.flooded.has_value()) {
+    CompileOutput compiled = cycleRunInputs();
+    if (compiled.spec.has_value()) {
+      run.coupledCycleSpec = std::move(*compiled.spec);
+      run.commandedChargeKg = commandedChargeKgForColdLoop();
+    }
+  }
+  return run;
+}
+
+std::optional<PlateRunRequest> AppState::beginRunPlate() {
+  std::optional<PlateRunInputs> run = plateRunInputs();
+  if (!run.has_value()) return std::nullopt;
+  PlateSimInput& input = run->input;
   const auto started = startEngineJob(engineCoordinator, EngineJobKind::Plate);
   if (!started.has_value()) return std::nullopt;
+  if (refuseGeneratedVoidsAtRun(*this)) return std::nullopt;  // E18 2A.4: the claim is not taken
   engineCoordinator = started->coordinator;
   plate.running = true;
   plate.preparing = false;
@@ -2126,59 +2870,38 @@ std::optional<PlateRunRequest> AppState::beginRunPlate() {
   activePlateBackendToken_ = PlateBackendJobToken{started->token.generation, std::to_string(plateInputRevision)};
   (void)plateBackendJob.begin(*activePlateBackendToken_);
   PlateResultPresentationProvenance provenance;
-  provenance.loadSources = input->load.sources;
-  if (input->channels.has_value()) {
-    provenance.channelsCorrelation = input->channels->correlation.value_or(
+  provenance.loadSources = input.load.sources;
+  if (input.channels.has_value()) {
+    provenance.channelsCorrelation = input.channels->correlation.value_or(
         BoilingCorrelation::GungorWinterton);
     if (plate.channels.source == ChannelsSource::FromCycle) {
       provenance.channelCycleContext =
           selectPlateChannelCycleContext(nodes, edges, cycleResult.get());
     }
   }
-  if (input->bath.has_value()) provenance.bathFluid = input->bath->fluid;  // E7ε bath title
+  if (input.bath.has_value()) provenance.bathFluid = input.bath->fluid;  // E7ε bath title
   // D-V4-8 (0.4.2 review MAJOR-1): the POOL state came From cycle — a floodedPool run whose pool
   // spec resolved (effectiveFloodedSpec's FromCycle branch requires a solved loop, so
-  // input->flooded present ⇔ the loop resolved). NOT keyed on channelCycleContext (channels-only,
+  // input.flooded present ⇔ the loop resolved). NOT keyed on channelCycleContext (channels-only,
   // mutually exclusive with a pool run) and NEVER true for a bath (its pool state comes from the
   // bath UI keys; channels.source defaults to FromCycle). Mirror of plateSlice.ts runPlate.
   provenance.poolFromCycle = plate.wettedMode == WettedMode::FloodedPool &&
-                             input->flooded.has_value() &&
+                             input.flooded.has_value() &&
                              plate.channels.source == ChannelsSource::FromCycle;
   // E12β: did THIS run's pool spec carry a jet array? Captured from the submitted input (not from
   // the live store, which the user may edit while the solve runs) — the result's stash reports
   // whether credit was GRANTED, never whether one was ASKED for, and the readout needs both.
   provenance.jetRequested =
-      input->flooded.has_value() && input->flooded->jet.has_value();
+      input.flooded.has_value() && input.flooded->jet.has_value();
   // ... and did it author the ESCAPE HATCH? Same capture rule, same reason: the readout has to
   // attribute a clamped ceiling to the right author (review A2), and the stash cannot say.
-  provenance.jetOverride = provenance.jetRequested ? input->flooded->jet->chfMultiplier
+  provenance.jetOverride = provenance.jetRequested ? input.flooded->jet->chfMultiplier
                                                    : std::nullopt;
   activePlatePresentationProvenance_ = std::move(provenance);
-  PlateRunRequest req{std::move(*input), started->token, std::nullopt, std::nullopt};
-  // E15/M0 (D-E15-4): hand the authored coolant to the prep ONLY on a single-phase channels run
-  // (the typed value persists across a phase switch but never reaches a two-phase or sc prep).
-  if (req.input.channels.has_value() &&
-      req.input.channels->phase.value_or(ChannelPhase::TwoPhase) == ChannelPhase::SinglePhase) {
-    req.coolantFluid = plate.channels.fluid;
-  }
-  // Coupled routing (D-V5-2 / D-V6-3), mirror of plateSlice.ts runPlate: a From-cycle flooded pool is
-  // bound by the attached cycle, so the submit seam re-solves the CYCLE. AUTOMATIC (no toggle) when
-  // wettedMode floodedPool ∧ channels.source fromCycle ∧ the pool spec resolved (fromCycle needs a
-  // solved loops[0]). v0.6 DROPS the `solveFor` requirement so a plain FORWARD run also routes here
-  // (the coupled-forward mode: refuse if the loop cannot absorb the load, else the floated-pool solve
-  // + merged envelope warnings — D-V6-3). Compile the graph exactly as beginRunCycle does (compileGraph
-  // + ambient attach); a graph that no longer compiles leaves coupledCycleSpec absent ⇒ plate path.
-  if (plate.wettedMode == WettedMode::FloodedPool &&
-      plate.channels.source == ChannelsSource::FromCycle && req.input.flooded.has_value()) {
-    CompileOutput compiled = compileGraph(nodes, edges);
-    if (compiled.spec.has_value()) {
-      SystemSpec spec = std::move(*compiled.spec);
-      spec.ambient = AmbientConditions{ambient.T, ambient.relHumidity};
-      req.coupledCycleSpec = std::move(spec);
-      req.commandedChargeKg = commandedChargeKgForColdLoop();
-    }
-  }
-  return req;
+  // The request is plateRunInputs() plus the claim: the coolant and coupled fields come from it
+  // unchanged (E18 2E.2).
+  return PlateRunRequest{std::move(input), started->token, std::move(run->coupledCycleSpec),
+                         run->commandedChargeKg, std::move(run->coolantFluid)};
 }
 
 std::optional<PlateRunRequest> AppState::beginPreparePlate() {
@@ -2217,11 +2940,9 @@ bool AppState::finishPreparePlate(const EngineJobToken& token, PlatePreparationR
 std::optional<SystemSpec> AppState::transientCycleSpec() const {
   if (plate.wettedMode != WettedMode::FloodedPool) return std::nullopt;
   if (!effectiveFloodedSpec().has_value()) return std::nullopt;
-  CompileOutput compiled = compileGraph(nodes, edges);
+  CompileOutput compiled = cycleRunInputs();  // E18 2E.8: the one ambient attach
   if (!compiled.spec.has_value()) return std::nullopt;
-  SystemSpec spec = std::move(*compiled.spec);
-  spec.ambient = AmbientConditions{ambient.T, ambient.relHumidity};
-  return spec;
+  return std::move(*compiled.spec);
 }
 
 // v0.5 (D-V5-1): the commanded charge (kg) of the cold loop's compressor — the scalar
@@ -2560,6 +3281,7 @@ std::optional<BathSpec> AppState::effectiveBathSpec() const {
 // mark stale. Channels path writes channel duty + ΔP; the v0.5 flooded-pool path (no channels)
 // writes totalPower + flooded:true + evapDP 0. Reason strings VERBATIM.
 AppState::ApplyResult AppState::applyPlateToLoop() {
+  markUserEdit("Apply plate to loop");  // E17 1B.1: first, so this label wins over updateNodeData's
   if (plate.result && plate.result->ok && !plateResultCurrent()) return {false, "Retained plate result is stale or has no publication revision — run again before applying."};
   if (!(plate.result && plate.result->channels.has_value())) {
     // v0.5 (D-V5-5 δ, Lane E): a flooded-pool run carries no per-channel block, yet a converged
@@ -2697,6 +3419,27 @@ const CompileOutput& AppState::compiledGraphForLoop() const {
   return *loopCompile_;
 }
 
+// E18 2F.1: the context the pure secondaryLoopIssues needs. The graph is compiled only for a
+// fromCycle sink with a solved cycle (the shipped gate additionally skipped the compile after an
+// inlet-source or phase refusal; the compile is cached), so a setpoint or UA loop never pays for
+// a compile.
+std::vector<LoopIssue> AppState::secondaryLoopIssues() const {
+  if (!plate.loop.has_value()) return {};
+  const PlateLoopUI& ui = *plate.loop;
+  SecondaryLoopContext ctx;
+  ctx.cycleSolved = cycleResult && cycleResult->ok && !cycleResult->loops.empty();
+  if (ctx.cycleSolved && ui.sink.has_value() && ui.sink->kind == SinkKind::FromCycle) {
+    const CompileOutput& compiled = compiledGraphForLoop();
+    ctx.graphCompiles = compiled.spec.has_value();
+    if (ctx.graphCompiles) {
+      const std::vector<LoopSpec>& loops = compiled.spec->loops;
+      ctx.thermalEvaporator = !loops.empty() && loops[0].evaporator.has_value() &&
+                              std::holds_alternative<EvaporatorThermal>(*loops[0].evaporator);
+    }
+  }
+  return cryo::app::secondaryLoopIssues(ui, ctx);
+}
+
 // loopRunBlocker: the advisory the Loop card shows and the reason the run refuses. Checked in
 // authoring order (does the block exist ⇒ is it on ⇒ is there geometry ⇒ is the station shape
 // supported ⇒ does the inlet resolve ⇒ do the channels resolve), so the FIRST thing the user has
@@ -2711,104 +3454,12 @@ std::optional<std::string> AppState::loopRunBlocker() const {
         "supported (P2b)");
   }
   // E15/M1 (D-E15-7/8/11/18): the secondary-loop admissions, in authoring order (sink ⇒ inlet
-  // source ⇒ phase ⇒ sink kind ⇒ pump), so the first thing named is the first thing to fix.
+  // source ⇒ phase ⇒ sink kind ⇒ pump ⇒ lines), so the first thing named is the first thing to
+  // fix. E18 2F.1: they live in the pure secondaryLoopIssues (plate_loop_config.cpp), which the
+  // Loop card lists by section; the gate is its first issue, so the two cannot drift.
   if (loopHasSecondary(*plate.loop)) {
-    const PlateLoopUI& ui = *plate.loop;
-    if (ui.source == LoopInletSource::FromCycle) {
-      return std::string(
-          "secondary loop needs a manual inlet — the chiller sink feeds the plate, not the "
-          "cycle's cold leg (pick manual, or remove the sink)");
-    }
-    if (ui.phaseManual != LoopPhase::SinglePhase) {
-      return std::string(
-          "secondary loop is single-phase only (SECONDARY_LOOP_SINGLE_PHASE_ONLY) — pick "
-          "singlePhase, or remove the sink");
-    }
-    switch (ui.sink->kind) {
-      case SinkKind::Setpoint:
-        if (!ui.sink->supplyT.has_value()) {
-          return std::string("setpoint sink needs a supply temperature (supplyT)");
-        }
-        break;
-      case SinkKind::EvaporatorUA:
-        // E15/M2 (D-E15-7(b)): the engine anchors the table at Tsat and refuses a sink that
-        // cannot hold the loop (LOOP_SINK_INCAPABLE); the card only asks for the two numbers.
-        if (!ui.sink->UA.has_value() || !ui.sink->Tsat.has_value()) {
-          return std::string("evaporator-UA sink needs a conductance (UA, W/K) and a saturation "
-                             "temperature (Tsat, K)");
-        }
-        if (!(std::isfinite(*ui.sink->UA) && *ui.sink->UA > 0)) {
-          return std::string("evaporator-UA sink UA must be positive (W/K)");
-        }
-        if (!(std::isfinite(*ui.sink->Tsat) && *ui.sink->Tsat > 0)) {
-          return std::string("evaporator-UA sink Tsat must be positive (K)");
-        }
-        break;
-      case SinkKind::FromCycle: {
-        // E15/M3 (D-E15-10): the Builder's thermal Evaporator is the sink. The cycle must have
-        // solved once (the Te placeholder anchor + the readback rows), the graph must compile,
-        // and the cold loop's absorber must be a thermal Evaporator — a DX cold plate compiles
-        // to an imposed load and is refused (SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR).
-        if (!(cycleResult && cycleResult->ok && !cycleResult->loops.empty())) {
-          return std::string(
-              "from-cycle sink needs a solved cycle — solve the Builder cycle first (or pick "
-              "the setpoint or evaporator-UA sink)");
-        }
-        const CompileOutput& compiled = compiledGraphForLoop();
-        if (!compiled.spec.has_value()) {
-          return std::string(
-              "from-cycle sink: the Builder graph does not compile — fix the graph first");
-        }
-        const std::vector<LoopSpec>& loops = compiled.spec->loops;
-        const bool thermal = !loops.empty() && loops[0].evaporator.has_value() &&
-                             std::holds_alternative<EvaporatorThermal>(*loops[0].evaporator);
-        if (!thermal) {
-          return std::string(
-              "from-cycle sink needs a thermal Evaporator part as the cold loop's heat absorber "
-              "(SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR) — the absorber is a DX cold plate; "
-              "swap it for an Evaporator, or pick the setpoint or evaporator-UA sink");
-        }
-        break;
-      }
-    }
-    if (ui.pump.has_value()) {
-      // E15/M4 (D-E15-8): the curve pump runs; its mdot / volumeFlow is the bisection seed
-      // (optional — absent, the authored inlet ṁ seeds it). Pump heat needs the curve.
-      const bool curve = ui.pump->kind == PumpKind::Curve;
-      if (curve && !(ui.pump->a0.has_value() && std::isfinite(*ui.pump->a0) && *ui.pump->a0 > 0)) {
-        return std::string("pump curve needs a positive shutoff head a0");
-      }
-      if (curve && !(ui.pump->a1.value_or(0.0) <= 0 && ui.pump->a2.value_or(0.0) <= 0 &&
-                     std::isfinite(ui.pump->a1.value_or(0.0)) &&
-                     std::isfinite(ui.pump->a2.value_or(0.0)))) {
-        return std::string("pump curve must be non-increasing (a1 <= 0, a2 <= 0)");
-      }
-      if (!curve && ui.pump->heatToFluid.value_or(false)) {
-        return std::string("pump heat to the fluid needs the pump curve — clear heatToFluid");
-      }
-      if (!curve && !ui.pump->mdot.has_value() && !ui.pump->volumeFlow.has_value()) {
-        return std::string("fixed-flow pump needs mdot or volumeFlow");
-      }
-      if (ui.pump->mdot.has_value() && ui.pump->volumeFlow.has_value()) {
-        return std::string("a pump takes mdot or volumeFlow, not both");
-      }
-      if ((ui.pump->mdot.has_value() && !(*ui.pump->mdot > 0)) ||
-          (ui.pump->volumeFlow.has_value() && !(*ui.pump->volumeFlow > 0))) {
-        return std::string("pump flow must be positive");
-      }
-      if (ui.pump->efficiency.has_value() &&
-          !(*ui.pump->efficiency > 0 && *ui.pump->efficiency <= 1)) {
-        return std::string("pump efficiency must lie in (0, 1]");
-      }
-    }
-    if (ui.lines.has_value()) {
-      const auto bad = [](const std::optional<SecondaryLineSpec>& l) {
-        return l.has_value() && l->uaAmbient.has_value() && *l->uaAmbient < 0;
-      };
-      if (bad(ui.lines->supply) || bad(ui.lines->ret)) {
-        return std::string("line ambient UA must be non-negative");
-      }
-    }
+    const std::vector<LoopIssue> issues = secondaryLoopIssues();
+    if (!issues.empty()) return issues.front().text;
   }
   if (plate.loop->source == LoopInletSource::FromCycle && !effectiveLoopInlet().has_value()) {
     return std::string(
@@ -2834,6 +3485,7 @@ std::optional<PlateLoopRunRequest> AppState::beginRunPlateLoop() {
   if (!input.has_value()) return std::nullopt;
   const auto started = startEngineJob(engineCoordinator, EngineJobKind::Plate);
   if (!started.has_value()) return std::nullopt;
+  if (refuseGeneratedVoidsAtRun(*this)) return std::nullopt;  // E18 2A.4: the claim is not taken
   engineCoordinator = started->coordinator;
   plate.running = true;
   plate.progress = PlateProgress{std::nullopt, "starting"};
@@ -2857,13 +3509,11 @@ std::optional<PlateLoopRunRequest> AppState::beginRunPlateLoop() {
   }
   // E15/M3 (D-E15-10): a fromCycle sink carries the compiled graph (ambient attached, exactly
   // beginRunCycle's spec) — loopRunBlocker already proved it compiles to a thermal evaporator.
+  // E18 2E.8: taken from cycleRunInputs, the one ambient attach, not from the cached compile.
   std::optional<SystemSpec> cycleSpec;
   if (spec.secondary.has_value() && spec.secondary->sink.kind == SinkKind::FromCycle) {
-    const CompileOutput& compiled = compiledGraphForLoop();
-    if (compiled.spec.has_value()) {
-      cycleSpec = *compiled.spec;
-      cycleSpec->ambient = AmbientConditions{ambient.T, ambient.relHumidity};
-    }
+    CompileOutput compiled = cycleRunInputs();
+    if (compiled.spec.has_value()) cycleSpec = std::move(*compiled.spec);
   }
 
   // Per-station presentation provenance: the station's OWN scaled rects, so the junction/contact
@@ -3003,6 +3653,7 @@ void AppState::aliasSelectedLoopStation() {
 // node. A separate function from applyPlateToLoop (which stays textually untouched); the
 // cold-plate refusal strings are byte-verbatim from it.
 AppState::ApplyResult AppState::applyPlateLoopToLoop() {
+  markUserEdit("Apply plate loop to loop");  // E17 1B.1: first, so this label wins
   if (plate.loopResult && plate.loopResult->ok && !plateLoopResultCurrent()) return {false, "Retained plate result is stale or has no publication revision — run again before applying."};
   if (!(plate.loopResult && plate.loopResult->ok)) {
     return {false, "No loop-of-plates result to apply — run the loop first."};
@@ -3030,6 +3681,7 @@ AppState::ApplyResult AppState::applyPlateLoopToLoop() {
 // written (a refrigerant-side ΔP — the coolant ΔP belongs to the pump). A separate function from
 // the two DX apply paths above (textually untouched); the refusal strings follow their shape.
 AppState::ApplyResult AppState::applySecondaryLoopToEvaporator() {
+  markUserEdit("Apply secondary loop to evaporator");  // E17 1B.1: first, so this label wins
   if (plate.loopResult && plate.loopResult->ok && !plateLoopResultCurrent()) return {false, "Retained plate result is stale or has no publication revision — run again before applying."};
   if (!(plate.loopResult && plate.loopResult->ok && plate.loopResult->secondary.has_value())) {
     return {false, "No secondary-loop result to apply — run the loop with a sink first."};
@@ -3067,24 +3719,47 @@ AppState::ApplyResult AppState::applySecondaryLoopToEvaporator() {
 // keys, a workshop subtree whose sanitized reification still equals the state) are
 // byte-preserved; an unedited store reproduces the opened file's save() text byte-for-byte
 // (the round-trip gate).
-std::string AppState::serializeDesign() const {
-  graph_io::patchGraph(*doc_, nodes, edges);
-  graph_io::patchAmbient(*doc_, ambient.T, ambient.relHumidity);
+namespace {
+// The body of every serialize: patch `file` (the backing document or a copy of it) toward the
+// state and return its save() text. E17 1B.7 split it out so a serialize can run on a copy.
+std::string patchDesignDocument(const AppState& st, DesignFile& file) {
+  graph_io::patchGraph(file, st.nodes, st.edges);
+  graph_io::patchAmbient(file, st.ambient.T, st.ambient.relHumidity);
 
   // Plate section: patch only this store's owned keys. Unknown plate/load/source fields are
   // preserved for design-file compatibility, while known optional fields retain their canonical
   // erase-on-absence behavior.
-  ojson& doc = doc_->mutableDocument();
+  ojson& doc = file.mutableDocument();
   if (!doc.contains("plate") || !doc["plate"].is_object()) doc["plate"] = ojson::object();
-  patchPlateDocumentSection(doc["plate"], plateSectionToOjson(plate));
+  patchPlateDocumentSection(doc["plate"], plateSectionToOjson(st.plate));
 
   // Workshop section (N8): two-step guard — sanitize-compare first (designs whose workshop
   // state never changed keep their subtree byte-identical, malformed junk included), else
   // compare-then-write the desired {transforms, routes} subtree. See workshop_state.hpp.
-  graph_io::patchWorkshop(*doc_, WorkshopFileSection{workshop.transforms, workshop.routes},
-                          nodes, edges);
+  graph_io::patchWorkshop(file, WorkshopFileSection{st.workshop.transforms, st.workshop.routes},
+                          st.nodes, st.edges);
 
-  return doc_->save();
+  return file.save();
+}
+}  // namespace
+
+std::string AppState::serializeDesign() const {
+  ++docGeneration_;  // E17 1B.2: doc_ is patched below; the history recopies its subtrees lazily
+  return patchDesignDocument(*this, *doc_);
+}
+
+std::string AppState::serializeDesignCopy() const {
+  DesignFile copy = *doc_;  // doc_ and docGeneration_ stay as they are
+  return patchDesignDocument(*this, copy);
+}
+
+bool AppState::writeDesignWith(const std::function<bool(const std::string& bytes)>& write) const {
+  DesignFile copy = *doc_;
+  const std::string bytes = patchDesignDocument(*this, copy);
+  if (!write(bytes)) return false;  // a failed write (or a throw) leaves doc_ as it was
+  *doc_ = std::move(copy);           // adopted: doc_ is now what serializeDesign would have left
+  ++docGeneration_;                  // E17 1B.2's rule: doc_ moved
+  return true;
 }
 
 // advanceNodeCounter (graphActions.ts allocator.observe): regex /-(\d+)$/ on ids;
@@ -3136,6 +3811,31 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
     if (!parseProjectGeometry(df->document()["plate"]["geometry"], parsed, error)) return {false, error};
     embedded = std::move(parsed);
   }
+  // E18 / spec 2A (2A.2): the plate.generator block, read with the parser lowering shares. A
+  // block that cannot be read as version 1 yields no spec and is kept verbatim. A readable block
+  // is generated here even when geometry is embedded: the mesh is the regenerated plate when the
+  // design embeds none, and the mismatch check's reference when it does. Nothing here can fail
+  // the load (an invalid spec never replaces a plate and never refuses the file).
+  std::optional<cryo::plate::ColdPlateSpecParse> generatorParse;
+  std::optional<cryo::plate::GeneratedColdPlate> generated;
+  if (df->document().contains("plate") && df->document()["plate"].is_object() &&
+      df->document()["plate"].contains("generator")) {
+    generatorParse = cryo::plate::parseColdPlateSpec(df->document()["plate"]["generator"]);
+    if (generatorParse->spec.has_value()) generated = cryo::plate::generateColdPlate(*generatorParse->spec);
+  }
+  // A generator design without embedded geometry takes its plate from its parameters (or has no
+  // plate when they cannot be generated); the session's previous mesh is never kept for it. The
+  // one exception is a design whose meshName is the procedural sample's sentinel: lowerDesign
+  // takes the sample branch before the generator branch (spec 2A places it there), so the app
+  // follows the same precedence and the sample is the plate both solve (only a hand-edited file
+  // can carry both). E18 [F] ruling 35 (2A.4): one rule for every path. The app stages the sample
+  // itself, so a mesh left from the session is never kept; the block is adopted and written back
+  // on save; the notice says the sample is used; and the shell's sample staging
+  // (stageSamplePlate) leaves that plate and its block alone.
+  const bool sampleSentinel = !embedded && df->plate().meshName.has_value() &&
+                              *df->plate().meshName == cryo::plate::kSampleMeshName;
+  const bool plateFromGenerator = generatorParse.has_value() && !embedded && !sampleSentinel;
+  const bool plateIsNamedSample = generatorParse.has_value() && !embedded && sampleSentinel;
 
   // Ambient (v2.1+): finite plausible values or keep the current setting.
   double newT = ambient.T;
@@ -3202,9 +3902,13 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   plate.transientProfiles.clear();
   plate.jet = std::nullopt;
   plate.loop = std::nullopt;
+  // E18 / spec 2A: the generator block is load-authoritative too (absent CLEARS it), and its
+  // notice belongs to the document it was raised for.
+  plate.generator = std::nullopt;
+  plate.generatorNotice = std::nullopt;
   plate.geometryUnresolvedBindings.clear();
   plate.geometryImportNotice.clear();
-  if (!embedded && plate.mesh) {
+  if (!embedded && !plateFromGenerator && !plateIsNamedSample && plate.mesh) {
     // A legacy document has no geometry evidence, even when its filename matches.
     for (auto& body : plate.sourceBodies) if (body.component) {
       plate.geometryUnresolvedBindings.push_back({body.id, "legacy-unverified", "Legacy component mapping needs confirmation against the current geometry."});
@@ -3231,6 +3935,88 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
       for (auto& body : plate.sourceBodies) if (body.component) {
         plate.geometryUnresolvedBindings.push_back({body.id, "direct-mesh-component", "Saved direct geometry has no imported component mapping. Review this source body."});
         body.component.reset();
+      }
+    }
+  }
+  // E18 2A.7 (F1-gen-ports-stored): the port bands the plate's parameters derive, set when the
+  // plate this design opens on is the one its readable block builds (regenerated here, or
+  // embedded and byte-equal to it). Spec 2A: a generated plate's ports are derived from the roles,
+  // never stored as coordinates, so those are the ports, whatever the file says (applied after
+  // the channels are adopted below). cryo::plate::lowerDesign applies the same rule.
+  std::optional<std::pair<cryo::PortBox, cryo::PortBox>> derivedPorts;
+  if (generatorParse.has_value()) {
+    ColdPlateGeneratorBlock block;
+    block.spec = generatorParse->spec;
+    if (!block.spec.has_value()) block.verbatim = generatorParse->verbatim;
+    plate.generator = std::move(block);
+    const bool canGenerate = generated.has_value() && generated->ok();
+    if (canGenerate && (embedded ? !embedded->imported &&
+                                       embedded->mesh->positions == generated->mesh.positions
+                                 : plateFromGenerator))
+      derivedPorts = std::make_pair(generated->inlet, generated->outlet);
+    if (embedded) {
+      // Embedded geometry wins. A plate that differs from its parameters solves as embedded and
+      // the notice offers Regenerate (spec 2A, "Control flow").
+      if (!generatorParse->spec.has_value()) {
+        plate.generatorNotice = generatorParse->error;
+      } else if (!canGenerate) {
+        plate.generatorNotice = generated->error->message + " The embedded plate is used.";
+      } else if (embedded->imported || embedded->mesh->positions != generated->mesh.positions) {
+        plate.generatorNotice = "The embedded plate differs from its cold plate parameters. The "
+                                "embedded plate is used; Regenerate rebuilds it from the parameters.";
+      }
+    } else if (sampleSentinel) {
+      // The sample sentinel wins, as in lowerDesign: the sample is the plate (direct geometry,
+      // so a saved component tag has nothing to bind to), never the session's mesh, and the
+      // parameters are kept for Regenerate. meshName is the sentinel, so no re-import hint.
+      plate.rawImport.reset();
+      plate.bodies.clear();
+      plate.geometryComponentNames.clear();
+      plate.mesh = std::make_shared<const TriangleMesh>(cryo::plate::generateSamplePlate());
+      plate.meshName = std::string(cryo::plate::kSampleMeshName);
+      plate.meshTriangles = static_cast<int>(plate.mesh->positions.size() / 9);
+      plate.meshBounds = meshBoundsOf(*plate.mesh);
+      for (auto& body : plate.sourceBodies) if (body.component) {
+        plate.geometryUnresolvedBindings.push_back({body.id, "direct-mesh-component", "Saved direct geometry has no imported component mapping. Review this source body."});
+        body.component.reset();
+      }
+      // Regenerate is promised only where it can act: a readable block whose parameters
+      // generate a plate (E18 ruling 39 (ii)).
+      const std::string sampleUsed = "The design names the procedural sample plate and embeds no "
+                                     "plate geometry, so the sample plate is used, not its cold "
+                                     "plate parameters";
+      if (!generatorParse->spec.has_value())
+        plate.generatorNotice = sampleUsed + ". The parameters cannot be read by this build; they "
+                                "are kept unchanged and written back on save.";
+      else if (!canGenerate)
+        plate.generatorNotice = sampleUsed + ". " + generated->error->message;
+      else
+        plate.generatorNotice = sampleUsed + "; Regenerate rebuilds the plate from the parameters.";
+    } else {
+      // No embedded geometry: regenerate, as lowerDesign does. A generated plate is direct
+      // geometry, so a saved component tag has nothing to bind to (the embedded direct rule).
+      plate.rawImport.reset();
+      plate.bodies.clear();
+      plate.geometryComponentNames.clear();
+      plate.meshName = pv.meshName;
+      if (canGenerate) {
+        plate.mesh = std::make_shared<const TriangleMesh>(std::move(generated->mesh));
+        plate.meshTriangles = static_cast<int>(plate.mesh->positions.size() / 9);
+        plate.meshBounds = meshBoundsOf(*plate.mesh);
+        for (auto& body : plate.sourceBodies) if (body.component) {
+          plate.geometryUnresolvedBindings.push_back({body.id, "direct-mesh-component", "Saved direct geometry has no imported component mapping. Review this source body."});
+          body.component.reset();
+        }
+      } else {
+        plate.mesh.reset();
+        plate.meshTriangles = 0;
+        plate.meshBounds = std::nullopt;
+        plate.generatorNotice = !generatorParse->spec.has_value()
+            ? "These cold plate parameters cannot be read by this build and the design embeds no "
+              "plate geometry, so there is no plate to solve. The parameters are kept unchanged; "
+              "import an STL or open the design in a build that reads them."
+            : generated->error->message + " The design embeds no plate geometry, so there is no "
+              "plate to solve until the parameters are corrected.";
       }
     }
   }
@@ -3309,6 +4095,9 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // (always populated to defaults when the file omitted/malformed them). Web only writes
   // platePatch.channels when 'channels' in plateIn; when absent, the store keeps its current
   // channels. Mirror that: only adopt when the file's plate section actually carried channels.
+  // The ports the file itself states (none without a channels key), for the notice below.
+  std::optional<PortRegion> fileInlet;
+  std::optional<PortRegion> fileOutlet;
   if (pv.present && df->document().contains("plate") && df->document()["plate"].is_object() &&
       df->document()["plate"].contains("channels")) {
     const DesignFile::ChannelsUIView& cv = df->channelsUI();
@@ -3321,6 +4110,8 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
     ui.inletQualityManual = cv.inletQualityManual;
     ui.inlet = cv.inlet;
     ui.outlet = cv.outlet;
+    fileInlet = cv.inlet;
+    fileOutlet = cv.outlet;
     ui.correlation = cv.correlation;
     ui.phase = cv.phase;                    // E7β single-phase waterblock keys
     ui.inletTemperature = cv.inletTemperature;
@@ -3335,6 +4126,28 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
     ui.fluid = cv.fluid;                   // E15/M0 coolant fluid (absent ⇒ Water)
     plate.channels = std::move(ui);
   }
+  // E18 2A.7 (F1-gen-ports-stored): a generated plate's ports are the derived bands. A file whose
+  // stored ports are the derived ones (every native save writes them) opens unchanged, so its
+  // save stays byte-identical; a file that states other ports opens on the derived bands, and the
+  // notice says so. A file that states no port (no channels key, or no inlet or outlet in it)
+  // follows spec 2A to the letter: nothing was overridden, so the ports are derived silently
+  // ([F] amendment C1). The notice compares what the FILE states, not the session channels the
+  // adoption above keeps when the file has no channels key. Only the plate its parameters build:
+  // an embedded plate that differs from them, or the sample a design names, keeps its stored
+  // ports (Regenerate derives them).
+  if (derivedPorts.has_value()) {
+    const std::optional<PortRegion> inlet = PortRegion{derivedPorts->first};
+    const std::optional<PortRegion> outlet = PortRegion{derivedPorts->second};
+    const bool overridden = (fileInlet.has_value() && !samePortRegion(fileInlet, inlet)) ||
+                            (fileOutlet.has_value() && !samePortRegion(fileOutlet, outlet));
+    plate.channels.inlet = inlet;
+    plate.channels.outlet = outlet;
+    if (overridden) {
+      plate.generatorNotice =
+          "The inlet and outlet stored in the design are not the ones its cold plate parameters "
+          "derive. The derived ports are used; a save writes them.";
+    }
+  }
 
   // meshName hint: surface the file's meshName when it differs from the current session mesh.
   const std::optional<std::string> fileMeshName = pv.meshName;
@@ -3345,39 +4158,56 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // the Workshop view next mounts, exactly like the web's subscription.
   WorkshopFileSection ws = graph_io::sanitizeWorkshop(*df, g.nodes, g.edges);
 
-  // Commit graph + ambient + resets (designAdoption.ts app patch).
+  // Commit graph + ambient (designAdoption.ts app patch). The resets that belong to every
+  // document replace follow in resetForDocumentReplace.
   nodes = std::move(g.nodes);
   edges = std::move(g.edges);
   ambient.T = newT;
   ambient.relHumidity = newRH;
+
+  // Workshop mirror (designAdoption.ts workshop patch): adopt the sanitized section. The web
+  // leaves the stale collision list for the next routeSync pass to replace; natively it is
+  // cleared (resetForDocumentReplace) so stale cross-design collisions never paint tubes
+  // (recorded deviation, pinned by the workshop_state.hpp coupling contract).
+  workshop.transforms = std::move(ws.transforms);
+  workshop.routes = std::move(ws.routes);
+
+  // Mesh stays session state (geometry not serialized): keep current mesh/name/tris/bounds;
+  // surface the file's meshName as a hint when it differs.
+  if (fileMeshName.has_value() && fileMeshName != plate.meshName) {
+    plate.expectedMeshName = fileMeshName;
+  } else {
+    plate.expectedMeshName = std::nullopt;
+  }
+
+  resetForDocumentReplace();
+
+  // keep node id counter ahead of loaded ids.
+  advanceNodeCounter();
+
+  // Adopt the opened document as the backing document.
+  doc_ = std::move(df);
+  ++docGeneration_;  // E17 1B.2 (the history was cleared above; this keeps the rule exact)
+  markDocumentSaved();  // the baseline is taken after the adoption rules above (spec 1A)
+  return {true, {}};
+}
+
+// resetForDocumentReplace (E17 1A.1): the reset lines of loadDesign's tail, factored out so
+// newDesign runs the same ones. Resets only; the callers adopt the new document first.
+void AppState::resetForDocumentReplace() {
+  plateDatumCarry = PlateDatumCarryMemo{};  // E18 2A.7: a design opened or a new design
   cycleResult.reset();
   cycleStale = false;
   compileErrors.clear();
   selectedNodeId = std::nullopt;
   invalidateGraphInputs();
 
-  // Workshop mirror (designAdoption.ts workshop patch): adopt the sanitized section, reset the
-  // selection. The web leaves the stale collision list for the next routeSync pass to
-  // replace; natively it is cleared here so stale cross-design collisions never paint tubes
-  // (recorded deviation, pinned by the workshop_state.hpp coupling contract).
-  workshop.transforms = std::move(ws.transforms);
-  workshop.routes = std::move(ws.routes);
   workshop.selected = std::nullopt;
   workshop.collisions.clear();
 
-  // keep node id counter ahead of loaded ids.
-  advanceNodeCounter();
-
-  // Mesh stays session state (geometry not serialized): keep current mesh/name/tris/bounds;
-  // surface the file's meshName as a hint when it differs.
   plate.result.reset();
   plate.resultPresentationProvenance.reset();
   resetLoopResult();  // E13/P2: a loop readout must never outlive the plate it was solved on
-  if (fileMeshName.has_value() && fileMeshName != plate.meshName) {
-    plate.expectedMeshName = fileMeshName;
-  } else {
-    plate.expectedMeshName = std::nullopt;
-  }
 
   plate.resultInputRevision.reset(); plate.loopResultInputRevision.reset();
   plate.lastCompletedResult.reset(); plate.lastCompletedProvenance.reset();
@@ -3386,10 +4216,63 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   plateBackendJob = PlateBackendJobModel{}; activePlateBackendToken_.reset();
   plate.preparing=false;plate.preparationReport.reset();plate.preparationInputRevision.reset();
 
-  // Adopt the opened document as the backing document.
-  doc_ = std::move(df);
-  plateEditHistory_.reset();  // opening another document is an authoritative history boundary
-  return {true, {}};
+  history_->clear();  // replacing the document is an authoritative history boundary (1B)
+}
+
+// --------------------------------------------------------------------------------------------
+// Document state (E17 1A.1): a value key of what serializeDesign writes, and newDesign.
+// --------------------------------------------------------------------------------------------
+std::string AppState::documentKey() const {
+  ojson amb = ojson::object();
+  amb["T"] = ambient.T;
+  amb["relHumidity"] = ambient.relHumidity;
+  std::string key = "{\"graph\":";
+  key += graph_io::graphKey(nodes, edges, /*includePositions=*/true);
+  key += ",\"ambient\":";
+  key += amb.dump();
+  key += ",\"workshop\":";
+  key += graph_io::workshopSectionToOjson(WorkshopFileSection{workshop.transforms, workshop.routes}).dump();
+  key += ",\"plate\":";
+  key += plateDocumentKey(plate).dump();
+  key += "}";
+  return key;
+}
+
+void AppState::markDocumentSaved() {
+  savedKey_ = documentKey();
+  const std::shared_ptr<const TriangleMesh>& geometry = plate.rawImport ? plate.rawImport : plate.mesh;
+  savedHadGeometry_ = static_cast<bool>(geometry);
+  savedGeometry_ = geometry;
+}
+
+void AppState::markDocumentUnsaved() {
+  savedKey_.reset();
+  savedGeometry_.reset();
+  savedHadGeometry_ = false;
+}
+
+bool AppState::documentDirty() const {
+  if (!savedKey_) return true;
+  // The key names geometry by address. If the saved object is gone its address may have been
+  // recycled by a different mesh, so equal strings prove nothing: read dirty.
+  if (savedHadGeometry_ && savedGeometry_.expired()) return true;
+  return documentKey() != *savedKey_;
+}
+
+void AppState::newDesign(PlateCreationPolicy creationPolicy) {
+  AppState fresh(creationPolicy);
+  nodes = std::move(fresh.nodes);
+  edges = std::move(fresh.edges);
+  ambient = fresh.ambient;
+  workshop = std::move(fresh.workshop);
+  // copyPlateAuthoring leaves derived plate state alone: drop the old document's split bodies.
+  copyPlateAuthoring(plate, fresh.plate);
+  plate.bodies.clear();
+  doc_ = std::move(fresh.doc_);
+  ++docGeneration_;  // E17 1B.2
+  resetForDocumentReplace();
+  nodeCounter_ = 1;  // loadDesign only ever raises it; a new design starts over
+  markDocumentSaved();
 }
 
 }  // namespace cryo::app

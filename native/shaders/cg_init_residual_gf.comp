@@ -3,15 +3,17 @@
 // diagonal) — the sibling of cg_init_residual.comp, recorded only when the arena carries GF.
 // Used once at solve start. Fixed dispatch 1024×256, grid-stride. See CG_KERNELS.md.
 #extension GL_ARB_gpu_shader_fp64 : require
+// All floating-point destinations, including SSBO/shared values, are precise.
+// shader::fp_contract verifies NoContraction on the compiled arithmetic.
 
 layout(local_size_x = 256) in;
 
-layout(std430, binding = 0) readonly buffer XBuf { double X[]; };
-layout(std430, binding = 1) writeonly buffer RBuf { double R[]; };
-layout(std430, binding = 6) readonly buffer BBuf { double B[]; };
+layout(std430, binding = 0) readonly buffer XBuf { precise double X[]; };
+layout(std430, binding = 1) writeonly buffer RBuf { precise double R[]; };
+layout(std430, binding = 6) readonly buffer BBuf { precise double B[]; };
 layout(std430, binding = 7) readonly buffer NbBuf { int NB[]; };
-layout(std430, binding = 21) readonly buffer GfBuf { double GF[]; };
-layout(std430, binding = 22) readonly buffer DiagTrueBuf { double DIAGT[]; };
+layout(std430, binding = 21) readonly buffer GfBuf { precise double GF[]; };
+layout(std430, binding = 22) readonly buffer DiagTrueBuf { precise double DIAGT[]; };
 
 layout(push_constant) uniform PC {
     uint n;
@@ -23,7 +25,7 @@ layout(push_constant) uniform PC {
 void main() {
     uint gsize = gl_NumWorkGroups.x * 256u;
     for (uint i = gl_GlobalInvocationID.x; i < pc.n; i += gsize) {
-        double ax = DIAGT[i] * X[i];
+        precise double ax = DIAGT[i] * X[i];
         uint base = 6u * i;
         for (uint k = 0u; k < 6u; k++) {
             int nb = NB[base + k];

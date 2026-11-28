@@ -381,7 +381,8 @@ void testRegionTransitions() {
         "an invalid region's watts are skipped by the engine and by the advisory");
   // The three tool hints and the face-load note, byte-pinned.
   check(std::string(placementToolHint(PlacementTool::Orbit))==
-        "Drag to rotate. Choose Place region or Place load to author on a face.",
+        "Drag to rotate. Choose Place region, Place load, Place inlet or Place outlet to author "
+        "on a face.",
         "orbit tool hint pinned");
   check(std::string(placementToolHint(PlacementTool::Region))==
         "Drag an axis-aligned body face to place a hot spot. Right-drag rotates. Escape cancels.",

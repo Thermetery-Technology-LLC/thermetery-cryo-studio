@@ -1,0 +1,142 @@
+MATRIX failed=False verifyFailed=False rows=34
+MX-A-01 [coldplate] CAD import of the plate/assembly
+   incumbent=SolidWorks, SpaceClaim/Discovery and Inventor/Fusion open native parts and neutral B-rep (STEP, IGES, Parasolid) assemblies with units, bodies and topology preserved. | status=partial | app=both | verified="confirmed"
+   note: Both apps import STL triangle meshes only, with a unit dropdown, load-face rotation and component split; no STEP/IGES/Parasolid/B-rep, so every CAD part must be tessellated outside the tool first.
+   ev: src/ui/platelab/MeshPanel.tsx:166; native/apps/cryostudio/window_app.cpp:779; docs/design/native-cad-status.md:85
+MX-A-02 [coldplate] CAD cleanup and defeaturing (repair, fill holes, remove fasteners and fillets)
+   incumbent=SpaceClaim/Discovery and the SolidWorks/Inventor modelers repair, defeature, fill, imprint and share topology before meshing. | status=missing | app=neither | verified="confirmed"
+   note: No repair or defeaturing exists; the nearest tools are body hide/show and component split, and the native corrective action for bad geometry tells the user to go back to external CAD.
+   ev: native/apps/cryostudio/window_app.cpp:1417; src/ui/platelab/MeshPanel.tsx:97
+MX-A-03 [coldplate] Fluid-volume extraction (internal channel cavity)
+   incumbent=SpaceClaim Volume Extract, Flow Simulation's automatic fluid-domain detection and Autodesk CFD void fill create the coolant domain from lids/inlet faces. | status=supported | app=both | verified="confirmed"
+   note: Both engines flood-fill the voxelized void from user port boxes/spheres, which act as seals, and label the internal channels automatically; resolution is limited to the voxel grid.
+   ev: src/engine/plate/channels/label.ts:6; src/engine/plate/channels/label.ts:77
+MX-A-04 [coldplate] Material assignment for solids
+   incumbent=Engineering Data / SolidWorks material libraries assign per-body materials with temperature-dependent and orthotropic conductivity. | status=partial | app=both | verified="confirmed"
+   note: The web app gives one isotropic constant-k plate material (copper, aluminum or custom); native adds per-body materials for source bodies; no k(T), no anisotropy, and general multi-material FDM is listed as deferred.
+   ev: src/domain/plate/materialPresets.ts:16; native/libs/core/include/cryo/types.hpp:1275; docs/SCOPE-STATUS.md:71
+MX-A-05 [coldplate] Contact interfaces and TIM layers
+   incumbent=Icepak/Mechanical/Flow Simulation apply contact resistance or thin-layer TIM conductance on any face pair inside the solve. | status=partial | app=both | verified="confirmed"
+   note: Both apps carry per-source contact resistance with a provenance-tracked TIM catalog, but on the web it is a post-solve decoration; native E13 interfaces only connect body to plate.
+   ev: native/libs/core/include/cryo/types.hpp:889; native/libs/core/include/cryo/types.hpp:1293; native/apps/cryostudio/ui/platelab/loadmap_editor.cpp:104
+MX-A-06 [coldplate] Heat sources (die footprints, volumetric components)
+   incumbent=All tools apply surface or volumetric heat on selected faces/bodies, including imported component bodies. | status=supported | app=both | verified="confirmed"
+   note: Both apps support rectangular surface sources with power, contact R, TEC and IHS options; native adds 3-D source bodies, sub-regions and CAD-component bodies.
+   ev: native/libs/core/include/cryo/types.hpp:886; native/libs/core/include/cryo/types.hpp:1274; src/engine/types.ts:464
+MX-A-07 [coldplate] Boundary conditions (inlet flow/temperature, outlet pressure, ambient, radiation)
+   incumbent=Fluent/Icepak/Flow Simulation set per-face velocity/mass-flow inlets, pressure outlets, wall h/T and radiation. | status=partial | app=both | verified="confirmed"
+   note: Inputs are a channel inlet (mdot, P, h or T), one uniform coolant h/T and one uniform ambient h/T for all exterior faces; no per-face BCs and no radiation (searched radiat|emissiv: no hits in engines).
+   ev: native/libs/core/include/cryo/types.hpp:1324; native/libs/core/include/cryo/types.hpp:1062
+MX-A-08 [coldplate] Meshing and mesh control
+   incumbent=ANSYS Meshing/Fluent Meshing, Icepak and Flow Simulation give local sizing, inflation layers, body-of-influence and adaptive refinement. | status=partial | app=both | verified="changed"
+   note: Partial applies to both apps, not native only. The web GUI exposes a uniform voxel-size field with total and solid cell caps, and native adds adaptive Cartesian meshing.
+   ev: src/ui/platelab/ControlsPanel.tsx:719; src/ui/platelab/ControlsPanel.tsx:113; src/engine/plate/discretization.ts:21
+MX-A-09 [coldplate] Conjugate heat transfer solve
+   incumbent=Fluent/Icepak/Flow Simulation/Autodesk CFD solve 3-D Navier-Stokes plus energy in fluid and solid together. | status=partial | app=both | verified="confirmed"
+   note: Both apps solve 3-D solid conduction coupled to a 1-D per-channel correlation march (F1); the 3-D fluid field is never solved and full CFD is declared out of scope.
+   ev: docs/ARCHITECTURE-v2.md:436; docs/ARCHITECTURE-v2.md:438
+MX-A-10 [coldplate] Turbulence modeling
+   incumbent=Fluent/Icepak offer k-epsilon, k-omega SST and transition models; Flow Simulation and Autodesk CFD have built-in turbulence with wall functions. | status=missing | app=neither | verified="confirmed"
+   note: There is no turbulence model; turbulent behavior enters only through empirical Nusselt and friction correlations (Gnielinski, Dittus-Boelter, Churchill) in the 1-D march.
+   ev: native/libs/plate/src/channels/correlations.cpp:80; native/libs/plate/include/cryo/plate/channels/correlations.hpp:18
+MX-A-11 [coldplate] Pressure drop versus flow rate (system curve)
+   incumbent=Engineers run parameter sets over flow rate in Workbench/Flow Simulation to produce a dP-vs-flow curve and intersect it with a pump curve. | status=partial | app=both | verified="confirmed"
+   note: Each solve reports per-channel and total dP at one flow rate; no flow sweep or plotted curve exists; native E15 secondary loop intersects a quadratic pump curve but only from the design file.
+   ev: native/libs/core/include/cryo/types.hpp:1435; native/libs/core/include/cryo/plate_loop.hpp:229
+MX-A-12 [coldplate] Flow distribution between parallel channels
+   incumbent=3-D CFD resolves manifold distribution directly; engineers read mass flow per outlet/channel. | status=supported | app=both | verified="confirmed"
+   note: Both engines split flow across labeled channels to equalize dP (1-D network, not 3-D manifold flow) and flag Ledinegg instability risk.
+   ev: src/engine/plate/channels/flowSplit.ts:4; src/engine/plate/channels/flowSplit.ts:17
+MX-A-13 [coldplate] Two-phase boiling, dryout and CHF assessment
+   incumbent=Fluent's Eulerian/RPI wall-boiling models (research-grade, costly) or hand correlations in spreadsheets. | status=partial | app=both | verified="changed"
+   note: Channel boiling has no flow-boiling CHF correlation: channel dryout is a fixed quality threshold (X_DRYOUT 0.95). CHF margins exist only as Zuber pool CHF for flooded pools and jets. I searched katto|qu.?mudawar|wojtan|criticalQuality and found only the jet Katto & Kunihiro gate.
+   ev: native/libs/plate/include/cryo/plate/channels/hField.hpp:7; native/libs/core/include/cryo/types.hpp:1413; native/libs/core/include/cryo/types.hpp:1027
+MX-A-14 [coldplate] Transient power profiles
+   incumbent=Icepak/Fluent/Mechanical transient thermal and Flow Simulation time-dependent runs take tabular or functional power-vs-time inputs. | status=partial | app=native | verified="confirmed"
+   note: Native has a transient march with piecewise-linear, step, PL1/PL2, pulse-train and CSV profiles plus a Transient window; the web app has no transient march.
+   ev: native/libs/plate/include/cryo/plate/transient.hpp:52; native/apps/cryostudio/window_app.cpp:1667; src/engine/plate/transient/version.ts:7
+MX-A-15 [coldplate] Post-processing (sections, probes, surface plots, heat flux, flow field)
+   incumbent=CFD-Post/Fluent/Flow Simulation give arbitrary cut planes, point/surface probes, contour plots, velocity streamlines and surface integrals of flux. | status=partial | app=both | verified="confirmed"
+   note: Native has axis-aligned sections, XYZ probes, face heat-flux readouts and heat-flux streamlines; web has a slice viewer with hover; there are no fluid velocity or pressure fields because the fluid is 1-D.
+   ev: native/apps/cryostudio/ui/platelab/plate_viewport.cpp:344; native/apps/cryostudio/ui/platelab/plate_viewport.cpp:870; src/ui/platelab/SliceView.tsx:2
+MX-A-16 [coldplate] Mesh-independence check
+   incumbent=Engineers rerun at 2-3 mesh densities by hand or use solution-adaptive refinement, often with GCI. | status=partial | app=native | verified="confirmed"
+   note: Native adaptive mode automatically requires three distinct meshes with stable temperatures and wetted area (explicitly not GCI); uniform mode and the web app have no equivalent.
+   ev: native/libs/plate/include/cryo/plate/adaptive_resolution.hpp:17
+MX-A-17 [coldplate] Parametric studies and optimization
+   incumbent=Workbench parameter sets/DesignXplorer, SolidWorks design studies and Fusion generative/what-if tools sweep geometry and BCs and optimize toward goals. | status=partial | app=both | verified="confirmed"
+   note: No sweep or DOE exists in either app (searched sweep|parametric|DOE|optimi[sz] in UI); the nearest tools are an inverse solve-for-power under a junction limit (both) and a two-run comparison (native).
+   ev: native/libs/core/include/cryo/types.hpp:1344; native/apps/cryostudio/ui/platelab/plate_viewport.cpp:319; src/ui/platelab/ControlsPanel.tsx:86
+MX-A-18 [coldplate] Qualification report
+   incumbent=Flow Simulation, Mechanical and Autodesk CFD generate Word/HTML reports with setup, mesh stats, images and result tables. | status=missing | app=neither | verified="confirmed"
+   note: There is no report generator; the nearest things are design JSON save, native transient CSV export and CLI JSON/BMP dumps.
+   ev: native/apps/cryostudio/ui/transient/transient_results.cpp:91; native/apps/cryostudio/README.md:104; src/ui/layout/TopBar.tsx:41
+MX-B-01 [hvac] Refrigerant selection
+   incumbent=Engineers compare refrigerants in REFPROP/CoolProp-backed tools or vendor selectors (Coolselector, Danfoss/Emerson tools) with GWP and safety class. | status=supported | app=both | verified="confirmed"
+   note: Both apps offer a curated 21-fluid CoolProp list (HFC, HFO, HC, natural, ULT); GWP and ASHRAE 34 safety class are not shown (searched GWP|A2L|safety class|flammab: none).
+   ev: native/libs/props/src/coolprop_backend.cpp:52; native/libs/props/src/coolprop_backend.cpp:61
+MX-B-02 [hvac] Component selection from catalogs
+   incumbent=Vendor selection software and catalog libraries supply real compressors, HXs, valves and fans by model number. | status=missing | app=neither | verified="confirmed"
+   note: A parts-DB schema and validators exist, but no manufacturer data ships and the UI does not use them (searched parts-db|partsDb|catalog|manufacturer).
+   ev: docs/parts-db/schema.md:3
+MX-B-03 [hvac] Compressor performance maps (AHRI 540 polynomials)
+   incumbent=Cycle tools and vendor selectors use 10-coefficient AHRI 540 maps for capacity, power and mass flow against Te/Tc. | status=missing | app=neither | verified="confirmed"
+   note: The only compressor model is fixed displacement x speed x volumetric efficiency with an isentropic efficiency; there is no map import (searched AHRI 540|ARI 540|10.coefficient|compressor map).
+   ev: src/engine/cycle/compressor.ts:2; native/libs/core/include/cryo/types.hpp:520
+MX-B-04 [hvac] Thermodynamic cycle analysis
+   incumbent=EES/Coolpack/vendor tools solve single-stage and cascade cycles with P-h diagrams. | status=supported | app=both | verified="confirmed"
+   note: Both apps solve single-stage and cascade cycles with CoolProp and draw a P-h diagram; this is the tool's core.
+   ev: native/libs/core/include/cryo/types.hpp:711; native/apps/cryostudio/ui/ph_diagram.hpp:4
+MX-B-05 [hvac] Heat-exchanger sizing including the air side
+   incumbent=Coil designers (CoilDesigner, vendor coil selectors, Fluent for headers) size fin-tube/microchannel coils from geometry, fin efficiency and air-side j/f data. | status=missing | app=neither | verified="confirmed"
+   note: Condenser and evaporator are single-zone UA epsilon-NTU blocks with a user-entered UA; there is no geometry, fin or air-side correlation to size a coil.
+   ev: src/engine/cycle/hx.ts:2; native/libs/core/include/cryo/types.hpp:531
+MX-B-06 [hvac] Psychrometrics (moist air, latent load, coil condensate)
+   incumbent=HVAC tools and EES compute moist-air states, SHR and wet-coil performance. | status=missing | app=neither | verified="confirmed"
+   note: Ambient relative humidity drives only a dew-point warning and never changes cycle numbers; there is no moist-air or latent-load model.
+   ev: native/libs/core/include/cryo/types.hpp:686
+MX-B-07 [hvac] Piping and refrigerant line sizing
+   incumbent=Vendor line-sizing tools pick diameters from dP, capacity loss and oil-return velocity limits. | status=partial | app=both | verified="confirmed"
+   note: Line dP (Churchill, segmented, bends, heat gain) is computed for a user-chosen diameter; there is no automatic sizing, and oil-return warnings are listed as deferred.
+   ev: native/libs/cycle/include/cryo/cycle/lineLoss.hpp:22; docs/SCOPE-STATUS.md:75
+MX-B-08 [hvac] Refrigerant charge determination
+   incumbent=Vendor tools and spreadsheets estimate charge by component internal volume and void-fraction models. | status=partial | app=both | verified="confirmed"
+   note: A Zivi-based charge inventory is reported, but the project forbids presenting it as a charging target.
+   ev: src/engine/cycle/charge.ts:2; docs/SCOPE-STATUS.md:97
+MX-B-09 [hvac] Expansion device selection
+   incumbent=Valve selectors size TXV/EEV capacity and orifice; capillary charts or ASHRAE correlations size cap tubes. | status=partial | app=both | verified="confirmed"
+   note: There is an ideal fixed-superheat TXV and an approximate (+/-25%) cap-tube model (native adds cap-tube SLHX); no EEV, no TXV capacity or bulb dynamics, and the TXV SLHX model is deferred.
+   ev: src/engine/cycle/captube.ts:2; docs/SCOPE-STATUS.md:73
+MX-B-10 [hvac] Controls and operating envelope
+   incumbent=Vendor tools check compressor envelopes from maps; Modelica/Dymola or Simulink model thermostats, PID and staging. | status=partial | app=both | verified="confirmed"
+   note: Only fixed warning thresholds (discharge T, pressure ratio) stand in for an envelope; there is no control logic (searched thermostat|PID|hysteresis|on.?off: only the secondary-loop setpoint sink).
+   ev: src/engine/cycle/warnings.ts:3; src/engine/cycle/warnings.ts:4
+MX-B-11 [hvac] Off-design and part-load performance
+   incumbent=Map-based tools sweep ambient/load, model capacity control (VFD, unloading, cycling) and compute IPLV/SEER. | status=partial | app=both | verified="confirmed"
+   note: Any single off-design point can be solved by editing inputs, including compressor speed, but there is no sweep, no part-load rating, and capacity-control models are deferred.
+   ev: src/engine/cycle/compressor.ts:27; docs/SCOPE-STATUS.md:76
+MX-B-12 [hvac] Transient pull-down
+   incumbent=Modelica/Dymola, GT-SUITE or Simulink system models simulate box or loop pull-down with thermal masses. | status=partial | app=native | verified="confirmed"
+   note: Native has only an EXPERIMENTAL first-order compressor lag inside the flooded-pool plate transient; no cabinet or room pull-down, and nothing on the web.
+   ev: native/libs/plate/include/cryo/plate/transient.hpp:193; native/libs/plate/include/cryo/plate/transient.hpp:187
+MX-B-13 [hvac] Secondary coolant loops and pumps
+   incumbent=Flownex/AFT Fathom/Simulink or Fluent 1-D networks solve glycol loops with pump curves and line losses. | status=partial | app=native | verified="confirmed"
+   note: The native engine at HEAD has the E15 secondary loop (glycol/brine tables, lines, quadratic pump curve, cycle sink), but the native UI only shows read-only results and the web app preserves the block without running it.
+   ev: native/libs/core/include/cryo/plate_loop.hpp:215; native/apps/cryostudio/ui/builder/builder_view_model.hpp:23; src/store/designFile.ts:58
+MX-B-14 [hvac] Fan selection
+   incumbent=Fan vendor selectors and Flow Simulation/Icepak fan curves intersect fan and system curves for airflow, static pressure and power. | status=missing | app=neither | verified="confirmed"
+   note: There is no fan curve or static-pressure model; a 'Fan / pump flow' number in m3/h is just converted to a medium m-dot cp.
+   ev: native/apps/cryostudio/ui/builder/inspector.cpp:344; src/domain/graph/condenserThermal.ts:34
+MX-B-15 [hvac] System parametric and sensitivity studies
+   incumbent=EES parametric tables, Workbench parameter sets and Modelica sweeps tabulate capacity and COP against ambient, load and component choices. | status=missing | app=neither | verified="confirmed"
+   note: No sweep table or DOE exists (searched sweep|parametric|DOE|parameter set in UI); the nearest is the coupled two-stage solve-for capacity.
+   ev: README.md:79
+MX-B-16 [hvac] System design report
+   incumbent=Vendor selectors and EES export formatted selection sheets and reports. | status=missing | app=neither | verified="confirmed"
+   note: There is no report output; the nearest are the design-file download (web) and the headless --run-cycle JSON dump (native).
+   ev: native/apps/cryostudio/README.md:103; src/ui/layout/TopBar.tsx:41
+COVERAGE: REPO LOCATION: the path in the task (<session folder>/repo) does not exist (the parent folder is empty). The audit was run read-only against <review checkout of this repo> (clean worktree, branch main, HEAD 195252e "Merge pull request #85 from Thermetery-Technology-LLC/codex/e16/alpha"). It contains the files named in the salvage map, so it appears to be the same repository. Please confirm that this is the intended HEAD. Nothing was built, edited or launched.  ABSENCE SEARCHES (git grep over src and native, excluding native/third_party): - CAD formats: STEP|IGES|Parasolid|OpenCASCADE|OCCT|.stp found only comments quoting an owner line about "STL/STEP". - File inputs: accept=|lpstrFilter|*.stl found .stl and .json only. - Geometry repair: watertight|manifold|heal|repair found only the "Review geometry in CAD" action. - Turbulence: k-epsilon|k-omega|SST|turbulence model|RANS|LES had no hits in the engines. - Radiation: radiat|emissiv found only render emissive. - Mesh studies: Richardson|grid convergence|GCI found only adaptive_resolution.hpp, which explicitly disclaims GCI. - Studies: sweep|parametric|DOE|optimi[sz]|parameter set in the UIs found no study feature. - Compressor maps: AHRI
+540|10-coefficient|compressor map had no hits. - Catalogs: parts-db|catalog|manufacturer found the schema only, plus TIM and material catalogs. - Psychrometrics: psychrometr|humidity|wet bulb|dew point found only the dew-point advisory. - Fans: fan curve|fan law|air side|fin efficiency|Colburn found only the airflow-to-capacity knob. - Controls: thermostat|PID|hysteresis|setpoint found only the E15 setpoint sink. - Refrigerant data: GWP|A2L|safety class|flammab had no hits. - Reports: report|export|csv|download found the cycle report.ts (result assembly, not a document), transient CSV, design download and CLI dumps.  DOCS VS CODE (code wins): 1. docs/SCOPE-STATUS.md:31 calls E15 the secondary coolant loop a "PROPOSED epic", design work only, and e15-coolant-loop-status.md speaks of stacked draft PRs. Yet native/libs/core/include/cryo/plate_loop.hpp at HEAD contains the E15 M1–M4 code, pump curve included (line 70 "E15/M4 PUMP CURVE"; line 215 PumpKind). The engine is present at HEAD but has no authoring UI. 2. docs/SCOPE-STATUS.md was last updated 2026-10-30, before E16. E16 adaptive meshing is at HEAD and exposed in native controls_panel.cpp:945-975. 3. README.md calls both implementations "open-source", while SCOPE-STATUS.md:116-117 says the native app "remains closed". This is
+not product-relevant to the matrix.  KEY FINDINGS (why SolidWorks/ANSYS are still needed), by app: (1) Geometry, both apps: input is STL only, with no B-rep or STEP and no cleanup or defeaturing. Every CAD change requires an external CAD session and re-tessellation (MX-A-01/02). (2) Physics, both apps: the plate solver is 3-D solid conduction plus a 1-D correlation channel march. There is no 3-D fluid, turbulence, velocity or pressure field, and no radiation. Manifold and jet effects, flow-field visualization and per-face BCs remain in Fluent/Icepak/Flow Simulation (MX-A-07/09/10/15). Full CFD is a stated durable boundary (docs/SCOPE-STATUS.md:113). (3) Workflow: no parametric sweep, DOE, optimization or dP-vs-flow curve in either app (MX-A-11/17, MX-B-15). No report generator (MX-A-18, MX-B-16). (4) HVAC, both apps: components are idealized (displacement compressor, UA HX, ideal TXV). There are no catalogs or AHRI maps (the parts-DB schema ships with no data), no air side, no psychrometrics, no fans and no controls (MX-B-02/03/05/06/10/14). (5) Split capabilities: transient, adaptive meshing, mesh-independence evidence, source bodies and the secondary loop are native-only. The web app preserves those design blocks but cannot run them. The E15 secondary loop is engine/CLI/design-
+file only, with no native authoring UI.  Strengths to keep: automatic channel extraction by sealed flood-fill; parallel-channel flow split with Ledinegg flag; two-phase boiling, dryout and CHF; native probes, sections and heat-flux streamlines; native transient profile library with CSV import; CoolProp cycle and cascade with P-h diagrams.  WHAT WOULD FIX IT, in priority order: (a) STEP/B-rep import (e.g. via OCCT) with basic defeaturing, or an in-app fill/repair step. (b) A study runner in both apps: parameter table, sweep over flow, power, geometry and ambient; dP-vs-flow and Tj-vs-flow curves; pump-curve overlay; export. (c) A report/export pipeline (PDF/HTML/CSV with images, setup, mesh stats and warnings). (d) Catalog data, AHRI 540 compressor maps, fin-tube/microchannel HX geometry with air-side correlations, psychrometrics and fan curves for the HVAC job. (e) UI authoring for the native secondary loop, pump and lines. (f) Porting transient and adaptive meshing to web, or stating that web is not for qualification work. (g) Per-face BCs and radiation. (h) Documenting the validated correlation envelope so engineers know when a CFD cross-check is still required.  Not inspected for lack of budget: the cycle Builder UIs in detail, the TEC/bath/flooded modes, and the native
+Workshop line inspector.

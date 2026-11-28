@@ -25,6 +25,12 @@ std::optional<HeadlessCommand> selectHeadlessCommand(const Options& opts) {
   // E9/α: the transient command owns --run-transient / --dump-transient-json. Selected BEFORE
   // PlateE2e so its distinct flags never fall through to the steady plate runner.
   if (opts.runTransient || !opts.dumpTransientJson.empty()) return HeadlessCommand::Transient;
+  // E18 2E.7: the headless sweep shares --open (and the plate-source modifiers) with PlateE2e,
+  // so it is selected BEFORE PlateE2e and Cycle. parseArgs refuses a sweep line that also asks
+  // for another run; this order is the contract for an Options value built directly.
+  if (opts.sweep.has_value() || !opts.sweepNode.empty() || !opts.dumpSweepCsv.empty()) {
+    return HeadlessCommand::Sweep;
+  }
   // E13/P2: the loop flags join the PlateE2e family — the loop path lives inside plate_e2e_cli
   // (it reuses the same open/mesh/import prologue) and branches BEFORE the plain plate run.
   if (opts.runPlateHeadless || opts.plateUseSample || !opts.dumpPlateJson.empty() ||

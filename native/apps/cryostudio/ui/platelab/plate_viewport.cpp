@@ -288,12 +288,19 @@ const char* comparisonValidity(cryo::app::PlateFieldValidity validity) {
   }
   return "unavailable";
 }
-void drawComparisonRunLabel(const char* label,const std::optional<PlateCompletedFieldCapture>& capture) {
+void drawComparisonRunLabel(const char* label,const std::optional<PlateCompletedFieldCapture>& capture,
+                            const PlateViewportDeps& deps) {
   ImGui::TextUnformatted(label);
   if(!capture){ImGui::TextDisabled("No completed run kept.");return;}
   const auto& id=capture->identity;
-  ImGui::Text("%s; input revision %s",id.method==cryo::app::PlateFieldMethod::Adaptive?"Adaptive":"Uniform",
-      capture->inputRevision?std::to_string(*capture->inputRevision).c_str():"unknown");
+  // E18 2E.4 (spec 2E): the kept field's status by the history rows' fingerprint rule, not its
+  // per-process input revision. A loop station or a transient frame has no current-state hash
+  // (run_fingerprint.hpp), so it prints the method only.
+  const bool hashed=deps.retainedResultFacts && !id.station && capture->result &&
+      !(capture->result->adaptive && capture->result->adaptive->transientFrame);
+  const std::string status=hashed?retainedResultStatusText(deps.retainedResultFacts(capture->result)):std::string();
+  if(status.empty())ImGui::TextUnformatted(id.method==cryo::app::PlateFieldMethod::Adaptive?"Adaptive":"Uniform");
+  else ImGui::Text("%s; %s",id.method==cryo::app::PlateFieldMethod::Adaptive?"Adaptive":"Uniform",status.c_str());
   if(id.station)ImGui::Text("Station: %s",id.station->c_str());
   if(id.frame)ImGui::Text("Frame: %llu",static_cast<unsigned long long>(*id.frame));
   const auto& result=*capture->result;
@@ -315,7 +322,8 @@ void drawComparisonRunLabel(const char* label,const std::optional<PlateCompleted
   }
 }
 void drawPlateRunComparison(const std::shared_ptr<const cryo::PlateSimResult>& displayed,
-    const PlateViewportGeometry& geometry,PlateViewportState& viewport,PlateViewportCache& cache) {
+    const PlateViewportGeometry& geometry,PlateViewportState& viewport,PlateViewportCache& cache,
+    const PlateViewportDeps& deps) {
   if(!ImGui::CollapsingHeader("Compare completed runs"))return;
   auto& state=viewport.comparison;
   bool available=false;
@@ -372,7 +380,7 @@ void drawPlateRunComparison(const std::shared_ptr<const cryo::PlateSimResult>& d
   if(!validScale)ImGui::TextWrapped("Shared color limits must be finite and ordered.");
   if(ImGui::BeginTable("physical-comparison",2,ImGuiTableFlags_SizingStretchSame)) {
     const auto panel=[&](const char* label,const auto& capture,const auto& sample,const auto& section) {
-      ImGui::TableNextColumn();drawComparisonRunLabel(label,capture);
+      ImGui::TableNextColumn();drawComparisonRunLabel(label,capture,deps);
       if(sample.temperature)ImGui::Text("Probe: %s",cryo::app::fmtT(*sample.temperature,5).c_str());
       else ImGui::Text("Probe: %s",comparisonValidity(sample.validity));
       if(!section || section->raster.status!=cryo::app::PlateRasterStatus::Complete)return;
@@ -754,7 +762,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
                        PlateViewportCache& cache, const PlateViewportDeps& deps, double materialK) {
   drawPreparedMeshGeometry(authoredGeometry.station && !state.adaptiveAuthoring?
       plateViewportThermalGeometry(authoredGeometry):authoredGeometry,state,cache);
-  drawPlateRunComparison(retainedResult,authoredGeometry,state,cache);
+  drawPlateRunComparison(retainedResult,authoredGeometry,state,cache,deps);
   const bool stationView=retainedResult && retainedResult->ok && authoredGeometry.station.has_value();
   if(stationView) {
     ImGui::Text("Station result: %s",authoredGeometry.station->c_str());
@@ -767,11 +775,13 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
     if (ImGui::RadioButton("Thermal results", !state.adaptiveAuthoring)) state.adaptiveAuthoring = false;
     ImGui::SameLine();
     if (ImGui::RadioButton("CAD authoring", state.adaptiveAuthoring)) state.adaptiveAuthoring = true;
-    if (!state.publishedResultRevision) ImGui::TextDisabled("Retained thermal result; input revision unavailable.");
-    else if (*state.publishedResultRevision != authoredGeometry.inputRevision)
-      ImGui::TextWrapped("Retained thermal result from revision %llu; current design revision %llu. Run again to update.",
-          static_cast<unsigned long long>(*state.publishedResultRevision),
-          static_cast<unsigned long long>(authoredGeometry.inputRevision));
+    // E18 2E.4 (spec 2E): the stale cause by the history rows' rule (retainedResultNote over
+    // the ledger fingerprint, the current plate fingerprint and the engine stamp), not revision
+    // numbers: an undo back to the solved inputs clears it, as it makes the history row current.
+    if (deps.retainedResultFacts) {
+      const std::string note = retainedResultNote(deps.retainedResultFacts(retainedResult));
+      if (!note.empty()) ImGui::TextWrapped("%s", note.c_str());
+    }
     if (state.adaptiveAuthoring)
       ImGui::TextDisabled("Editing authored CAD assignments. The completed thermal result remains retained.");
   }
@@ -891,21 +901,41 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
 
   // Authoring controls must precede the available-height measurement below.
   const bool authoringAvailable = !geometry.station && (mode == 2 || mode == 3 || mode == 4) &&
-                                  (deps.placeLoad || deps.placeRegion);
+                                  (deps.placeLoad || deps.placeRegion || deps.placePort);
+  // E18 2B: a port tool left armed after channels went off (placePort unset) or the generator
+  // lock engaged disarms, like Escape.
+  const bool portToolsEnabled = deps.placePort && geometry.channelsAuthorable;
+  if (portEndForTool(state.editor.tool) && !portToolsEnabled)
+    selectPlacementTool(state.editor, PlacementTool::Orbit);
   if (authoringAvailable) {
     auto& editor = state.editor;
-    for (const auto tool : {PlacementTool::Orbit, PlacementTool::Region, PlacementTool::Load}) {
+    for (const auto tool : {PlacementTool::Orbit, PlacementTool::Region, PlacementTool::Load,
+                            PlacementTool::Inlet, PlacementTool::Outlet}) {
+      const bool portTool = portEndForTool(tool).has_value();
+      if (portTool && !deps.placePort) continue;
       if (tool != PlacementTool::Orbit) ImGui::SameLine();
       const char* label = tool == PlacementTool::Orbit ? "Select / orbit" :
-                          tool == PlacementTool::Region ? "Place region" : "Place load";
+                          tool == PlacementTool::Region ? "Place region" :
+                          tool == PlacementTool::Load ? "Place load" :
+                          tool == PlacementTool::Inlet ? "Place inlet" : "Place outlet";
+      const bool locked = portTool && !geometry.channelsAuthorable;
+      if (locked) ImGui::BeginDisabled();
       if (ImGui::RadioButton(label, editor.tool == tool)) {
         selectPlacementTool(editor, tool);
         cancelViewportEditDrag(state.directEdit);
       }
+      if (locked) {
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+          ImGui::SetTooltip("%s", kPortGeneratorLockTooltip);
+      }
     }
     if (editor.tool != PlacementTool::Orbit) {
-      ImGui::SetNextItemWidth(92.0f * uiScale());
-      ImGui::InputDouble("W##placement", &editor.power, 0, 0, "%.1f");
+      // Port tools reuse the shared footprint and hide the W field (a port carries no power).
+      if (!portEndForTool(editor.tool)) {
+        ImGui::SetNextItemWidth(92.0f * uiScale());
+        ImGui::InputDouble("W##placement", &editor.power, 0, 0, "%.1f");
+      }
       ImGui::SetNextItemWidth(92.0f * uiScale());
       ImGui::InputDouble("width mm", &editor.widthMm, 0, 0, "%.17g");
       ImGui::SetNextItemWidth(92.0f * uiScale());
@@ -1362,6 +1392,24 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
                                                                  : IM_COL32(255, 181, 64, 180),
               selected ? 2.5f * uiScale() : 1.0f);
         }
+        // E18 2B: each port as a 12-edge wireframe (inlet blue, outlet orange), plate-local
+        // ports offset by the bounds min, projected like the load quads above.
+        for (const auto& [port, colour] :
+             {std::pair{&geometry.inlet, IM_COL32(70, 150, 255, 255)},
+              std::pair{&geometry.outlet, IM_COL32(255, 150, 40, 255)}}) {
+          if (!*port) continue;
+          for (const auto& edge : portWireframeEdges(**port, (*geometry.bounds)[0])) {
+            const auto a = cryostudio::projectScreenPoint(*placementCamera, edge[0], renderWidth, renderHeight);
+            const auto b = cryostudio::projectScreenPoint(*placementCamera, edge[1], renderWidth, renderHeight);
+            if (!a.ok || !b.ok) continue;
+            imgDl->AddLine(
+                ImVec2(imagePosition.x + static_cast<float>(a.sx / renderWidth) * size.x,
+                       imagePosition.y + static_cast<float>(a.sy / renderHeight) * size.y),
+                ImVec2(imagePosition.x + static_cast<float>(b.sx / renderWidth) * size.x,
+                       imagePosition.y + static_cast<float>(b.sy / renderHeight) * size.y),
+                colour, 2.0f * uiScale());
+          }
+        }
         if(state.selectedBodyId) {
           const auto body=std::find_if(bodies.begin(),bodies.end(),[&](const auto& b){return b.id==*state.selectedBodyId;});
           if(body==bodies.end()) state.selectedBodyId.reset();
@@ -1398,10 +1446,18 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
               static_cast<double>(mouse.y - imagePosition.y) / size.y * renderHeight);
           const auto hit = pickCadSurfaces(cad.surfaces, ray.origin, ray.dir);
           const auto owner = cadPickOwner(cad, hit.surface, bodies);
+          const auto portEnd = portEndForTool(editor.tool);
           if (canvasHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             editor.message.clear();
-            if (const char* why = placementClickRefusal(editor.tool, hit, owner)) {
-              editor.message = why;
+            // Port presses refuse through portClickRefusal alone (port_placement_model).
+            const std::optional<std::string> why = portEnd
+                ? portClickRefusal(*portEnd, hit, owner, cad.ihsSurface)
+                : [&]() -> std::optional<std::string> {
+                    const char* reason = placementClickRefusal(editor.tool, hit, owner);
+                    return reason ? std::optional<std::string>(reason) : std::nullopt;
+                  }();
+            if (why) {
+              editor.message = *why;
             } else {
               editor.dragStart = hit;
               leftToolCapturedThisFrame = true;
@@ -1418,7 +1474,16 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
           }
           // Every decision between mouse-up and the store write lives in placementCommit
           // (region_editor_model, its own ctest); this only feeds it and dispatches the result.
-          if (editor.dragStart && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+          if (editor.dragStart && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && portEnd) {
+            // Port tools: every decision lives in portCommit (port_placement_model, its ctest).
+            const auto start = *editor.dragStart;
+            editor.dragStart.reset();
+            PortCommit commit = portCommit(editor, start, hit, owner, canvasHovered,
+                geometry.mesh, geometry.bounds, cad.ihsSurface, geometry.inlet, geometry.outlet,
+                static_cast<bool>(deps.placePort));
+            if (commit.place) deps.placePort(commit.end, commit.box);
+            editor.message = std::move(commit.message);
+          } else if (editor.dragStart && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
             const auto start = *editor.dragStart;
             editor.dragStart.reset();
             if (editor.tool == PlacementTool::Load && !deps.adaptiveAuthoring) ensurePlacementGrid();

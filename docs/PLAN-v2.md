@@ -1257,3 +1257,513 @@ The owner also requested stronger visual separation between object editors. Indi
 loads, bodies, regions and related groups now have filled headers, padded backgrounds, stronger
 outlines/accent edges and spacing. Existing section frames are more visible. Direct CAD
 commands, physical inputs, history and save behavior remain the same.
+
+## Amendment 2026-11-17 — E17 and E18 opened: roadmap phases 1 and 2
+
+The owner instructed on 2026-11-17 that the phase 1 and 2 plan be executed by coding agents.
+Phase 1 opens as E17 and phase 2 as E18. The ten build specs are in [specs/](specs/README.md),
+with the [Overview](specs/plan/overview.md) and the [Software plan](specs/plan/software-plan.md).
+Each epic has one kickoff and one status table: [E17](PLAN-E17-kickoff.md) with
+[e17-document-workflow-status.md](design/e17-document-workflow-status.md), and
+[E18](PLAN-E18-kickoff.md) with [e18-plate-authoring-status.md](design/e18-plate-authoring-status.md).
+
+The nineteen open decisions in the Overview are accepted by default at their recommended answers,
+under the owner's instruction to execute the plan. They are recorded as D-E17-1 to D-E17-10 and
+D-E18-1 to D-E18-9, and the owner may amend any of them. Each kickoff adds one further decision
+(D-E17-11, D-E18-10) that takes the specs' own open questions at their recommendations; a question
+the spec leaves without a recommendation stays open for the owner. Where a recommendation holds a
+check only a person can make, the decision stays accepted and the check is listed as outstanding.
+
+Spec IDs and step IDs stay the primary labels, and the Greek tags follow landing order. E17: α is
+1A, β is 1B, γ is 1C, δ is 1D. E18: α is 2B, β is 2C, γ is 2D, δ is 2A, ε is 2E, ζ is 2F. Step
+branches are `agent/e17/...` and `agent/e18/...`. Each step is one pull request into the
+integration branch `agent/e17-e18-integration`, and nothing merges to main without the owner.
+
+Phase 1 build steps are [S] unless clearly beyond that, in which case [O]. Phase 2 build steps are
+[O], except documentation-only or web-note steps, which may be [S]. A step that changes an
+[F]-owned contract header keeps its implementing tier, and its header diff is listed in the epic's
+single [F] work item and reviewed by the top-tier model. The adversarial review before each gate
+is [F].
+
+The build machine is Linux aarch64 (GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22), native preset
+`dev-linux-gcc`. Native ctest at `195252e` passes 242 of 243 tests, and `plate::adaptive_channels`
+is the recorded baseline exception. The web gate baseline (`npm run gates:web` on main) passes, with
+2069 tests and all 48 goldens matching, 31 of them through the off-environment tolerance gate. No
+build step has been started. Three consequences follow. Code in `_WIN32` branches is
+compile-checked by a mingw-w64 cross build where that works, and is never executed here.
+`release.ps1`, `run-gpu-gates.ps1` and the `native-msvc` check stay with the owner's Windows
+machine before anything merges to main. Web goldens are minted on win32/node24, so `goldens:check`
+here is a tolerance gate, and any expected file regenerated here is re-minted there before merge.
+
+These stay with the owner and are not done: naming the gate-1 tester, the ANSYS engineer and the
+feedback owner; freezing and sending the reference case; the release cut; the gate-1 run-through
+(1D.6); the ANSYS twin results (V2) and the comparisons that need them (V4, V5); and the bench
+campaign (V7).
+
+Later the same day the owner made Linux aarch64 a supported platform (D-E17-12): "I don't mind that
+we add ARM64 compatibility, even adding that as part of the goal." A failure on this platform is
+fixed, not excepted; features the specs call Windows only get POSIX implementations whose tests
+execute here; and numerical code may not depend on the width of `long double`. The E17 kickoff adds
+a platform track, P1 to P4. P1 fixes `plate::adaptive_channels`, whose cause is a convexity check
+that tolerates no 1-ulp error in its input points: it passes on 80-bit x87 `long double` by luck and
+fails on aarch64's 128-bit type. The kickoffs also record the top-tier model's rulings on the places
+where the specs, the Overview and the Software plan disagree, pending the owner's confirmation.
+
+## Amendment 2026-11-17 — E18 2B.1: the plate-local port frame and three engine bumps
+
+E18, milestone α, step 2B.1 ([spec 2B](specs/2B-click-to-place-ports.md), "Coordinate frame" and
+"Engine versions"). Decisions cited: D-E18-2 (release notes plus the run-history "engine updated"
+status tell users that numbers changed; no one-time notice, per the [F] ruling of 2026-11-17) and
+D-E18-10.
+
+**Frame decision.** Channel ports (`ChannelFlowSpec` inlet and outlet) are plate-local: metres
+from the plate mesh's bounding-box minimum. Every port writer already assumed this, and the
+Adaptive path already subtracted the minimum. The Uniform voxel path did not: it tested ports
+against `grid.origin`, the raw mesh minimum, so ports on a centred, load-face-rotated or offset
+import missed the channel mouths and the couple fell back to uniform h. Both engines now resolve
+ports through one function, `resolveChannelPorts(grid, inlet, outlet, meshMin, addedLayers,
+plateTopLayer)` in `channels/label` (the web form has no layer arguments). It shifts a box's
+bounds or a sphere's centre by `meshMin`, then runs `classifyVoidsSealed`, `labelComponents` and
+`resolvePorts` and returns all three results. The three native and three web couple
+orchestrators (E1 two-phase, E7-SP single-phase, E7-SC supercritical) call it with
+`meshMin = meshBounds(input.mesh).min`, never `grid.origin`, which body and IHS layers move. A
+mesh whose minimum is (0, 0, 0) gives byte-identical port resolution, because adding 0 changes
+no coordinate. Out of scope and unchanged: the bath seal and the preset void checks, whose
+meshes start at the origin.
+
+**Engine versions.** Each stamped version string now has one definition: the native
+`E7_SP_ENGINE_VERSION_NATIVE` is an alias of `cryo::E7_SP_ENGINE_VERSION` in `types.hpp`. The
+fix moves results, so E1 goes from `e1-0.2.0` to `e1-0.3.0` (native `channels/couple.hpp`, web
+`channels/couple.ts`, and the `TS_E1_ENGINE_VERSION` mirror in `types.hpp`), E7-SP from
+`e7-sp-0.2.0` to `e7-sp-0.3.0`, and E7-SC from `e7-sc-0.1.0` to `e7-sc-0.2.0`, on both engines.
+2D later moves only the native single-phase version; the web stays at the 2B value. The
+`types.hpp` change is listed in the E18-F1 [F] work item.
+
+**Goldens.** All 48 web expected files were regenerated with `npm run goldens:gen` on the Linux
+aarch64 build machine. Compared against a regeneration of the same tree before the fix, every
+file differs only in its engine version strings: no golden number moved, as expected, because
+every golden case with ports uses a mesh whose minimum is (0, 0, 0). The files now record
+linux/node22 and must be re-minted on win32/node24 (`node scripts/generate-goldens.mjs --write
+--force`) before anything merges to main. The native module fixtures keep their engine labels;
+the native couple test ignores them.
+
+## Amendment 2026-11-24 — E18 2C: the thin-feature warning
+
+E18, milestone β, spec 2C ([2C-thin-feature-warning.md](specs/2C-thin-feature-warning.md)), steps
+2C.1 to 2C.5 with 2C.3b. Decisions cited: D-E18-4 (Warning severity and two cells across, coolant
+gaps included; revisit after the false-alarm count on `cpu-evap.stl`, recorded below), D-E18-2
+(users learn of changed numbers from the release notes and the run-history status; 2C changes no
+number, so it carries no version bump), and D-E18-10 (spec 2C's open questions at their
+recommendations; question 5 assigns this amendment to E18 under D-E18-4). The evidence is in
+[e18-plate-authoring-status.md](design/e18-plate-authoring-status.md).
+
+**Codes.** Three native warning codes, registered in `warnings_registry.cpp` beside
+IHS_THIN_GRID and emitted at most once each per result: THIN_FEATURE_LOST {Warning},
+THIN_FEATURE_UNRESOLVED {Warning} and THIN_FEATURE_CHECK_SKIPPED {Info}. Warning keeps the
+headless `--run-plate` exit code at 0 and the red banner above Tmax quiet (2C question 1). Each
+message names the thinnest feature of its code (wall or gap, thickness, location in mm, the cell
+size, the cell size that resolves it, and how many others there are). The web engine has no thin
+check and is unchanged; the web app gains no code, string or golden.
+
+**Measurement.** `measureThinFeatures` casts, from every plate-mesh triangle centroid, one ray along
+the inward normal (a wall probe) and one along the outward normal (a gap probe), keeps the nearest
+opposing hit (normals at least 150 degrees apart, beyond a floor of 64 float epsilons of the bounding
+box span), and is independent of any grid. The tolerance is `\epsilon = 4\,\varepsilon_{f32}\max_i |x_i|`
+over the mesh coordinates. A budget of 20,000,000 ray-triangle tests stops the pass with
+THIN_FEATURE_CHECK_SKIPPED and no partial result.
+
+**Rule, Uniform.** A probe of thickness `t` in a voxel grid of size `h` is under-resolved when
+`t + \epsilon < 2h`, where 2 is `kMinCellsAcross`. Under-resolved probes are grouped by union-find
+over their source, hit and edge-adjacent triangles; a group under `h^2` of area is dropped. A group
+is Lost when over half its probe midpoints lie in a voxel of the wrong occupancy (void for a wall,
+solid for a gap), and Unresolved otherwise. The recommended size is
+`\mathrm{floor_{2sf}}\left(\frac{t + \epsilon}{2}\right)`, the one rule shared with the E14 voxel
+advisor and 2A's wall hint. `preparePlate` applies it between the voxelization check and the
+NO_SOLID_VOXELS guard, so a plate thinner than one voxel refuses with both codes.
+
+**Rule, Adaptive** ([F] ruling 21). On a graded octree a probe crosses leaves of different sizes, so
+thickness is counted in cell widths along the probe: `S = \sum_i \ell_i / h_i`, with `\ell_i` the
+probe length inside leaf `i` and `h_i` that leaf's size. A surviving feature is Unresolved when
+`S + \epsilon / h_{min} < 2`, where `h_{min}` is the smallest leaf the probe crosses over a length
+greater than `\epsilon`. On leaves of one size this is the Uniform rule `t + \epsilon < 2h` exactly.
+Adaptive Lost keeps the Uniform test, the majority of probe midpoints in leaves of the wrong
+occupancy, and since 2C.3b its text names `h_{min}` in the spec's wording ("at a cell size of"),
+the same as the Unresolved text ([F] ruling 22). The measurement is taken once per Adaptive
+simulate and classified against each published pass; diagnostics carry the feature's location and
+the RefineRegion action, and an E16_GEOMETRY_UNRESOLVED refusal keeps its text and appends the
+nearest thin feature's thickness and a minimum cell size. The walls of the four pool presets come to
+`S = 1.999999` and are silent only through the tolerance term, exactly as a Uniform wall of
+`t = 2h` is silent; a change to `\epsilon` moves both together.
+
+**Versions.** No engine-version bump and no design-file change. Temperatures and every numeric result
+field are byte-identical; only warnings are added on meshes that trigger the check.
+`AdaptivePlateField::algorithmVersion` is unchanged. No stored native fixture changed: the native
+byte gates compare a run with a rerun.
+
+Recorded, accepted: `compareWarningSets` (`native/tests/support/golden.cpp`), the comparison of the
+retired cross-engine warning-parity gate, drops an actual entry whose code starts with
+`THIN_FEATURE_` when the expected side has no entry with that code, and filters nothing else. Web
+goldens never carry the native-only check. Without the filter, `cpu::golden_support_test`,
+`plate::flooded_coolprop`, `plate::tec_golden_test` and `coupled::coupled_golden` fail; with it the
+whole native battery passes with no expected file edited. 2D's web tie-back reuses this comparison
+and adds no filter.
+
+**Measured for D-E18-4** (2C.5, Linux aarch64, 2026-11-24; each figure the minimum and range of at
+least five runs on a shared machine). On `cpu-evap.stl` as `cpu-evap-import.design.json` imports it
+(body 0 hidden, 3,862 triangles), the 1 mm voxel run finds 62 thin groups: 59 Lost gaps and 3
+Unresolved walls. Three are features of the part, under two cells at 1 mm: a 1.19 mm gap that the
+grid fills, a 1.41 mm floor and a 1.48 mm wall. The other 59 are slivers around the 55 mm rim, at
+heights 0 to 7 mm in the solved frame (58 gaps of 0.0184 to 0.0190 mm and one wall of 0.0136 mm), about one fiftieth of
+a voxel. They read as artifacts of the CAD export or of the assembly's mating faces, not as features
+any voxel size here could resolve; the owner can confirm against the CAD model. Both warnings that the
+run shows name a sliver as their thinnest feature, with a recommendation of 0.0092 or 0.0068 mm and
+the sentence that this exceeds the cell cap, and count the real features among the others. Adaptive
+refuses this mesh (E16_GEOMETRY_INVALID, intersecting surface triangles), so it has no Adaptive count.
+Both messages also offer Adaptive meshing at that minimum cell size, which this mesh cannot take:
+Adaptive refuses it with E16_GEOMETRY_INVALID. The offer follows the spec's rule, which judges the
+design's composition and not the mesh, so on the one real shipped plate the default run warns twice
+and recommends an action that fails. The owner decides whether this changes the severity, the
+threshold or the Adaptive offer.
+
+The cost crosses the 5 percent line that spec 2C's risks table sets for repeated preparations.
+One measurement of `cpu-evap.stl` takes 15.2 to 28 ms (the minima of the per-run figures to the
+largest single run). It is 4.5 to 8.8 percent of a single 1 mm
+Uniform run on the CPU backend and 3.4 to 4.1 percent on the GPU backend, but every preparation
+measures again: 11.1 to 11.2 percent of the cycle-coupled searches on `cpu-evap.stl` in
+`coupled::coupled` (3 mm voxels), 6.8 to 8.2 percent of a plate-only solve-for at 1 mm, and 81 to 83
+percent of the same solve-for at 3 mm. On Adaptive the check is 0.076 to 0.081 percent of
+`cryostudio::e16_defaults`. The spec's mitigation, a measurement cached across preparations through
+a trailing `preparePlate` parameter as Adaptive already does, needs engine edits beyond 2C's change
+table (the solve-for and coupled orchestrators) and is not built in 2C.5; it is follow-up step
+2C.5b ([F] ruling 28 of the E18 kickoff), which re-times the three repeated cases. The Windows
+timing is not measured.
+
+Added 2026-11-24 (2C.5b, [F] ruling 28): the cache is built. `ThinFeatureMeasurementCache`
+(`thin_features.hpp`), keyed on the exact bytes of `mesh.positions` and the triangle-test budget,
+reaches `preparePlate` through a trailing parameter; the solve-for controller and the
+cycle-coupled search each share one, and an Adaptive run measures only at the first pass that
+classifies or writes a refusal suffix. Warnings are byte-identical with and without it. Re-timed
+by 2C.5's method (seven alternating rounds with the cache on and forced off, minimum to maximum,
+Linux aarch64, other lanes running, 1-minute load 15.7 to 26.7): the 64 consecutive `cpu-evap.stl`
+preparations of `coupled::coupled` measure 16 times (once per search) instead of 64, and the check
+falls from 11.35 to 11.48 percent of their span (0.971 to 0.976 s of 8.50 to 8.58 s) to 3.23 to
+3.27 percent (0.252 to 0.256 s of 7.76 to 7.86 s); the plate-only solve-for at 3 mm falls from
+0.352 to 0.377 s, 83.4 to 84.9 percent of it the check, to 0.068 to 0.090 s, 26.5 to 35.4 percent,
+one measurement being the floor for a run that cheap; at 1 mm the check falls from 7.1 to 8.9
+percent to 0.48 to 0.82 percent. A refused Adaptive run on `cpu-evap.stl` no longer measures. The
+Windows timing is not measured.
+
+## Amendment 2026-11-24 — E18 2D: the native single-phase duct model supersedes D-E7-8 natively
+
+E18, milestone γ, spec 2D
+([2D-corrected-coolant-pressure-drop-and-laminar-heat-transfer.md](specs/2D-corrected-coolant-pressure-drop-and-laminar-heat-transfer.md)),
+steps 2D.1 to 2D.7. Decisions cited: D-E18-6 (approve the duct-shape and entrance model on the
+desktop with a dated plan amendment, the H1 wall condition and a fixed port loss coefficient, while
+the web keeps `Nu = 4.36`; this is that amendment), D-E18-2 (users learn of the changed numbers from
+the release notes and 2E's "engine updated" status; no one-time notice), D-E18-5 (serpentine
+pressure drop is labelled a lower bound; turn losses wait for 2D-B), D-E18-8 (the web keeps its
+model and gains one tooltip sentence) and D-E18-10 (spec 2D's open questions at their
+recommendations; question 1 is answered by this amendment). The [F] rulings that settled what the
+spec left open are 26, 30, 34 and 37 of the E18 kickoff. The model is written up in
+[sp-duct-model.md](design/sp-duct-model.md); the evidence is in
+[e18-plate-authoring-status.md](design/e18-plate-authoring-status.md).
+
+**What is superseded, and where.** D-E7-8 ([PLAN-E7-kickoff.md](PLAN-E7-kickoff.md)) pinned the
+single-phase closure to the shipped `singlePhaseNu`, the fully developed laminar `Nu = 4.36`, and
+the hydraulics to the round-pipe `singlePhaseDP`. In the native engine only, the single-phase
+channel march now charges apparent friction from the channel's duct shape (Shah and London
+`fRe_D`, Jones' laminar-equivalent Re, the Muzychka and Yovanovich developing-flow term), plenum
+port losses (`K_{in} = 0.5`, `K_{out} = 1.0` at `G_c = \dot{m}/A_c`) and a mid-flux acceleration,
+and the h field takes the bin-mean laminar value of the duct shape and the thermal entrance,
+`Nu_{lam} = \left(Nu_{H1}^5 + Nu_{Lev}^5\right)^{1/5}`, inside the existing transition blend. H1 is the
+point value; `Nu_T / Nu_{H1} = 0.83` on a square is the stated lower bound. Both Uniform and
+Adaptive runs use it. `singlePhaseNu` and `singlePhaseDP` keep serving the two-phase, supercritical
+and refrigerant-line callers unchanged. D-E7-8's other clauses (single-phase as a discriminant on
+`ChannelFlowSpec`, the sensible march, `T = T(h_{local})`, the reuse of the labelling, binning,
+flow split and outer loop) stand. The web engine keeps D-E7-8 in full.
+
+**Versions.** The native single-phase engine moves alone to a new series, `e7-sp-native-1.0.0`
+(`E7_SP_ENGINE_VERSION` in `types.hpp`, with `E7_SP_ENGINE_VERSION_NATIVE` its alias); the web
+stays at `e7-sp-0.3.0`, 2B.1's value, and the mirror between the two is broken on purpose. Uniform
+single-phase results stamp it as `provenance.engineVersion`; Adaptive results keep their
+`algorithmVersion` there and stamp it in the new optional `provenance.channelsEngineVersion`,
+present only when single-phase channels ran. Export stamps name it as `;channels=<v>`. No
+design-file key is added or removed, and no design-file version moves.
+
+**Results.** `ChannelResult::dPParts` (`friction`, `ports`, `acceleration`, Pa) is present only on a
+single-phase channel the pressure floor did not act on and whose drop was not clamped at zero, so
+its parts always sum to the channel's `dP` ([F] rulings 30(c) and 37). Absent fields write no key,
+so two-phase, supercritical, bath, E0 and transient dumps are byte-identical. On the single-phase
+Waterblock golden the native self-golden against the web oracle: mean h 628.5 to 2277.6 W/m²K, peak
+temperature 367.20 to 325.16 K, Rjc 0.324 to 0.110 K/W, channel pressure drop 29.1 to 63.5 Pa. The
+native self-golden `validation/golden/expected/native-sp/plate-sp-waterblock.json` replaces the web
+parity gate for those fields; the web tie-back keeps the mixed exit temperature, the flow split and
+the warning codes. The E15 loop-fixture SHAs and walkthrough values were re-recorded in
+[e15-coolant-loop-status.md](design/e15-coolant-loop-status.md).
+
+**Presentation.** The native Plate Lab chip reads "single-phase h: developing laminar, duct
+shape", with the model's uncertainty, the lower-bound sentence for serpentine and manifold plates
+and the engine version in its tooltip; a "ΔP split" row shows the highest-ΔP channel's parts where
+that channel carries them; the channel table prints ΔP with its unit. `plate_summary` gains
+`dP_friction`, `dP_ports` and `dP_accel` (kPa) per channel with `dPParts`, additive under 1C's rule.
+The string-parity manifest no longer lists the single-phase chip or the channel table's
+"ΔP (kPa)" header, which are now native-only text.
+
+**Per-environment pins.** The native self-golden, the curve suction, the two residual pins and the
+E15 loop SHAs were minted on Linux aarch64 (GCC 13.3). They stay per-environment pins until the
+owner's Windows build reproduces them; a mismatch there on the self-golden is an owner decision
+between a per-platform golden and the `CRYO_GOLDEN_BYTE_REFERENCE` tolerance tier, never a silent
+re-mint ([F] rulings 8, 30 and 34).
+
+Recorded, open for the owner: 2D question 2's bend-K source for mm laminar channels, which 2D-B
+needs; 2D question 5, calibration multipliers, which waits for bench data (V7).
+
+## Amendment 2026-11-24 — E18 2A: the parametric cold-plate generator
+
+E18, milestone δ, spec 2A ([2A-parametric-cold-plate-generator.md](specs/2A-parametric-cold-plate-generator.md)),
+steps 2A.1 to 2A.4 and 2A.6; 2A.5, the web half, is on hold with the web app (E17 ruling 31).
+Spec 2A's change table asks for a kickoff and a status table of its own and an amendment "opening
+the epic". Under the rule of one kickoff and one status table per epic, and E18 [F] ruling 4, 2A
+has neither: its decisions and rows are in [PLAN-E18-kickoff.md](PLAN-E18-kickoff.md), its evidence
+in [e18-plate-authoring-status.md](design/e18-plate-authoring-status.md), and this amendment records
+2A inside E18, which the amendment of 2026-11-17 opened. Decisions cited: D-E18-1 (loads anchor to
+the plate centre on a resize, with a notice for any load that overhangs), D-E18-5 (serpentines solve
+on the Uniform grid and their pressure drop is labelled a lower bound; turn losses wait for 2D-B),
+D-E18-8 (the web preserves the block and refuses to solve it) and D-E18-10 (spec 2A's open questions
+at their recommendations; question 5 assigns 2A to E18, milestone δ). The [F] rulings that settled
+what the spec left open are 27, 35, 39, 40 and 42 of the E18 kickoff.
+
+**What the desktop app gains.** The Geometry card's "New cold plate" builds a parallel-bore or
+serpentine liquid cold plate with ports, single-phase water and, on a plate with no load, a
+centred 200 W die, and its "Cold plate parameters" card rebuilds the 3-D plate whenever a dimension
+is committed; one committed field is one undo step. Parallel plates take Adaptive at a 0.5 mm minimum cell; serpentines take Uniform at
+0.5 mm, because Adaptive coupling does not qualify a multi-pass channel. Detach keeps the mesh and
+drops the parameters; Regenerate rebuilds the plate from them after a hand edit.
+
+**Geometry.** `generateColdPlate` emits the cavity as the union of channel (and, for a serpentine,
+turn) rectangles on a breakpoint grid, as inward float32 quads with no T-junctions, in a plate that
+spans the origin to `(L, W, H)`. Ports are derived from the parameters, never stored as authored
+coordinates: each is a band from the mouth 2 mm into the channel, spanning the channels it feeds in
+y and the channel depth in z, each bound moved outward by 1 µm (ruling 27, which amends the spec's
+full-width bands). A wall under `kMinGeneratedWall` (0.5 mm) is refused; a wall under two cells of
+the active cell size gives a hint and not an error.
+
+**Design file.** A new optional `plate.generator` block, version 1, present only while a generator
+is active, between `meshImport` and `geometry`; the design file stays at v5. Without the block a
+design saves and solves byte-identically, so no golden is regenerated and no engine version moves.
+The mesh is still embedded; a block with no geometry is regenerated on open and in lowering, and a
+block that cannot be read is kept verbatim and read-only. The format is written up in
+[native-cad-document.md](design/native-cad-document.md), "Cold plate parameters".
+
+**Gate.** `cryostudio::plate_e2e_generator_mesh` (no CoolProp) and `cryostudio::plate_e2e_generator`
+open the serpentine fixture `validation/designs/plate-generated-serpentine.design.json`, which embeds
+no geometry, save it, reopen it and solve both to byte-identical dumps with no `CHANNEL_PORT_LEAK`.
+Their SHA-256 pins of the saved design and of the dump were minted on Linux aarch64 (GCC 13.3). They
+are per-environment pins until the owner's Windows build reproduces them; a mismatch there is an
+owner decision between a per-platform pin and a tolerance tier, never a re-mint on Windows ([F]
+rulings 8, 30 and 34). The pinned dump is a single-phase water solve whose property table CoolProp
+seeds, which is where a Windows difference is most likely.
+
+Recorded, open for the owner: spec 2A question 2 (whether `portDiameter` later drives a real bore);
+what New cold plate does with the loads and blocks of the design it replaces (ruling 35(e) and (f));
+and ruling 35's carried item, which 2A.4 and 2A.6 leave as built: New cold plate over a readable
+version-1 block keeps the old block's unknown keys (any pattern) and, Parallel over Parallel only, a
+hand-written `firstPass`, because the file cannot tell a replacement from an edit. The new on-screen labels go into
+`docs/user/getting-started.md` with step 1D.3, which creates that guide (ruling 42). Spec 2A's
+test 10, the manual build-and-iterate script, is the owner's and has not been run.
+
+## Amendment 2026-11-24 — E15 adopted; M5 built by E18 2F
+
+E15, the secondary coolant loop, is adopted. Its adoption gate (the kickoff's status line) was the
+owner's answers to its questions and the merge of the M0 PR. The owner answered Q1 to Q3 on
+2026-10-30 and Q4 and Q5 took their recommendations; M0 to M4 reached `main` as the stack that
+PR #80 merged on 2026-10-31. The amendment of 2026-10-30 above recorded E15 as PROPOSED, and it
+stands as the record of that day. This amendment adds no decision number: E18 assigns no new
+D-E15 number, and spec 2F cites D-E18-10 for the open questions it settled.
+
+**State of the milestones.** M0 (fluid source), M1 (closed loop, lines, fixed-flow pump, setpoint
+sink), M2 (evaporator-UA sink and closure), M3 (Builder coupling) and M4 (pump curve) are on
+`main`, each with its rows in [e15-coolant-loop-status.md](design/e15-coolant-loop-status.md).
+E18 2D replaced the plate's single-phase march inside every loop, so the E15 loop-fixture SHAs and
+walkthrough values were re-recorded on Linux aarch64 (2D.6) and stay per-environment pins until
+the owner's Windows build reproduces them. M5 (the loop panel) is E18 milestone ζ, spec
+[2F](specs/2F-coolant-loop-panel.md): steps 2F.1 to 2F.6 built it on the integration branch
+`agent/e17-e18-integration`, and 2F.8 fixed the review findings E18 [F] ruling 43 carried to it.
+The Plate Lab "Loop of plates" card gains a Chiller loop mode with Fluid, Pump, Lines and Chiller
+sections, a custom-fluid editor, a property preview, the secondary result rows with a ΔP bar and a
+pump-curve plot, and the Evaporator Apply button. No engine version moved: the six loop fixtures
+re-dump to the 2D.6 values. None of M5 is on `main` yet.
+
+**What is not done.** Step 2F.7, the web note, is on hold under E17 [F] ruling 31, so `src/` is
+untouched. The M5 walkthrough (spec 2F test 12) has not been run: nothing of 2F has been seen on
+screen by anyone, and the status record holds its script with the headless CLI values of the same
+cases. The phase-2 adversarial review that covers 2F runs under E18-F1, by the [F] session.
+
+**Deviations from the E15 kickoff**, each recorded in the status record under "M5 recorded
+deviations": the secondary admission checks move from the run gate into a pure function in
+`libs/app` with their strings unchanged; the web note would break the "src untouched" non-goal
+(accepted under D-E18-10, on hold); the walkthrough uses the committed MCA-28 % fixtures, because
+40 % MPG at −25 °C is below that brine's freezing point; the mass fraction is a number field and not
+a slider; pump curves are entered as coefficients; pump and chiller Builder parts stay deferred.
+
+## Amendment 2026-11-24 — the web app is frozen; the native app is the product
+
+On 2026-11-24 the owner decided to freeze the web app (`src/`). The owner's words: "Yes, let's
+fossilize Web for now. I think at the end of day we won't provide "hosting" services for less
+powerful machines, and I don't mind gating Cryo studio for more hardware capable computers."
+
+**The decision.** The native app (`native/`) is the product. The web app gets no new feature and
+no work to keep it level with the native app. It is frozen and not deleted: `src/`, its tests, its
+48 golden cases and `npm run gates:web` stay in the repository. Cryo Studio needs a machine that
+can run the native app, and there is no plan to host the solver for machines that cannot.
+
+**Why.** Parity with the native app costs more than it returns, which the owner said earlier the
+same day (E17 [F] ruling 31). Phases 1 and 2 had already cut the web down to keep-and-note steps,
+and those were on hold. The web's remaining purpose was to serve machines too weak for the native
+app, and that is not a service the owner will offer.
+
+**What it changes.** The amendment of 2026-10-31, "open-source web and native", stands for
+licensing: both implementations stay open source. Where it says the two engines may continue to
+evolve independently, the web engine now does not evolve. D-E17-2 (web scope in phase 1) and
+D-E18-8 (web parity for phase 2 features) are superseded: phases 1 and 2 build nothing on the
+web, and steps 1A.5, 2A.5 and 2F.7 and the web half of 2B.6 are struck (E17 [F] ruling 45, E18
+[F] ruling 46). `CLAUDE.md` and `AGENTS.md` carry the rule for agents.
+
+**What still binds.**
+
+- Native keeps reading web-authored v5 design files and keeps preserving keys it does not model.
+- `npm run gates:web` still gates every change under `src/`, `scripts/`, the package files and
+  the web golden files. Such changes are now limited to the two freeze steps below and to repairs
+  the owner asks for.
+- The native tests that read `validation/` stay, the web expected files among them: frozen
+  goldens are a stable reference. A native result that moves away from one on purpose gets a
+  native self-golden, as `native-sp` and `native-transient` already have.
+
+**What the freeze adds**, as the web freeze track of `docs/PLAN-E17-kickoff.md`:
+
+- W1, the last web change. The web app says that it is frozen, and it refuses to run or save a
+  design that carries content it would drop or ignore, naming that content. Without it, a design
+  written by the native app can lose keys in a web save, or be solved as a different problem,
+  with no message.
+- W2. Native tests stop reading files under `src/`, and web tests stop reading native sources, so
+  a change on one side can no longer fail the other side's gate.
+
+**Two points here are defaults of the [F] session and not the owner's words**, and the owner may
+strike either. The first is W1 itself; the alternative is to leave the web app exactly as it is.
+The second is that the 48 web expected files minted on linux/node22 by E18 2B.1 stay the files of
+record and are not minted again on win32/node24. `goldens:check` reads a file's minting
+environment back from the file, byte-gates it there and tolerance-gates it elsewhere, so the
+Windows machine runs the tolerance gate on them.
+
+**Not decided.** Deleting `src/`, its goldens and the web tooling is deferred; "for now" is the
+owner's wording. The CI workflow is untouched. The license check of the native third-party
+manifest runs through a node script that only the dispatch-only CI job calls, and it needs a
+native home before anything is deleted.
+
+## Amendment 2026-11-24 — E17 1B: one undo history for the whole design
+
+E17, milestone β, spec 1B ([1B-undo-and-redo-in-every-view.md](specs/1B-undo-and-redo-in-every-view.md)),
+steps 1B.1 to 1B.5 built and 1B.6 (this amendment). Decisions cited: D-E17-2 (web scope) and D-E17-3 (a notice when undo
+acts in another view, a depth of 64 steps) and, from [PLAN-E17-kickoff.md](PLAN-E17-kickoff.md),
+[F] rulings 32, 35, 37 and 38. The evidence is in
+[e17-document-workflow-status.md](design/e17-document-workflow-status.md). The web app gets no undo
+(D-E17-2, spec 1B question 5; the web was then frozen the same day, ruling 45). In the native app
+the silent replacement onto an occupied port (HVJ-04) is now reversible by undo; the prompt before
+replacing a port is deferred to phase 3 (D-E17-11, spec 1B question 1).
+
+**One history.** The native app has a single `DocumentHistory` for the design. A snapshot holds
+five slices: graph, ambient, Workshop (part transforms and tube routes), plate, and a companion
+that keeps the backing design document's nodes, edges and workshop subtrees, copied only when the
+document changed. Builder, Inspector, Workshop and Plate Lab edits therefore share one linear
+order, because the domains write each other. The plate's earlier history is now a wrapper over it.
+
+**The `markUserEdit` rule.** A user mutator calls `markUserEdit(label)` inside a document
+transaction; the first label and the current view win, and outside a transaction it does nothing,
+so headless runs record nothing. A commit pushes a step when a mark is set and a slice changed by
+value, or when the authored plate changed. Every other change, including `setEdgeLine`, route
+sync, writeback ticks and solver completions, is a derived write: it is absorbed into the
+present state and never adds a step. `setGraph` and a document replace do not mark. The rule is
+written into the "Document state" block of `CLAUDE.md` and `AGENTS.md`.
+
+**Settle on restore (ruling 35).** Spec 1B had a restore run the Workshop settle with route
+regeneration, and that made its own acceptance test 1 unsatisfiable: deleting a part that closes
+a loop changes the deck heights of the auto-routed tubes left, and the redo then re-routed them
+and no longer serialized to the saved bytes. The ruling: a restore reproduces the routes its step
+holds. `RouteSyncArgs` gained `regenerateAutoRoutes` (default true) and the restore's settle
+passes false, so it only derives each routed edge's line from the restored route and the
+current port poses. Ruling 37 accepted it with a test that fails when the flag is forced true.
+
+**Restore order and staleness (ruling 38).** Plate first, then graph, ambient, Workshop and
+document slices, then the settle, then staleness once. The graph slice is written back after any
+plate restore, so the restored graph is the step's whatever the Plate Lab load mirror derived.
+That mirror (`mirrorPlateTotalToLinkedColdPlate`) is a derived writer and no longer marks
+(ruling 32 had found it labelling a load edit "Edit cold plate"). Results are never revived: a
+change of the physics key (graph without positions, plus ambient) or of the plate marks the cycle
+result stale and advances both input revisions, and a layout-only restore bumps nothing.
+
+**Save point.** The history never feeds the dirty state and never calls `markDocumentSaved`.
+`documentDirty()` (1A's comparison of serialized bytes) is the only dirty signal, so undo to the
+saved state reads clean because the restore reproduces the saved bytes. Saving keeps the history.
+Open, Open Recent, New and Load Demo replace the document and clear it.
+
+**Bounds.** 64 steps (D-E17-3), 128 MiB of distinct geometry as the plate history had, and 16 MiB
+for the other slices from byte estimates fixed at capture; the oldest steps go first and one
+step is always kept.
+
+**Shell.** One document transaction per frame, committed at the end of it; a marked commit flushes
+Workshop writes first. Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z and a labelled Edit menu work in every
+view. Undo never switches view: a step made in another view shows a 4 s notice, and the notice is
+cleared when a later restore acts in the current view (ruling 38).
+
+**What the rulings changed in the spec.** Ruling 32 split `RestoreReport` and
+`editHistoryStats()` into the public header and accepted two interim behaviours for 1B.1 to 1B.4.
+Ruling 35 changed the settle as above. Ruling 38 fixed the restore order and the one staleness
+decision, and recorded that a restore whose settle rewrites a line back to its earlier value
+could advance the revisions with equal physics keys (no test reaches it). Not verified by any
+run: the manual undo walk-through (spec test 11), and any use of the Edit menu, the shortcuts or
+the notice in a window.
+
+## Amendment 2026-11-24 — E18 2B: click-to-place ports
+
+E18, milestone α, spec 2B ([2B-click-to-place-ports.md](specs/2B-click-to-place-ports.md)), steps
+2B.2 to 2B.6 with 2B.2b; the frame decision and the three engine bumps of 2B.1 are in the
+amendment of 2026-11-17 above and are not restated. Decisions cited: D-E18-2 (users learn of
+changed numbers from the release notes and the run-history status), D-E18-3 (Run is not blocked
+when a port check fails; the verdict is shown) and D-E18-10. The web half of 2B.6, the frame
+warning flag and its test, is struck with the web app ([F] ruling 46). The evidence is in
+[e18-plate-authoring-status.md](design/e18-plate-authoring-status.md).
+
+**Built, native only.** `carryPortsWithDatum` moves plate-local ports with the plate's
+bounding-box minimum (2B.2). `portBoxFromFacePick` probes inward from a clicked face and sizes the
+box (2B.3). The viewport gains Place inlet and Place outlet and a 12-edge wireframe, with
+`portCommit` deciding every refusal and `placePort` marked as one undo step (2B.4). Uniform
+`checkPorts` runs `resolveChannelPorts` on the placement preview; Prepare / check Adaptive appends
+the `prepareAdaptiveChannels` verdict as a Critical diagnostic; typed port fields go through
+`withPortField`; the generator lock is built dormant and 2A.4 switches it on (2B.5). Neither check
+blocks Run (D-E18-3). The release note, the two rules in the "Document state" block of `CLAUDE.md`
+and `AGENTS.md` (ports are plate-local and resolved through `resolveChannelPorts`; the native
+single-phase stamp aliases `types.hpp`) and the manual script are 2B.6.
+
+**What the rulings changed in the spec.** Ruling 19 (provisional, for the owner): a load-face
+change clears both ports with a notice and Undo restores them; rotating the ports with the face is
+not built. Ruling 20 (amended 2026-11-23): the legacy-bindings migration assigns the saved
+`meshImport` as `loadDesign` does and skips the `-y` default, so saved ports and side-face loads
+return bit for bit; the first form of the ruling, which only kept the port-clear sentence, is
+withdrawn. Ruling 24: re-picking the stored box changes nothing and advances no revision, and the
+Orbit hint, which had not named the port tools, now does. Ruling 27 (2A.1) fixes a generated
+plate's port bands to the mouth section of the cavity, the ports the generator lock leaves
+uneditable. Ruling 45 (2A.7) changed
+two things 2B built: every placed item, ports included, keeps its world position when a component
+is hidden or shown (the carry of 2B.2 had moved ports alone), and a pick on a face below the top of
+the plate finds the channel under it, with a pick on a lid sunk in a recess over a cavity refused
+as `RecessOverCavity`. Where the spec and these rulings differ, the rulings and the code win.
+
+**Open, not built.** The bath seal is still tested in world coordinates (E18-FU1, ruling 13). The
+notice for a Uniform design whose mesh minimum is non-zero and that has ports is open for the
+owner (spec 2B question 2); until decided no step builds it. Click-to-place on the web is not
+wanted while the web app is frozen (D-E18-8 is superseded, ruling 46).
+
+**Not verified by any run.** Test 12, the manual GUI script (written in the status file's
+evidence log for 2B.6, marked NOT RUN), and every use of the two tools, the fields and the status
+lines in a window: no run on this build machine has opened the window. The `_WIN32` side of 2B is
+compile-checked only.

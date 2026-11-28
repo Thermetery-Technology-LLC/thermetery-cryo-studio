@@ -1,0 +1,5 @@
+# Windows x86-64, GCC 16.1 / w64devkit, CoolProp, strict FP, e7-sp-native-1.1.0.
+# Added after investigating Windows release blockers; Linux pins remain unchanged.
+# Reopened design and solution must remain byte-identical on this platform.
+design a945346eee5d517eb3608a25638d5fa5b3a1a611d910c23410983899a12e3532
+dump fa25b415d074a7be4e2719fad79536ac9ae8704f57a763a9adf1cea007718c76

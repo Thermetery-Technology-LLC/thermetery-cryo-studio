@@ -1,0 +1,15 @@
+Test project C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full
+    Start 127: plate::singlephase_golden_test
+1/2 Test #127: plate::singlephase_golden_test ....   Passed    0.79 sec
+    Start 279: cryostudio::plate_e2e_generator
+2/2 Test #279: cryostudio::plate_e2e_generator ...   Passed    4.64 sec
+
+100% tests passed, 0 tests failed out of 2
+
+Label Time Summary:
+app         =   4.64 sec*proc (1 test)
+coolprop    =   5.42 sec*proc (2 tests)
+cpu         =   0.79 sec*proc (1 test)
+plate       =   5.42 sec*proc (2 tests)
+
+Total Test time (real) =   5.44 sec

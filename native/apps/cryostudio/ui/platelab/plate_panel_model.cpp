@@ -10,7 +10,9 @@
 
 #include "cryo/app/units.hpp"
 #include "cryo/app/voxel_advisor.hpp"  // E14 (D-E14-24): the offer card's numbers
+#include "cryo/plate/cold_plate_generator.hpp"  // E18 2A.4: the card's limits and readouts
 #include "cryo/plate/stl.hpp"
+#include "cryo/plate/thin_features.hpp"  // E18 2A.4: kMinCellsAcross, floorToTwoSigFigs (2C)
 #include "cryo/plate/voxelize.hpp"
 #include "bath_fluids.hpp"  // cryo::plate bath floor verdict/label (libs/plate/src, reached via CMake)
 #include "cryo/coolant_table.hpp"  // E15/M0: coolantLibrary() (cryo_coolant, CoolProp-free)
@@ -421,8 +423,9 @@ std::string coolantSelectorHint(const std::optional<cryo::CoolantFluidSpec>& flu
       return "Native 8-knot isopropanol table (184–" "300 K, correlation30); the deeply "
              "subcooled viscosity tail is a VFT extrapolation.";
     case cryo::CoolantFluidKind::Custom:
-      return "Custom constants + slopes about T0 (editor arrives with the loop panel; edit the "
-             "design file for now).";
+      return "Custom constants + slopes about T0. The custom-fluid editor is on the Loop card "
+             "(Fluid, Custom\xE2\x80\xA6) and edits the loop's coolant; edit this channels fluid in the "
+             "design file.";
   }
   return "";
 }
@@ -523,7 +526,8 @@ void applyPlateControlSnapshot(cryo::app::PlateLabState& plate,
   plate.channels.outlet = snapshot.ports.outlet;
 }
 
-ChannelsCardPresentation channelsCardPresentation(
+namespace {
+ChannelsCardPresentation channelsCardPresentationUnlocked(
     cryo::WettedMode wettedMode, const cryo::app::PlateChannelsUI& channels,
     bool hasMesh, bool hasCycle) {
   const bool isFlooded = wettedMode == cryo::WettedMode::FloodedPool;
@@ -551,6 +555,87 @@ ChannelsCardPresentation channelsCardPresentation(
       !marchBypassed && channels.enabled && hasMesh &&
           (!channels.inlet.has_value() || !channels.outlet.has_value()),
   };
+}
+}  // namespace
+
+ChannelsCardPresentation channelsCardPresentation(
+    cryo::WettedMode wettedMode, const cryo::app::PlateChannelsUI& channels,
+    bool hasMesh, bool hasCycle, bool generatorActive) {
+  ChannelsCardPresentation out = channelsCardPresentationUnlocked(wettedMode, channels, hasMesh,
+                                                                  hasCycle);
+  // E18 2B generator lock: 2A's generator is then the only port writer.
+  out.generatorActive = generatorActive;
+  out.canEditPorts = !generatorActive;
+  if (generatorActive) {
+    out.canAutoPropose = false;
+    out.canClearPorts = false;
+  }
+  return out;
+}
+
+namespace {
+bool portBoxField(PortField field) { return field <= PortField::MaxZ; }
+}  // namespace
+
+PortFieldEdit withPortField(cryo::app::AppState& st, PlateControlIntent& intent, PortEnd end,
+                            PortField field, double valueMm) {
+  PortFieldEdit out;
+  PlatePortSelection ports = intent.ports ? *intent.ports
+                                          : PlatePortSelection{st.plate.channels.inlet,
+                                                               st.plate.channels.outlet};
+  std::optional<cryo::PortRegion>& port = end == PortEnd::Inlet ? ports.inlet : ports.outlet;
+  if (!port) return out;
+  // Spelled here, not through portEndName: the tests that link this file alone (results, region
+  // editor, plate panel) do not link port_placement_model.cpp.
+  const char* name = end == PortEnd::Inlet ? "inlet" : "outlet";
+  const auto reject = [&](std::string why) {
+    out.rejected = true;
+    out.message = std::move(why);
+    return out;
+  };
+  if (!std::isfinite(valueMm)) return reject(std::string("Enter a number for the ") + name + ".");
+  const double value = valueMm / 1000.0;
+  cryo::PortRegion next = *port;
+  if (auto* box = std::get_if<cryo::PortBox>(&next)) {
+    if (!portBoxField(field)) return reject(std::string("The ") + name + " is a box port.");
+    const int f = static_cast<int>(field);
+    const std::size_t axis = static_cast<std::size_t>(f % 3);
+    (f < 3 ? box->min : box->max)[axis] = value;
+    if (!(box->max[axis] > box->min[axis])) {
+      static constexpr const char* kAxis[3] = {"x", "y", "z"};
+      return reject(std::string("The ") + name + " " + kAxis[axis] + " max must be above its " +
+                    kAxis[axis] + " min.");
+    }
+  } else {
+    auto& sphere = std::get<cryo::PortSphere>(next);
+    if (portBoxField(field)) return reject(std::string("The ") + name + " is a sphere port.");
+    if (field == PortField::Radius) {
+      if (!(value > 0)) return reject(std::string("The ") + name + " radius must be above zero.");
+      sphere.radius = value;
+    } else {
+      sphere.center[static_cast<std::size_t>(static_cast<int>(field) -
+                                             static_cast<int>(PortField::CentreX))] = value;
+    }
+  }
+  if (samePortRegion(port, next)) return out;
+  st.markUserEdit(end == PortEnd::Inlet ? "Edit inlet port" : "Edit outlet port");
+  port = std::move(next);
+  intent.ports = std::move(ports);
+  out.applied = true;
+  return out;
+}
+
+PortFieldRejection portFieldRejection(const cryo::app::AppState& st, const PortFieldEdit& edit) {
+  return PortFieldRejection{edit.message, st.plateInputRevision, st.plate.channels.inlet,
+                            st.plate.channels.outlet};
+}
+
+void dropStalePortFieldRejection(std::optional<PortFieldRejection>& rejection,
+                                 const cryo::app::AppState& st) {
+  if (rejection && (rejection->plateInputRevision != st.plateInputRevision ||
+                    !samePortRegion(rejection->inlet, st.plate.channels.inlet) ||
+                    !samePortRegion(rejection->outlet, st.plate.channels.outlet)))
+    rejection.reset();
 }
 
 double defaultPouredValue(bool massBasis) { return massBasis ? 0.006 : 1e-5; }
@@ -1027,6 +1112,239 @@ const VoxelAdvisorCard& cachedVoxelAdvisorCard(VoxelAdvisorPresentationCache& ca
     cache.dismissedRevision = dismissedRevision;
   }
   return cache.card;
+}
+
+// --------------------------------------------------------------------------------------------
+// E18 / spec 2A (step 2A.4): the "Cold plate parameters" card.
+// --------------------------------------------------------------------------------------------
+namespace {
+
+using cryo::plate::ColdPlateField;
+using cryo::plate::ColdPlateSpec;
+
+std::string mmText(double metres) { return cryo::app::fmtMm(metres, 3); }
+
+const char* kSerpentineNotice =
+    "Serpentine plates solve on the Uniform grid: Adaptive does not qualify a multi-pass channel. "
+    "The pressure drop leaves out the turn losses and is a lower bound.";
+const char* kPortBandHint =
+    "The inlet and outlet are seal bands over the channel mouths, not bored ports: the copper "
+    "above them stays. Port diameter is recorded for the pressure-drop model and shapes no "
+    "geometry.";
+
+// The parser's error for a block this build cannot read, said truthfully for the plate in use:
+// the parser's sentence ends "the embedded mesh is used", which is false when the plate is the
+// procedural sample the design names (E18 ruling 39 (ii)) and when there is no plate at all.
+std::string readOnlyReason(const std::string& verbatim, bool hasMesh, bool plateIsSample) {
+  const nlohmann::ordered_json block = nlohmann::ordered_json::parse(verbatim, nullptr, false);
+  std::string error = cryo::plate::parseColdPlateSpec(block).error;
+  if (error.empty())
+    error = "The cold plate parameters cannot be read. They are kept unchanged and are read-only.";
+  if (!hasMesh || plateIsSample) {
+    const std::string tail = "; the embedded mesh is used.";
+    const std::size_t at = error.rfind(tail);
+    if (at != std::string::npos && at + tail.size() == error.size())
+      error = error.substr(0, at) +
+              (!hasMesh ? ". The design embeds no plate, so there is none to solve."
+                        : "; the procedural sample plate the design names is used.");
+  }
+  return error;
+}
+
+ColdPlateCardField numberField(ColdPlateField field, const char* label, double metres,
+                               std::string limits) {
+  ColdPlateCardField out;
+  out.field = field;
+  out.label = label;
+  out.unit = "mm";
+  out.value = metres * 1000.0;
+  out.digits = 3;
+  out.limits = std::move(limits);
+  return out;
+}
+
+}  // namespace
+
+ColdPlateCardPresentation coldPlateCardPresentation(const ColdPlateCardInput& input) {
+  using namespace cryo::plate;
+  ColdPlateCardPresentation out;
+  out.notice = input.notice;
+  out.portHint = kPortBandHint;
+  out.canDetach = true;
+  if (!input.block.spec.has_value()) {
+    out.readOnly = true;
+    out.readOnlyReason = readOnlyReason(input.block.verbatim, input.hasMesh, input.plateIsSample);
+    return out;
+  }
+  const ColdPlateSpec& stored = *input.block.spec;
+  const ColdPlateSpec& shown = input.draft.has_value() ? *input.draft : stored;
+  const bool serpentine = shown.pattern == ColdPlatePattern::Serpentine;
+  out.patternLabel = serpentine ? "Serpentine" : "Parallel bores";
+
+  const std::string minWall = mmText(kMinGeneratedWall);
+  const std::string maxExtent = "up to " + mmText(kMaxGeneratedExtent);
+  out.fields = {
+      numberField(ColdPlateField::LengthX, "Length", shown.lengthX,
+                  maxExtent + "; the channels (length less two end walls) at least " +
+                      mmText(kMinGeneratedChannelLength)),
+      numberField(ColdPlateField::WidthY, "Width", shown.widthY,
+                  maxExtent + "; side walls at least " + minWall),
+      numberField(ColdPlateField::HeightZ, "Height", shown.heightZ,
+                  maxExtent + "; the floor (height less channel depth and cover) at least " +
+                      minWall),
+      ColdPlateCardField{ColdPlateField::ChannelCount, "Channel count", "",
+                         static_cast<double>(shown.channelCount), 0,
+                         "at least 1, as many as the width holds with side walls of " + minWall,
+                         true, std::nullopt},
+      numberField(ColdPlateField::ChannelWidth, "Channel width", shown.channelWidth,
+                  "at least " + minWall),
+      numberField(ColdPlateField::ChannelDepth, "Channel depth", shown.channelDepth,
+                  "at least " + minWall),
+      numberField(ColdPlateField::FinThickness, "Fin thickness", shown.finThickness,
+                  "at least " + minWall + " with more than one channel"),
+      numberField(ColdPlateField::CoverThickness, "Cover thickness", shown.coverThickness,
+                  "at least " + minWall),
+      numberField(ColdPlateField::EndWall, "End wall", shown.endWall, "at least " + minWall),
+      numberField(ColdPlateField::PortDiameter, "Port diameter", shown.portDiameter,
+                  "above 0 mm"),
+  };
+  out.choices.push_back(ColdPlateCardChoice{ColdPlateField::InletEnd, "Inlet end",
+                                            {"x min end", "x max end"},
+                                            shown.inletEnd == ColdPlateInletEnd::XMax ? 1 : 0,
+                                            true});
+  // The first pass orders the passes of a serpentine; one pass is a straight channel.
+  if (serpentine && shown.channelCount > 1)
+    out.choices.push_back(ColdPlateCardChoice{ColdPlateField::FirstPass, "First pass",
+                                              {"y min side", "y max side"},
+                                              shown.firstPass == ColdPlateFirstPass::YMax ? 1 : 0,
+                                              true});
+
+  if (const std::optional<ColdPlateSpecError> error = validateColdPlateSpec(shown)) {
+    out.error = error->message;
+    out.errorField = error->field;
+    for (ColdPlateCardField& f : out.fields)
+      if (f.field == error->field) f.error = error->message;
+  } else {
+    const ColdPlateDerived derived = deriveColdPlate(shown);
+    if (shown.channelCount > 1) out.readouts.push_back({"Pitch", mmText(derived.pitch)});
+    out.readouts.push_back({"Floor", mmText(derived.floor)});
+    out.readouts.push_back({"Side wall", mmText(derived.sideWall)});
+    out.readouts.push_back({"Channel length", mmText(derived.channelLength)});
+    out.readouts.push_back({"Thinnest feature", mmText(derived.minFeature)});
+    // D-E18-4, spec 2C's one resolution rule: a feature needs kMinCellsAcross cells across it,
+    // and floorToTwoSigFigs(t / kMinCellsAcross) is the cell size that resolves it.
+    const double h = input.cellSize;
+    if (std::isfinite(h) && h > 0 &&
+        derived.minFeature < static_cast<double>(kMinCellsAcross) * h) {
+      out.twoCellHint =
+          "The thinnest feature, " + thinFeatureMmText(derived.minFeature, 3) +
+          " mm, spans fewer than " + std::to_string(kMinCellsAcross) + " cells of " +
+          thinFeatureMmText(h, 3) + " mm. Cells of " +
+          thinFeatureMmText(floorToTwoSigFigs(derived.minFeature / kMinCellsAcross), 3) +
+          " mm or smaller resolve it.";
+    }
+    out.showRegenerate = !input.draft.has_value() && !input.plateMatchesParameters &&
+                         !validateColdPlateSpec(stored).has_value();
+  }
+  if (input.adaptive)
+    out.adaptiveCellNote =
+        "Adaptive refines down to " + thinFeatureMmText(input.cellSize, 3) +
+        " mm but can keep coarser cells at a wall, so a run can still report a thin feature "
+        "this card does not.";
+  if (serpentine) out.serpentineNotice = kSerpentineNotice;
+  out.voidRefusal = input.voidRefusal;
+  return out;
+}
+
+ColdPlateSpec withColdPlateField(const ColdPlateSpec& spec, ColdPlateField field,
+                                 double displayValue) {
+  ColdPlateSpec out = spec;
+  const double metres = displayValue / 1000.0;
+  switch (field) {
+    case ColdPlateField::LengthX: out.lengthX = metres; break;
+    case ColdPlateField::WidthY: out.widthY = metres; break;
+    case ColdPlateField::HeightZ: out.heightZ = metres; break;
+    case ColdPlateField::ChannelWidth: out.channelWidth = metres; break;
+    case ColdPlateField::ChannelDepth: out.channelDepth = metres; break;
+    case ColdPlateField::FinThickness: out.finThickness = metres; break;
+    case ColdPlateField::CoverThickness: out.coverThickness = metres; break;
+    case ColdPlateField::EndWall: out.endWall = metres; break;
+    case ColdPlateField::PortDiameter: out.portDiameter = metres; break;
+    case ColdPlateField::ChannelCount: {
+      // Validation names what is wrong with the count; here it only becomes an int.
+      const double v = std::isfinite(displayValue) ? std::round(displayValue) : 0.0;
+      constexpr double lo = static_cast<double>(std::numeric_limits<int>::min());
+      constexpr double hi = static_cast<double>(std::numeric_limits<int>::max());
+      out.channelCount = static_cast<int>(std::clamp(v, lo, hi));
+      break;
+    }
+    default: break;  // version, pattern and the two choices are not numeric fields
+  }
+  return out;
+}
+
+ColdPlateSpec withColdPlateChoice(const ColdPlateSpec& spec, ColdPlateField field, int option) {
+  ColdPlateSpec out = spec;
+  if (field == ColdPlateField::InletEnd)
+    out.inletEnd = option == 1 ? cryo::plate::ColdPlateInletEnd::XMax
+                               : cryo::plate::ColdPlateInletEnd::XMin;
+  else if (field == ColdPlateField::FirstPass)
+    out.firstPass = option == 1 ? cryo::plate::ColdPlateFirstPass::YMax
+                                : cryo::plate::ColdPlateFirstPass::YMin;
+  return out;
+}
+
+std::string coldPlateBlockText(const std::optional<cryo::app::ColdPlateGeneratorBlock>& block) {
+  if (!block) return {};
+  if (block->spec) return cryo::plate::writeColdPlateSpec(*block->spec).dump();
+  return block->verbatim;
+}
+
+void dropStaleColdPlateDraft(ColdPlateCardDraft& draft,
+                             const std::optional<cryo::app::ColdPlateGeneratorBlock>& block) {
+  if (draft.spec && (!block || !block->spec || coldPlateBlockText(block) != draft.blockText))
+    draft = ColdPlateCardDraft{};
+}
+
+std::optional<ColdPlateSpec> coldPlateEditBase(
+    const ColdPlateCardDraft& draft,
+    const std::optional<cryo::app::ColdPlateGeneratorBlock>& block) {
+  if (!block || !block->spec) return std::nullopt;
+  if (draft.spec && draft.blockText == coldPlateBlockText(block)) return draft.spec;
+  return block->spec;
+}
+
+void recordColdPlateEdit(ColdPlateCardDraft& draft,
+                         const std::optional<cryo::app::ColdPlateGeneratorBlock>& block,
+                         const ColdPlateSpec& attempted, bool refused) {
+  if (refused) {
+    draft.spec = attempted;
+    draft.blockText = coldPlateBlockText(block);
+  } else {
+    draft = ColdPlateCardDraft{};
+  }
+}
+
+ColdPlateEditOutcome coldPlateEditOutcome(
+    const std::optional<cryo::app::ColdPlateGeneratorBlock>& block,
+    const ColdPlateSpec& attempted) {
+  if (!block || !block->spec) return ColdPlateEditOutcome::Apply;
+  const ColdPlateSpec& stored = *block->spec;
+  constexpr double kSameLength = 1e-12;  // one picometre, the generator's limit slack
+  const auto same = [&](double a, double b) {
+    return a == b || std::abs(a - b) <= kSameLength;
+  };
+  const bool unchanged =
+      attempted.version == stored.version && attempted.pattern == stored.pattern &&
+      attempted.channelCount == stored.channelCount && attempted.inletEnd == stored.inletEnd &&
+      attempted.firstPass == stored.firstPass && same(attempted.lengthX, stored.lengthX) &&
+      same(attempted.widthY, stored.widthY) && same(attempted.heightZ, stored.heightZ) &&
+      same(attempted.channelWidth, stored.channelWidth) &&
+      same(attempted.channelDepth, stored.channelDepth) &&
+      same(attempted.finThickness, stored.finThickness) &&
+      same(attempted.coverThickness, stored.coverThickness) &&
+      same(attempted.endWall, stored.endWall) && same(attempted.portDiameter, stored.portDiameter);
+  return unchanged ? ColdPlateEditOutcome::Unchanged : ColdPlateEditOutcome::Apply;
 }
 
 }  // namespace cryostudio::ui

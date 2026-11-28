@@ -6,6 +6,7 @@
 //      (scanning validation/golden/**/*.json for warningCodes[] and warnings[].code);
 //   4. for the codes that carry an explicit severity in a golden, that (code, severity) pair
 //      is a registered pair (membership test).
+//   5. the E18/2C thin-feature codes register at their D-E18-4 severities (spec 2C test 8).
 // ============================================================================================
 #include <exception>
 #include <filesystem>
@@ -100,6 +101,17 @@ static void run() {
   check(!isRegisteredWarning("CORRELATION_RANGE", WarningSeverity::Critical),
         "CORRELATION_RANGE is info-only, critical must be rejected");
   check(!isRegisteredCode("NOT_A_REAL_CODE"), "unknown code must not register");
+
+  // E18 / spec 2C acceptance test 8: the three thin-feature pairs (D-E18-4) register, and a
+  // wrong severity is rejected.
+  check(isRegisteredWarning("THIN_FEATURE_LOST", WarningSeverity::Warning),
+        "THIN_FEATURE_LOST/warning registers");
+  check(isRegisteredWarning("THIN_FEATURE_UNRESOLVED", WarningSeverity::Warning),
+        "THIN_FEATURE_UNRESOLVED/warning registers");
+  check(isRegisteredWarning("THIN_FEATURE_CHECK_SKIPPED", WarningSeverity::Info),
+        "THIN_FEATURE_CHECK_SKIPPED/info registers");
+  check(!isRegisteredWarning("THIN_FEATURE_LOST", WarningSeverity::Critical),
+        "THIN_FEATURE_LOST is warning-only, critical must be rejected");
 }
 
 int main() {

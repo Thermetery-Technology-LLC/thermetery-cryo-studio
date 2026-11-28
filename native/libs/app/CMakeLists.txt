@@ -13,7 +13,10 @@
 add_library(cryo_app_headers INTERFACE)
 target_include_directories(cryo_app_headers INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(cryo_app_headers INTERFACE cryo_core_headers cryo_props_headers)
+# E18 2A.2: app_state.hpp holds the persisted plate.generator block as a
+# cryo::plate::ColdPlateSpec (spec 2A's data model), so the plate headers are part of the app's
+# public interface (headers only; the library link stays PRIVATE below).
+target_link_libraries(cryo_app_headers INTERFACE cryo_core_headers cryo_props_headers cryo_plate_headers)
 
 # --------------------------------------------------------------------------------------------
 # cryo_app (N5.0) — STATIC. Sources land per module (EXISTS-guarded, plate-skeleton idiom) so
@@ -24,10 +27,13 @@ foreach(_s
     graph_types   # PART_PORTS/defaultPartData/kindOf tables ([F], with the contract headers)
     condenser_thermal # pure condenser editor state machine (web domain mirror)
     units         # src/ui/units.ts port (display-only conversions + en-US formatting)
+    csv_format    # E17 1C.2: the one CSV writer (dependency-free, beside units)
+    run_record    # E18 2E.1: run history records, deltas, run_records CSV, .cryoruns sidecar
     demos         # src/store/demos.ts port (2 canned designs, verbatim)
     compile       # src/domain/graph/compile.ts port (error strings verbatim — test contract)
     graph_io      # DesignFile-document graph reification + patch-back (document-preserving)
     app_state     # application state transitions and persistence composition
+    edit_history  # E17 1B.1: DocumentHistory (one undo history for the whole design)
     geometry_document # native embedded geometry and revision-aware component identities
     project_file_io # encode-before-write, atomic native project file replacement
     plate_document_patch # ownership-aware persisted plate merge
@@ -81,11 +87,12 @@ target_include_directories(cryo_app
 target_include_directories(cryo_app PRIVATE "${CMAKE_SOURCE_DIR}/libs/core/src")
 # cryo_plate (COOLPROP-free) supplies the N7 load-map presets (cryo::plate::loadPresets) that
 # the loadmap module's applyPreset consumes — the same engine/plate → UI dependency the web
-# LoadMapEditor.tsx has. PRIVATE: cryo_app's public headers do not expose any cryo_plate type
-# (applyPreset returns cryo/types.hpp rects), so the dependency stays a link/compile detail —
-# downstream consumers link cryo_plate.a (resolving loadPresets) without inheriting its headers.
+# LoadMapEditor.tsx has. The library link is PRIVATE, so downstream consumers link cryo_plate.a
+# (resolving loadPresets) as a link detail. One cryo_plate type is public since E18 2A.2:
+# app_state.hpp's ColdPlateGeneratorBlock holds a cryo::plate::ColdPlateSpec, so the plate
+# HEADERS (cryo_plate_headers, include path only) are PUBLIC.
 target_link_libraries(cryo_app
-  PUBLIC cryo_core cryo_props_headers
+  PUBLIC cryo_core cryo_props_headers cryo_plate_headers
   PRIVATE nlohmann_json cryo_plate)
 cryo_target_warnings(cryo_app)
 cryo_fp_strict(cryo_app)
@@ -99,7 +106,10 @@ if(CRYO_BUILD_TESTS)
   set(_app_test_env "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
   foreach(_t
-      graph_types condenser_thermal units demos compile graph_io engine_coordinator app_state geometry_document project_file_io
+      graph_types condenser_thermal units csv_format demos compile graph_io engine_coordinator app_state geometry_document document_revision project_file_io
+      edit_history                      # E17 1B.1: the document undo history
+      run_record                        # E18 2E.1: run history records and the sidecar
+      cold_plate_state                  # E18 2A.3: create, apply and carry (spec 2A test 4)
       result_presentation plate_channel_context ph_scale
       builder_layout builder_interaction plate_material plate_geometry plate_field_view plate_backend_contract loadmap
       voxel_advisor                     # E14 (D-E14-24)
@@ -133,12 +143,13 @@ if(CRYO_BUILD_TESTS)
     target_link_libraries(app_loadmap_test PRIVATE cryo_plate)
   endif()
 
-  # E9/α (D-E9-6): the plate-material test gates the compiled presets against the SHARED
-  # provenance manifest via CRYO_PLATE_MATERIALS_MANIFEST (the CRYO_CONTACT_MANIFEST env
-  # convention; reaches src/ exactly like the contact-materials gate).
+  # E9/α (D-E9-6): the plate-material test gates the compiled presets against the native-owned
+  # provenance manifest native/tests/fixtures/plateMaterials.json via
+  # CRYO_PLATE_MATERIALS_MANIFEST (the CRYO_CONTACT_MANIFEST env convention). E17 W2 copied it
+  # from the frozen web file on 2026-11-24; the web keeps its own copy and nothing here reads src/.
   if(TARGET app_plate_material_test)
     set_tests_properties("app::plate_material" PROPERTIES
-      ENVIRONMENT "${_app_test_env};CRYO_PLATE_MATERIALS_MANIFEST=${CMAKE_SOURCE_DIR}/../src/domain/plate/plateMaterials.parity.json")
+      ENVIRONMENT "${_app_test_env};CRYO_PLATE_MATERIALS_MANIFEST=${CRYO_NATIVE_FIXTURES_DIR}/plateMaterials.json")
   endif()
 
   # D-V4-2 (v0.4 review lens-2 MINOR-1): the app_state test pins the design-file reader's
@@ -149,5 +160,14 @@ if(CRYO_BUILD_TESTS)
   endif()
   if(TARGET app_geometry_document_test)
     target_link_libraries(app_geometry_document_test PRIVATE cryo_plate)
+  endif()
+  # E18 2A.3: the cold-plate state test calls generateColdPlate and generateSamplePlate directly.
+  if(TARGET app_cold_plate_state_test)
+    target_link_libraries(app_cold_plate_state_test PRIVATE cryo_plate)
+  endif()
+  # E18 2B.3: the port-probe cases build their meshes with cryo::plate::generateWaterblockMesh and
+  # check the probed boxes through cryo::plate::resolveChannelPorts on a voxelized plate.
+  if(TARGET app_plate_geometry_test)
+    target_link_libraries(app_plate_geometry_test PRIVATE cryo_plate)
   endif()
 endif()

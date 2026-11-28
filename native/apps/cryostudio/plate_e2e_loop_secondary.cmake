@@ -89,13 +89,21 @@ if(NOT "${err3}" MATCHES "run-plate-loop: Coolant INCOMP::MCA-28%: the chiller s
   message(FATAL_ERROR "plate_e2e_loop_secondary: the refusal does not name COOLANT_BELOW_FREEZE first:\n${err3}")
 endif()
 # The loop-station ceiling REMAP arm (swarm review (4)): the same design with library IPA (300 K
-# validity ceiling, dome-less) puts the 200 W wall above the ceiling, so the station must carry
-# exactly ONE COOLANT_TABLE_CEILING and none of the dome-referenced SP_* rows — the positive half
-# of remapLoopCoolantWarnings, which the functional MCA demos never reach.
+# validity ceiling, dome-less) and each body raised from 100 W to 300 W puts the wall above the
+# ceiling, so the station must carry exactly ONE COOLANT_TABLE_CEILING and none of the
+# dome-referenced SP_* rows — the positive half of remapLoopCoolantWarnings, which the functional
+# MCA demos never reach. E18 2D.6: under the 2D duct and entrance model (e7-sp-native-1.0.0) the
+# 200 W IPA station peaks at 298.15 K (die), under the ceiling, so the arm raises the load (the
+# spec 2D rule for the ceiling fixture); at 600 W the peak wall is 340.81 K (2026-11-24, Linux).
 file(READ "${FIXTURE}" ipaSrc)  # fresh: the freeze arm above rewrote `design`
 string(REPLACE "\"kind\": \"incomp\",\n        \"name\": \"MCA\",\n        \"massFraction\": 0.28" "\"kind\": \"library\",\n        \"name\": \"IPA\"" ipaDesign "${ipaSrc}")
 if(ipaDesign STREQUAL ipaSrc)
   message(FATAL_ERROR "plate_e2e_loop_secondary: the IPA remap arm did not rewrite the fluid")
+endif()
+set(ipaFluidOnly "${ipaDesign}")
+string(REPLACE "\"power\": 100," "\"power\": 300," ipaDesign "${ipaFluidOnly}")
+if(ipaDesign STREQUAL ipaFluidOnly)
+  message(FATAL_ERROR "plate_e2e_loop_secondary: the IPA remap arm did not raise the body power")
 endif()
 set(ipa "${OUT1}.ipa.design.json")
 file(WRITE "${ipa}" "${ipaDesign}")

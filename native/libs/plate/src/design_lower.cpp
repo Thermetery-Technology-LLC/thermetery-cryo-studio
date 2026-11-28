@@ -5,7 +5,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
+#include <utility>
 
+#include "cryo/plate/cold_plate_generator.hpp"  // E18 2A.2: plate.generator regeneration
 #include "cryo/plate/sample.hpp"  // generateSamplePlate
 #include "cryo/plate/stl.hpp"
 #include "json_adapters.hpp"
@@ -214,6 +217,12 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   }
   std::vector<TriangleMesh> embeddedComponents;
   std::vector<int> embeddedHidden;
+  // E18 2A.7 (F1-gen-ports-stored): the port bands a readable plate.generator block derives, set
+  // when the plate solved here is the one that block builds (regenerated below, or embedded direct
+  // geometry byte-equal to it). They replace the stored channels.inlet / .outlet, exactly as
+  // AppState::loadDesign adopts them, so the app and the CLI solve the same ports.
+  std::optional<std::pair<PortBox, PortBox>> derivedPorts;
+  bool embeddedDirect = false;
   const bool hasEmbedded = plateDocument.is_object() && plateDocument.contains("geometry");
   if (hasEmbedded) {
     const auto& geometry = plateDocument["geometry"];
@@ -285,6 +294,7 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
           out.error = "Direct project geometry cannot resolve imported source-body component indices."; return out;
         }
         input.mesh = std::move(raw);
+        embeddedDirect = true;
       }
       if (input.mesh.positions.empty()) { out.error = "Embedded geometry has no visible plate components."; return out; }
     }
@@ -300,6 +310,41 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
     // Embedded geometry above is authoritative, including native procedural meshes.
   } else if (meshName == kSampleMeshName && !hasEmbedded) {
     input.mesh = generateSamplePlate();
+  } else if (!hasEmbedded && plateDocument.is_object() && plateDocument.contains("generator")) {
+    // E18 / spec 2A (2A.2): a parametric cold plate saved without its mesh (a web save drops
+    // plate.geometry) is regenerated from its parameters, exactly as AppState::loadDesign does.
+    // Like the sample sentinel it wins over a mesh override: the parameters are the design's
+    // geometry. A block this build cannot read as version 1, or parameters that cannot be
+    // generated, refuse with a named error rather than solving some other plate.
+    const ColdPlateSpecParse parsed = parseColdPlateSpec(plateDocument["generator"]);
+    if (!parsed.spec.has_value()) {
+      // The version is named from its JSON text, not converted: an unsigned value above
+      // LLONG_MAX would wrap through get<long long>() and name a negative version. (The parser's
+      // own error is not reused: it ends "the embedded mesh is used", which is false here.)
+      const auto& block = plateDocument["generator"];
+      const bool otherVersion = block.is_object() && block.contains("version") &&
+          block["version"].is_number_integer() &&
+          block["version"].dump() != std::to_string(kColdPlateSpecVersion);
+      out.error = otherVersion
+          ? "Design plate.generator is version " + block["version"].dump() +
+                ", which this build cannot read (it reads version " +
+                std::to_string(kColdPlateSpecVersion) +
+                "), and the design embeds no plate geometry to solve instead."
+          : std::string("Design plate.generator cannot be read as version 1 cold plate parameters, "
+                        "and the design embeds no plate geometry to solve instead.");
+      return out;
+    }
+    GeneratedColdPlate generated = generateColdPlate(*parsed.spec);
+    if (!generated.ok()) {
+      out.error = "Design plate.generator cannot be generated: " + generated.error->message +
+                  " The design embeds no plate geometry to solve instead.";
+      return out;
+    }
+    if (std::any_of(plate.sourceBodies.begin(), plate.sourceBodies.end(), [](const auto& body) { return body.component.has_value(); })) {
+      out.error = "Generated plate geometry cannot resolve imported source-body component indices."; return out;
+    }
+    derivedPorts = std::make_pair(generated.inlet, generated.outlet);
+    input.mesh = std::move(generated.mesh);
   } else if (meshOverride.has_value()) {
     input.mesh = std::move(*meshOverride);
   } else if (meshName.empty()) {
@@ -313,6 +358,15 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
                 "the geometry — the native standalone otherwise rebuilds only the procedural "
                 "sample plate).";
     return out;
+  }
+
+  if (embeddedDirect && plateDocument.contains("generator")) {
+    const ColdPlateSpecParse parsed = parseColdPlateSpec(plateDocument["generator"]);
+    if (parsed.spec.has_value()) {
+      const GeneratedColdPlate generated = generateColdPlate(*parsed.spec);
+      if (generated.ok() && generated.mesh.positions == input.mesh.positions)
+        derivedPorts = std::make_pair(generated.inlet, generated.outlet);
+    }
   }
 
   // --- scalar plate fields (file value, else web default) ------------------------------------
@@ -375,7 +429,11 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   // must lower with channels ABSENT (and must not hard-error on unresolvable channel fields the
   // web ignores). Without the `!= Bath` guard a bath design would attach a stale ChannelFlowSpec
   // and diverge from AppState::plateInput() (which excludes channels in bath mode).
-  const auto& ui = design.channelsUI();
+  DesignFile::ChannelsUIView ui = design.channelsUI();
+  if (derivedPorts.has_value()) {  // E18 2A.7: a generated plate's ports are the derived bands
+    ui.inlet = PortRegion{derivedPorts->first};
+    ui.outlet = PortRegion{derivedPorts->second};
+  }
   if (input.wettedMode != WettedMode::FloodedPool && input.wettedMode != WettedMode::Bath &&
       ui.enabled && ui.inlet.has_value() && ui.outlet.has_value()) {
     if (ui.phase == ChannelPhase::SinglePhase) {

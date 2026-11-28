@@ -1,13 +1,22 @@
 #include "ui/platelab/plate_panel_model.hpp"
 
+#include <array>
+#include <cmath>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
+#include <variant>
+#include <vector>
 
 #include "cryo/app/app_state.hpp"  // E12ε F7 — the warning-only footprint's save→reload round trip
 #include "cryo/coolant_table.hpp"  // E15: coolantLibrary() — the bath-parity default-label pin
+#include "cryo/plate/cold_plate_generator.hpp"  // E18 2A.4: test 7
 #include "cryo/plate/contact_materials.hpp"
+#include "cryo/plate/voxelize.hpp"  // E17 1D.9: MAX_TOTAL_CELLS / MAX_SOLID_CELLS, the active caps
+
+#include <nlohmann/json.hpp>
 #include "ui/platelab/plate_lab_view_model.hpp"
 
 namespace {
@@ -70,6 +79,11 @@ int main() {
             meshUnitFactor(MeshUnit::Mm) == 0.001 && meshUnitFactor(MeshUnit::Inch) == 0.0254 &&
             meshUnitFactor(MeshUnit::M) == 1.0,
         "mesh-unit labels and factors are pinned");
+  // 1D test 6: the facts the user guides state about the STL units combo and the load face.
+  check(meshUnitFactor(MeshUnit::Inch) == 0.0254 && meshUnitFactor(MeshUnit::Mm) == 0.001 &&
+            std::string(meshUnitLabel(MeshUnit::Mm)) == "mm (typical CAD export)" &&
+            std::string(loadFaceLabel(LoadFace::NegY)) == "-y",
+        "1D test 6: inch factor 0.0254, mm factor 0.001 labelled \"mm (typical CAD export)\", load face NegY labelled \"-y\"");
   check(std::string(wettedHelp(cryo::WettedMode::FloodedPool)) ==
             "Flooded pool-boiling evaporator: pool-boiling below the liquid level, vapor space above.",
         "wetted help is pinned");
@@ -1283,6 +1297,541 @@ int main() {
     check(sourceBodyComponentNote(tagPlate, 0).has_value(),
           "a cleared import leaves the tagged body unresolved");
   }
+  // ---- E18 2B.5, spec 2B acceptance test 9: the typed port-field reducer -----------------------
+  {
+    using cryostudio::ui::PortEnd;
+    const auto boxOf = [](const std::optional<cryo::PortRegion>& r) {
+      return std::get<cryo::PortBox>(*r);
+    };
+    // The panel's epilogue: reduce the intent against the post-blur state and publish it.
+    const auto publish = [](cryo::app::AppState& s, const PlateControlIntent& in) {
+      const auto t = reducePlateControlIntent(plateControlSnapshot(s.plate), in);
+      if (t.changed) applyPlateControlSnapshot(s.plate, t.next);
+      if (t.changed) s.markPlateInputChanged();
+      return t.changed;
+    };
+    cryo::app::AppState st;
+    st.plate.channels.enabled = true;
+    st.plate.channels.inlet = cryo::PortBox{{0.003, 0, 0}, {0.005, 0.02, 0.008}};
+    st.plate.channels.outlet = cryo::PortBox{{0.056, 0, 0}, {0.0585, 0.02, 0.008}};
+    st.beginPlateEdit();
+    (void)st.commitPlateEdit();
+    const auto depth0 = st.editHistoryStats().undoDepth;
+    const auto inlet0 = st.plate.channels.inlet;
+
+    // inlet x max = 7 mm: stores 7.0 / 1000.0 exactly, one mark, one undo step.
+    st.beginPlateEdit();
+    PlateControlIntent intent;
+    const auto first = withPortField(st, intent, PortEnd::Inlet, PortField::MaxX, 7.0);
+    check(first.applied && !first.rejected && intent.ports && intent.ports->inlet &&
+              boxOf(intent.ports->inlet).max[0] == 7.0 / 1000.0,
+          "2B.5 test 9: x max = 7 mm goes into intent.ports as 7.0/1000.0 exactly");
+    check(intent.ports && samePortRegion(intent.ports->outlet, st.plate.channels.outlet),
+          "2B.5 test 9: the other port rides through unchanged");
+    check(st.hasPendingUserEdit(), "2B.5: withPortField marks the open transaction");
+    check(publish(st, intent) && boxOf(st.plate.channels.inlet).max[0] == 7.0 / 1000.0 &&
+              boxOf(st.plate.channels.inlet).min[0] == 0.003,
+          "2B.5 test 9: the published inlet stores 7.0/1000.0 exactly");
+    check(st.commitPlateEdit() && st.editHistoryStats().undoDepth == depth0 + 1 &&
+              st.undoLabel() == "Edit inlet port",
+          "2B.5: one committed typed field is exactly one undo step, \"Edit inlet port\"");
+    st.beginPlateEdit();
+    check(!st.commitPlateEdit() && st.editHistoryStats().undoDepth == depth0 + 1,
+          "2B.5: an idle frame after the field adds no step");
+
+    // x max = 2 mm on a box with x min 3 mm: refused, nothing changes, nothing is marked.
+    const auto stored = st.plate.channels.inlet;
+    const auto revision = st.plateInputRevision;
+    st.beginPlateEdit();
+    PlateControlIntent refusedIntent;
+    const auto second = withPortField(st, refusedIntent, PortEnd::Inlet, PortField::MaxX, 2.0);
+    check(second.rejected && !second.applied &&
+              second.message == "The inlet x max must be above its x min.",
+          "2B.5 test 9: x max = 2 mm under x min 3 mm flags the field: " + second.message);
+    check(!refusedIntent.ports && !st.hasPendingUserEdit() && !publish(st, refusedIntent) &&
+              st.plateInputRevision == revision && samePortRegion(st.plate.channels.inlet, stored),
+          "2B.5 test 9: the refused value leaves the region unchanged and marks nothing");
+    check(!st.commitPlateEdit() && st.editHistoryStats().undoDepth == depth0 + 1,
+          "2B.5: a refused field pushes no undo step");
+    PlateControlIntent equalIntent;
+    check(!withPortField(st, equalIntent, PortEnd::Inlet, PortField::MaxX, 7.0).applied &&
+              !equalIntent.ports,
+          "2B.5: a field committed at its stored value is a no-op");
+    check(withPortField(st, equalIntent, PortEnd::Inlet, PortField::MinX, 7.0).rejected &&
+              withPortField(st, equalIntent, PortEnd::Inlet, PortField::MaxX,
+                            std::numeric_limits<double>::quiet_NaN()).rejected &&
+              !equalIntent.ports,
+          "2B.5: min = max and a non-finite value are refused");
+
+    // 2B.5 review: the card keeps the refusal while the ports are those it was refused against,
+    // and drops it once they change by any route, not only an accepted field.
+    std::optional<cryostudio::ui::PortFieldRejection> shown =
+        cryostudio::ui::portFieldRejection(st, second);
+    cryostudio::ui::dropStalePortFieldRejection(shown, st);
+    check(shown && shown->message == "The inlet x max must be above its x min.",
+          "2B.5: the refusal stays while nothing has changed");
+
+    // Undo restores the region before the typed edit.
+    check(st.undoPlateEdit() && samePortRegion(st.plate.channels.inlet, inlet0),
+          "2B.5: undo restores the port before the typed edit");
+    cryostudio::ui::dropStalePortFieldRejection(shown, st);
+    check(!shown, "2B.5: Ctrl+Z drops the refusal the restored port no longer matches");
+    {
+      // A port written without the revision moving (any route that changes the stored port).
+      shown = cryostudio::ui::portFieldRejection(st, second);
+      const auto keepInlet = st.plate.channels.inlet;
+      st.plate.channels.inlet = cryo::PortBox{{0.001, 0, 0}, {0.002, 0.02, 0.008}};
+      cryostudio::ui::dropStalePortFieldRejection(shown, st);
+      check(!shown, "2B.5: a changed stored port drops the refusal");
+      st.plate.channels.inlet = keepInlet;
+      // A design or preset load advances the plate revision.
+      shown = cryostudio::ui::portFieldRejection(st, second);
+      st.markPlateInputChanged();
+      cryostudio::ui::dropStalePortFieldRejection(shown, st);
+      check(!shown, "2B.5: a plate revision change drops the refusal");
+    }
+
+    // Two fields committed in one frame are one step; the second edits the first's result.
+    st.beginPlateEdit();
+    PlateControlIntent both;
+    check(withPortField(st, both, PortEnd::Outlet, PortField::MinY, 5.0).applied &&
+              withPortField(st, both, PortEnd::Outlet, PortField::MaxY, 15.0).applied &&
+              boxOf(both.ports->outlet).min[1] == 5.0 / 1000.0 &&
+              boxOf(both.ports->outlet).max[1] == 15.0 / 1000.0,
+          "2B.5: a second field in the same frame edits intent.ports");
+    (void)publish(st, both);
+    const auto depthBoth = st.editHistoryStats().undoDepth;
+    check(st.commitPlateEdit() && st.editHistoryStats().undoDepth == depthBoth + 1 &&
+              st.undoLabel() == "Edit outlet port",
+          "2B.5: one frame's typed fields are one step");
+
+    // Sphere ports (old files): centre and radius fields; box fields refuse.
+    st.plate.channels.inlet = cryo::PortSphere{{0.003, 0.01, 0.004}, 0.001};
+    PlateControlIntent sphereIntent;
+    const auto radius = withPortField(st, sphereIntent, PortEnd::Inlet, PortField::Radius, 1.5);
+    check(radius.applied && std::get<cryo::PortSphere>(*sphereIntent.ports->inlet).radius ==
+                                1.5 / 1000.0,
+          "2B.5: a sphere radius field");
+    PlateControlIntent sphereRefused;
+    check(withPortField(st, sphereRefused, PortEnd::Inlet, PortField::Radius, 0.0).rejected &&
+              withPortField(st, sphereRefused, PortEnd::Inlet, PortField::MaxX, 9.0).rejected &&
+              !sphereRefused.ports,
+          "2B.5: a zero radius and a box field on a sphere port are refused");
+    check(withPortField(st, sphereRefused, PortEnd::Inlet, PortField::CentreZ, 5.0).applied &&
+              std::get<cryo::PortSphere>(*sphereRefused.ports->inlet).center[2] == 5.0 / 1000.0,
+          "2B.5: a sphere centre field");
+    st.plate.channels.outlet.reset();
+    PlateControlIntent none;
+    const auto missing = withPortField(st, none, PortEnd::Outlet, PortField::MaxX, 9.0);
+    check(!missing.applied && !missing.rejected && !none.ports,
+          "2B.5: an end without a port is untouched");
+  }
+
+  // ---- E18 2B.5, spec 2B acceptance test 10: the generator lock ---------------------------------
+  {
+    cryo::app::PlateChannelsUI channels;
+    channels.enabled = true;
+    // emplace, not assignment: GCC 16.1 with -Werror=maybe-uninitialized (2026-11-25) rejects an
+    // assignment into a disengaged optional<PortRegion> (a false positive in <variant>).
+    channels.inlet.emplace(cryo::PortBox{{0.0015, 0, 0}, {0.004, 0.02, 0.008}});
+    channels.outlet.emplace(cryo::PortBox{{0.056, 0, 0}, {0.0585, 0.02, 0.008}});
+    const auto fields = [](const ChannelsCardPresentation& p) {
+      return std::array<bool, 11>{p.isFlooded, p.isBath, p.isSinglePhase, p.isSupercritical,
+                                  p.showMissingMeshHint, p.showSourceMissingHint,
+                                  p.showChannelMarchFields, p.showTwoPhaseSourceFields,
+                                  p.canAutoPropose, p.canClearPorts,
+                                  p.showPortsIncompleteWarning};
+    };
+    const auto byDefault =
+        channelsCardPresentation(cryo::WettedMode::InternalChannels, channels, true, false);
+    // Today's output for this card (the pre-2B.5 rules): two-phase from cycle with no cycle.
+    check(fields(byDefault) == std::array<bool, 11>{false, false, false, false, false, true, true,
+                                                    false, true, true, false},
+          "2B.5 test 10: the default argument keeps every existing field");
+    check(byDefault.canEditPorts && !byDefault.generatorActive,
+          "2B.5 test 10: by default canEditPorts is true");
+    const auto unlocked = channelsCardPresentation(cryo::WettedMode::InternalChannels, channels,
+                                                   true, false, false);
+    check(fields(unlocked) == fields(byDefault) && unlocked.canEditPorts,
+          "2B.5: an explicit false equals the default");
+    const auto locked = channelsCardPresentation(cryo::WettedMode::InternalChannels, channels,
+                                                 true, false, true);
+    check(locked.generatorActive && !locked.canAutoPropose && !locked.canClearPorts &&
+              !locked.canEditPorts,
+          "2B.5 test 10: an active generator disables Auto-propose, Clear and the typed fields");
+    auto expected = fields(byDefault);
+    expected[8] = expected[9] = false;
+    check(fields(locked) == expected,
+          "2B.5: the lock changes only the port writers");
+    check(std::string(cryostudio::ui::kPortGeneratorLockTooltip) ==
+              "Detach the generator to edit ports",
+          "2B.5: the lock tooltip text");
+  }
+
+  {
+    // E18 / spec 2A acceptance test 7, "Card presentation" (step 2A.4): coldPlateCardPresentation
+    // on the default spec, on finThickness 0, and on finThickness 0.75 mm at 0.5 mm cells.
+    using cryo::plate::ColdPlateField;
+    using cryo::plate::ColdPlatePattern;
+    const cryo::plate::ColdPlateSpec spec = cryo::plate::defaultColdPlateSpec(ColdPlatePattern::Parallel);
+    const auto readout = [](const ColdPlateCardPresentation& p, const std::string& label) {
+      for (const auto& r : p.readouts) if (r.label == label) return r.value;
+      return std::string("(absent)");
+    };
+    const auto fieldOf = [](const ColdPlateCardPresentation& p, ColdPlateField f) {
+      for (const auto& x : p.fields) if (x.field == f) return x;
+      return ColdPlateCardField{};
+    };
+    ColdPlateCardInput input;
+    input.block = cryo::app::ColdPlateGeneratorBlock{spec, {}};
+    input.cellSize = 0.5e-3;
+    const ColdPlateCardPresentation card = coldPlateCardPresentation(input);
+    check(card.title == "Cold plate parameters" && !card.readOnly && card.patternLabel == "Parallel bores",
+          "2A.4 test 7: the default Parallel card is editable");
+    check(readout(card, "Pitch") == "6 mm" && readout(card, "Floor") == "3 mm" &&
+              readout(card, "Side wall") == "7 mm",
+          "2A.4 test 7: readouts are pitch 6 mm, floor 3 mm, side wall 7 mm — " + readout(card, "Pitch") +
+              ", " + readout(card, "Floor") + ", " + readout(card, "Side wall"));
+    check(readout(card, "Channel length") == "70 mm" && readout(card, "Thinnest feature") == "2 mm",
+          "2A.4: channel length and the thinnest feature read out");
+    check(!card.error && !card.twoCellHint && !card.serpentineNotice && !card.showRegenerate &&
+              card.canDetach && !card.voidRefusal,
+          "2A.4 test 7: the default spec shows no error and no hint");
+    check(card.fields.size() == 10 && card.fields[0].label == "Length" && card.fields[0].unit == "mm" &&
+              card.fields[0].value == 80.0 && fieldOf(card, ColdPlateField::ChannelCount).unit.empty() &&
+              fieldOf(card, ColdPlateField::ChannelCount).digits == 0 &&
+              fieldOf(card, ColdPlateField::ChannelCount).value == 8.0 &&
+              fieldOf(card, ColdPlateField::CoverThickness).value == 3.0,
+          "2A.4: ten fields, labels and units, values in mm and the count");
+    check(fieldOf(card, ColdPlateField::FinThickness).limits == "at least 0.5 mm with more than one channel" &&
+              fieldOf(card, ColdPlateField::LengthX).limits ==
+                  "up to 1,000 mm; the channels (length less two end walls) at least 6 mm",
+          "2A.4: limits text comes from the generator's constants — " +
+              fieldOf(card, ColdPlateField::LengthX).limits);
+    check(card.choices.size() == 1 && card.choices[0].field == ColdPlateField::InletEnd &&
+              card.choices[0].selected == 0,
+          "2A.4: a Parallel plate offers the inlet end only");
+    check(card.portHint.find("not bored ports") != std::string::npos, "2A.4: the port bands are explained");
+
+    // finThickness 0: the generator's error under the fin field, naming 0.5 mm.
+    cryo::plate::ColdPlateSpec noFin = spec;
+    noFin.finThickness = 0;
+    input.draft = noFin;
+    const ColdPlateCardPresentation finZero = coldPlateCardPresentation(input);
+    const ColdPlateCardField fin = fieldOf(finZero, ColdPlateField::FinThickness);
+    check(finZero.error && finZero.errorField == ColdPlateField::FinThickness && fin.error &&
+              fin.error->find("0.5 mm") != std::string::npos && fin.value == 0.0,
+          "2A.4 test 7: the fin-0 error names 0.5 mm and the field keeps the draft — " +
+              finZero.error.value_or(""));
+    check(*finZero.error == cryo::plate::validateColdPlateSpec(noFin)->message,
+          "2A.4: the card shows the generator's own message");
+    check(finZero.readouts.empty() && !finZero.twoCellHint && !finZero.showRegenerate,
+          "2A.4: an invalid draft shows no readouts and no hint");
+    input.draft.reset();
+
+    // finThickness 0.75 mm at 0.5 mm cells: the two-cell hint, no error.
+    cryo::plate::ColdPlateSpec thinFin = spec;
+    thinFin.finThickness = 0.75e-3;
+    input.block = cryo::app::ColdPlateGeneratorBlock{thinFin, {}};
+    const ColdPlateCardPresentation thin = coldPlateCardPresentation(input);
+    check(!thin.error && thin.twoCellHint &&
+              thin.twoCellHint->find("0.75 mm") != std::string::npos &&
+              thin.twoCellHint->find("fewer than 2 cells of 0.5 mm") != std::string::npos &&
+              thin.twoCellHint->find("0.37 mm") != std::string::npos,
+          "2A.4 test 7: the 0.75 mm fin shows the two-cell hint and no error — " +
+              thin.twoCellHint.value_or("(none)"));
+    input.cellSize = 0.3e-3;
+    check(!coldPlateCardPresentation(input).twoCellHint, "2A.4: at 0.3 mm cells the fin is resolved");
+    input.cellSize = 0.5e-3;
+
+    // One channel: the pitch means nothing and is hidden.
+    cryo::plate::ColdPlateSpec one = spec;
+    one.channelCount = 1;
+    input.block = cryo::app::ColdPlateGeneratorBlock{one, {}};
+    const ColdPlateCardPresentation single = coldPlateCardPresentation(input);
+    check(!single.error && readout(single, "Pitch") == "(absent)" && readout(single, "Floor") == "3 mm",
+          "2A.4: with one channel the pitch is hidden");
+
+    // Serpentine: D-E18-5's notice and the first-pass choice.
+    const cryo::plate::ColdPlateSpec serp = cryo::plate::defaultColdPlateSpec(ColdPlatePattern::Serpentine);
+    input.block = cryo::app::ColdPlateGeneratorBlock{serp, {}};
+    const ColdPlateCardPresentation serpCard = coldPlateCardPresentation(input);
+    check(serpCard.patternLabel == "Serpentine" && serpCard.serpentineNotice &&
+              serpCard.serpentineNotice->find("Uniform") != std::string::npos &&
+              serpCard.serpentineNotice->find("lower bound") != std::string::npos &&
+              serpCard.choices.size() == 2 && serpCard.choices[1].field == ColdPlateField::FirstPass,
+          "2A.4: a serpentine carries D-E18-5's notice and the first-pass choice");
+
+    // Adaptive: a note that its graded cells can still warn.
+    input.block = cryo::app::ColdPlateGeneratorBlock{spec, {}};
+    input.adaptive = true;
+    const ColdPlateCardPresentation adaptive = coldPlateCardPresentation(input);
+    check(adaptive.adaptiveCellNote && !adaptive.twoCellHint, "2A.4: Adaptive adds the graded-cell note");
+    input.adaptive = false;
+
+    // Regenerate only for a plate that differs from valid parameters.
+    input.plateMatchesParameters = false;
+    check(coldPlateCardPresentation(input).showRegenerate, "2A.4: a mismatch offers Regenerate");
+    input.block = cryo::app::ColdPlateGeneratorBlock{noFin, {}};
+    check(!coldPlateCardPresentation(input).showRegenerate && coldPlateCardPresentation(input).error,
+          "2A.4: invalid parameters from a file show their error and offer no Regenerate");
+    input.plateMatchesParameters = true;
+
+    // A block this build cannot read: read-only, and it says why.
+    nlohmann::ordered_json future = cryo::plate::writeColdPlateSpec(spec);
+    future["version"] = 99;
+    input.block = cryo::app::ColdPlateGeneratorBlock{std::nullopt, future.dump()};
+    const ColdPlateCardPresentation readOnly = coldPlateCardPresentation(input);
+    check(readOnly.readOnly && readOnly.fields.empty() && readOnly.choices.empty() &&
+              readOnly.readOnlyReason.find("version 99") != std::string::npos &&
+              readOnly.readOnlyReason.find("read-only") != std::string::npos &&
+              readOnly.readOnlyReason.find("embedded mesh is used") != std::string::npos && readOnly.canDetach,
+          "2A.4: an unreadable block is read-only and says why — " + readOnly.readOnlyReason);
+    input.hasMesh = false;
+    const std::string noPlate = coldPlateCardPresentation(input).readOnlyReason;
+    check(noPlate.find("embedded mesh is used") == std::string::npos &&
+              noPlate.find("there is none to solve") != std::string::npos,
+          "2A.4: without a plate the reason does not claim an embedded mesh — " + noPlate);
+    input.hasMesh = true;
+    // E18 ruling 39 (ii): when the plate is the sample the design names, the reason says so.
+    input.plateIsSample = true;
+    const std::string samplePlate = coldPlateCardPresentation(input).readOnlyReason;
+    check(samplePlate.find("embedded mesh is used") == std::string::npos &&
+              samplePlate.find("version 99") != std::string::npos &&
+              samplePlate.find("sample plate the design names is used") != std::string::npos,
+          "2A.4: with the sample as the plate the reason says the sample is used — " + samplePlate);
+    input.plateIsSample = false;
+
+    // Field edits in display units, and the refused draft's life.
+    const auto wider = withColdPlateField(spec, ColdPlateField::WidthY, 70.0);
+    check(wider.widthY == 70.0 / 1000.0 && withColdPlateField(spec, ColdPlateField::ChannelCount, 10.0).channelCount == 10 &&
+              withColdPlateField(spec, ColdPlateField::ChannelCount,
+                                 std::numeric_limits<double>::quiet_NaN()).channelCount == 0 &&
+              withColdPlateChoice(spec, ColdPlateField::InletEnd, 1).inletEnd ==
+                  cryo::plate::ColdPlateInletEnd::XMax,
+          "2A.4: withColdPlateField converts mm and counts; withColdPlateChoice sets a choice");
+    std::optional<cryo::app::ColdPlateGeneratorBlock> stored = cryo::app::ColdPlateGeneratorBlock{spec, {}};
+    ColdPlateCardDraft draft;
+    recordColdPlateEdit(draft, stored, noFin, true);
+    dropStaleColdPlateDraft(draft, stored);
+    check(draft.spec == noFin && coldPlateEditBase(draft, stored) == noFin,
+          "2A.4: a refused edit is kept as the draft and the next edit starts from it");
+    recordColdPlateEdit(draft, stored, spec, false);
+    check(!draft.spec && coldPlateEditBase(draft, stored) == spec, "2A.4: an accepted edit clears the draft");
+    recordColdPlateEdit(draft, stored, noFin, true);
+    stored = cryo::app::ColdPlateGeneratorBlock{wider, {}};  // undo, redo or a load changed the block
+    dropStaleColdPlateDraft(draft, stored);
+    check(!draft.spec, "2A.4: the draft is dropped once the stored block changes");
+    recordColdPlateEdit(draft, stored, noFin, true);
+    dropStaleColdPlateDraft(draft, std::nullopt);
+    check(!draft.spec, "2A.4: Detach drops the draft");
+
+    // Through AppState: an invalid edit never replaces the plate; the card keeps the draft.
+    cryo::app::AppState app;
+    app.createColdPlate(ColdPlatePattern::Parallel);
+    const auto meshBefore = app.plate.mesh;
+    ColdPlateCardDraft live;
+    const auto attempt = withColdPlateField(*app.plate.generator->spec, ColdPlateField::FinThickness, 0.0);
+    recordColdPlateEdit(live, app.plate.generator, attempt,
+                        app.applyColdPlateGenerator(attempt).has_value());
+    dropStaleColdPlateDraft(live, app.plate.generator);
+    check(app.plate.mesh == meshBefore && live.spec == attempt,
+          "2A.4: a refused card edit keeps the plate and the user's draft");
+    ColdPlateCardInput liveInput;
+    liveInput.block = *app.plate.generator;
+    liveInput.draft = live.spec;
+    liveInput.cellSize = 0.5e-3;
+    check(fieldOf(coldPlateCardPresentation(liveInput), ColdPlateField::FinThickness).error.has_value(),
+          "2A.4: the card shows the error under the field it names");
+
+    // E18 ruling 39 (i): typing the stored value back after the refusal changes nothing, so the
+    // card calls no mutator (no empty "Edit cold plate" undo step, the result kept) and drops
+    // the draft; a real change still applies.
+    const cryo::plate::ColdPlateSpec storedSpec = *app.plate.generator->spec;
+    const auto typedBack = withColdPlateField(*coldPlateEditBase(live, app.plate.generator),
+                                              ColdPlateField::FinThickness,
+                                              storedSpec.finThickness * 1000.0);
+    check(coldPlateEditOutcome(app.plate.generator, typedBack) == ColdPlateEditOutcome::Unchanged,
+          "2A.4: the stored value typed back after a refusal is no change");
+    check(coldPlateEditOutcome(app.plate.generator, storedSpec) == ColdPlateEditOutcome::Unchanged,
+          "2A.4: the stored spec itself is no change");
+    auto lastBit = storedSpec;
+    lastBit.channelWidth = std::nextafter(lastBit.channelWidth, 1.0);
+    check(coldPlateEditOutcome(app.plate.generator, lastBit) == ColdPlateEditOutcome::Unchanged,
+          "2A.4: a length that differs from the stored one in the last bit is no change");
+    check(coldPlateEditOutcome(app.plate.generator, attempt) == ColdPlateEditOutcome::Apply &&
+              coldPlateEditOutcome(app.plate.generator,
+                                   withColdPlateField(storedSpec, ColdPlateField::WidthY,
+                                                      storedSpec.widthY * 1000.0 + 0.01)) ==
+                  ColdPlateEditOutcome::Apply &&
+              coldPlateEditOutcome(app.plate.generator,
+                                   withColdPlateField(storedSpec, ColdPlateField::ChannelCount,
+                                                      storedSpec.channelCount + 1.0)) ==
+                  ColdPlateEditOutcome::Apply &&
+              coldPlateEditOutcome(app.plate.generator,
+                                   withColdPlateChoice(storedSpec, ColdPlateField::InletEnd,
+                                                       storedSpec.inletEnd ==
+                                                               cryo::plate::ColdPlateInletEnd::XMin
+                                                           ? 1
+                                                           : 0)) == ColdPlateEditOutcome::Apply,
+          "2A.4: a changed length, count or choice is applied");
+    cryo::app::ColdPlateGeneratorBlock unreadable{std::nullopt, "{\"version\":2}"};
+    check(coldPlateEditOutcome(unreadable, storedSpec) == ColdPlateEditOutcome::Apply &&
+              coldPlateEditOutcome(std::nullopt, storedSpec) == ColdPlateEditOutcome::Apply,
+          "2A.4: without a readable block nothing is judged unchanged");
+  }
+
+  // E17 1D.9 (second part; E17 ruling 48, the owner's rule that a template's defaults do not greet
+  // the user with a warning): every plate template the app offers (each plate design preset, as
+  // the Geometry panel creates it, and both cold plate patterns), when created Uniform, shows no
+  // cap note on its grid line: the estimate at the authored voxel size against the active caps,
+  // exactly as the Voxel size block of controls_panel.cpp computes it.
+  {
+    struct Created {
+      std::string id;
+      cryo::app::AppState app{cryo::app::PlateCreationPolicy::NativeQualifiedDefaults};
+    };
+    std::vector<std::unique_ptr<Created>> templates;
+    for (const cryo::app::PlateDesignPreset& preset : cryo::app::plateDesignPresets()) {
+      auto t = std::make_unique<Created>();
+      t->id = preset.id;
+      t->app.loadPlateDesignPreset(preset.id, cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+      templates.push_back(std::move(t));
+    }
+    for (const auto pattern :
+         {cryo::plate::ColdPlatePattern::Parallel, cryo::plate::ColdPlatePattern::Serpentine}) {
+      auto t = std::make_unique<Created>();
+      t->id = pattern == cryo::plate::ColdPlatePattern::Parallel ? "cold-plate-parallel"
+                                                                 : "cold-plate-serpentine";
+      t->app.createColdPlate(pattern);
+      templates.push_back(std::move(t));
+    }
+    bool waterblockSeen = false, parallelSeen = false, serpentineSeen = false;
+    for (const auto& t : templates) {
+      const cryo::app::PlateLabState& plate = t->app.plate;
+      if (!plateDiscretizationPresentation(plate.discretization).uniformControls) continue;
+      waterblockSeen = waterblockSeen || t->id == "waterblock";
+      parallelSeen = parallelSeen || t->id == "cold-plate-parallel";
+      serpentineSeen = serpentineSeen || t->id == "cold-plate-serpentine";
+      const std::optional<double> estimate = estimateGridCells(plate.meshBounds, plate.voxelSize);
+      const int64_t totalCap = plate.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS);
+      const int64_t solidCap = plate.maxSolidCells.value_or(cryo::plate::MAX_SOLID_CELLS);
+      const std::optional<std::string> note =
+          estimate ? gridCellCapNote(*estimate, totalCap, solidCap) : std::nullopt;
+      std::cout << "1D.9 template " << t->id << ": Uniform voxel " << plate.voxelSize * 1e3
+                << " mm, grid estimate " << estimate.value_or(-1) << " cells, caps " << totalCap
+                << "/" << solidCap << ", cap note [" << note.value_or("") << "]\n";
+      check(estimate.has_value(), "1D.9: the Uniform template " + t->id + " has a grid estimate");
+      check(!note.has_value(), "1D.9: the Uniform template " + t->id +
+                                   " as created shows no cap note (" + note.value_or("") + ")");
+    }
+    check(waterblockSeen && parallelSeen && serpentineSeen,
+          "1D.9: the Waterblock, the parallel and the serpentine cold plates are each created "
+          "Uniform, so each was checked for a cap note");
+    // The advisor's offer card on the two templates of this step, as created (item C's audit).
+    for (const auto& t : templates) {
+      if (t->id != "waterblock" && t->id != "cold-plate-parallel") continue;
+      const VoxelAdvisorCard card =
+          voxelAdvisorCard(t->app.plate, t->app.plateInputRevision, std::nullopt);
+      std::cout << "1D.9 voxelAdvisorCard " << t->id << ": visible=" << card.visible
+                << " question=[" << card.question << "] capLine=[" << card.capLine.value_or("")
+                << "]\n";
+      check(!card.visible, "1D.9: the voxel advisor offers no other size on " + t->id +
+                               " as created (" + card.question + ")");
+    }
+  }
+
+  // E17 1D.9 (third part; ruling 55): under NativeQualifiedDefaults a template creation authors
+  // the whole discretization of the new plate, so a template as created does not depend on what
+  // was created before it. For every ordered pair (first, second) over all plate design presets
+  // and both cold plate patterns: create first then second on one AppState, and compare with
+  // second created on a fresh AppState. No solve runs.
+  {
+    using cryo::app::AppState;
+    using cryo::app::PlateCreationPolicy;
+    std::vector<std::string> ids;
+    for (const cryo::app::PlateDesignPreset& preset : cryo::app::plateDesignPresets())
+      ids.push_back(preset.id);
+    ids.push_back("cold-plate-parallel");
+    ids.push_back("cold-plate-serpentine");
+    const auto create = [](AppState& app, const std::string& id) {
+      if (id == "cold-plate-parallel")
+        app.createColdPlate(cryo::plate::ColdPlatePattern::Parallel);
+      else if (id == "cold-plate-serpentine")
+        app.createColdPlate(cryo::plate::ColdPlatePattern::Serpentine);
+      else
+        app.loadPlateDesignPreset(id, PlateCreationPolicy::NativeQualifiedDefaults);
+    };
+    // The cap note as the Voxel size block of controls_panel.cpp computes it.
+    const auto capNote = [](const cryo::app::PlateLabState& plate) -> std::optional<std::string> {
+      const std::optional<double> estimate = estimateGridCells(plate.meshBounds, plate.voxelSize);
+      if (!estimate) return std::nullopt;
+      return gridCellCapNote(*estimate, plate.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS),
+                             plate.maxSolidCells.value_or(cryo::plate::MAX_SOLID_CELLS));
+    };
+    int pairs = 0, sectionsEqual = 0;
+    for (const std::string& second : ids) {
+      AppState fresh{PlateCreationPolicy::NativeQualifiedDefaults};
+      create(fresh, second);
+      const nlohmann::json freshPlate = nlohmann::json::parse(fresh.serializeDesign())["plate"];
+      for (const std::string& first : ids) {
+        AppState app{PlateCreationPolicy::NativeQualifiedDefaults};
+        create(app, first);
+        create(app, second);
+        ++pairs;
+        const std::string pair = first + " then " + second;
+        const cryo::app::PlateLabState& a = app.plate;
+        const cryo::app::PlateLabState& b = fresh.plate;
+        check(a.voxelSize == b.voxelSize,
+              "1D.9 ruling 55: " + pair + ": voxelSize " + std::to_string(a.voxelSize) +
+                  " equals a fresh " + std::to_string(b.voxelSize));
+        check(a.maxSolidCells == b.maxSolidCells,
+              "1D.9 ruling 55: " + pair + ": maxSolidCells " +
+                  std::to_string(a.maxSolidCells.value_or(-1)) + " equals a fresh " +
+                  std::to_string(b.maxSolidCells.value_or(-1)));
+        check(a.maxTotalCells == b.maxTotalCells,
+              "1D.9 ruling 55: " + pair + ": maxTotalCells " +
+                  std::to_string(a.maxTotalCells.value_or(-1)) + " equals a fresh " +
+                  std::to_string(b.maxTotalCells.value_or(-1)));
+        const nlohmann::json plateJson = nlohmann::json::parse(app.serializeDesign())["plate"];
+        check(a.discretization.has_value() == b.discretization.has_value() &&
+                  (!a.discretization || a.discretization->mode == b.discretization->mode) &&
+                  plateJson.value("discretization", nlohmann::json()) ==
+                      freshPlate.value("discretization", nlohmann::json()),
+              "1D.9 ruling 55: " + pair + ": the discretization (mode and policy) equals a fresh one");
+        // The notice is the method's reading of the plate's input, and createColdPlate keeps a
+        // non-empty load map (E18 2A.3), which this step does not change: a TEC stage carried from
+        // tec-cold-plate makes the cold plate's notice name that capability issue. So the notice
+        // is compared wherever the load carried over equals a fresh one, and printed otherwise.
+        if (plateJson.value("load", nlohmann::json()) == freshPlate.value("load", nlohmann::json())) {
+          check(a.creationMethodNotice == b.creationMethodNotice,
+                "1D.9 ruling 55: " + pair + ": the creation notice equals a fresh one");
+        } else if (a.creationMethodNotice != b.creationMethodNotice) {
+          std::cout << "1D.9 ruling 55: " << pair << ": the carried load changes the notice to ["
+                    << a.creationMethodNotice.value_or("") << "]\n";
+        }
+        const std::optional<std::string> noteA = capNote(a), noteB = capNote(b);
+        check(noteA == noteB, "1D.9 ruling 55: " + pair + ": the cap note [" + noteA.value_or("") +
+                                  "] equals a fresh one [" + noteB.value_or("") + "]");
+        if (plateJson == freshPlate) {
+          ++sectionsEqual;
+        } else {
+          std::string fields;
+          for (auto it = plateJson.begin(); it != plateJson.end(); ++it)
+            if (!freshPlate.contains(it.key()) || freshPlate[it.key()] != it.value())
+              fields += " " + it.key();
+          for (auto it = freshPlate.begin(); it != freshPlate.end(); ++it)
+            if (!plateJson.contains(it.key())) fields += " " + it.key();
+          std::cout << "1D.9 ruling 55: " << pair << ": plate section differs in:" << fields << "\n";
+        }
+      }
+    }
+    std::cout << "1D.9 ruling 55: " << pairs << " ordered pairs, " << sectionsEqual
+              << " with an identical serialized plate section\n";
+    check(pairs == static_cast<int>(ids.size() * ids.size()),
+          "1D.9 ruling 55: every ordered pair of templates was created");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
     return 1;

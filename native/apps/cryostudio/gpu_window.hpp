@@ -50,6 +50,7 @@ class GpuWindow {
 
   // ---- device facts (for diagnostics / the About panel later) ------------------------------
   const std::string& deviceName() const { return deviceName_; }
+  /// The swapchain's surface format (the capture crop reads its channel order from it).
   VkFormat swapchainFormat() const { return window_.SurfaceFormat.format; }
   VkColorSpaceKHR swapchainColorSpace() const { return window_.SurfaceFormat.colorSpace; }
   VkPresentModeKHR presentMode() const { return window_.PresentMode; }
@@ -69,8 +70,28 @@ class GpuWindow {
   // semaphores at the given framebuffer size. Safe to call every time a resize is detected.
   void createOrResizeSwapchain(int fbWidth, int fbHeight);
 
+  // E17 1C.6 (spec 1C "Image export"): the swapchain images can be copied out for File > Export
+  // PNG. True when a swapchain exists, the surface listed VK_IMAGE_USAGE_TRANSFER_SRC_BIT in its
+  // supportedUsageFlags when it was (re)built (so the images were created with that usage), and
+  // the surface format is one cropToRgb reads. False disables the PNG items with a reason.
+  bool canCapture() const;
+  // The usage half of canCapture(), for the disabled items' tooltip.
+  bool swapchainTransferSrc() const { return transferSrc_; }
+
   // True once the app should stop (window close requested).
   bool shouldClose() const;
+
+  // E17 1A.2: document-aware window chrome and close interception.
+  // setTitle wraps glfwSetWindowTitle and calls it only when `title` differs from the caption
+  // last set, so the shell may pass the formatted title every frame.
+  void setTitle(const std::string& title);
+  // Withdraw a pending close request (glfwSetWindowShouldClose false). The shell calls it when
+  // the user clicks X, Alt+F4 or the taskbar close, then queues PendingAction::Close so the
+  // save prompt can run first.
+  void cancelClose();
+  // Raise a close request exactly as the window manager would (glfwSetWindowShouldClose true).
+  // --simulate-close-at uses it to exercise the interception path under --frames.
+  void requestClose();
 
   // A pending swapchain rebuild was requested (resize / VK_SUBOPTIMAL / OUT_OF_DATE). The
   // frame loop consults + clears this via takeRebuildRequest().
@@ -94,12 +115,14 @@ class GpuWindow {
   VkDescriptorPool descriptorPool_{VK_NULL_HANDLE};
   uint32_t minImageCount_{2};
   bool swapchainRebuild_{false};
+  bool transferSrc_{false};  // the current swapchain was created with TRANSFER_SRC usage
 
   // The ImGui swapchain/frame helper (owns the VkSwapchainKHR, render pass, framebuffers,
   // per-image command pools/buffers/fences and the acquire/present semaphores).
   ImGui_ImplVulkanH_Window window_{};
 
   std::string deviceName_;
+  std::string title_;  // caption last passed to GLFW (create() or setTitle())
 };
 
 }  // namespace cryostudio

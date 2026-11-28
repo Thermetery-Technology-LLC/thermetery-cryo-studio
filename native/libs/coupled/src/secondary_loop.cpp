@@ -73,9 +73,6 @@ constexpr cryo::WarningSeverity kInfo = cryo::WarningSeverity::Info;
 constexpr cryo::WarningSeverity kWarn = cryo::WarningSeverity::Warning;
 constexpr cryo::WarningSeverity kCrit = cryo::WarningSeverity::Critical;
 
-/// D-E15-3: the freeze-margin advisory band, K.
-constexpr double kFreezeMarginK = 5.0;
-
 /// D-E15-9: the closure constants — FIXED, never adaptive.
 constexpr int kClosureCap = 20;            ///< manifold evaluations, hard cap
 /// |T_ret' − T_ret| exit, K. The kickoff's D-E15-9 figure is 1 mK; it is TIGHTENED to 1 µK here
@@ -595,7 +592,7 @@ void finishLoop(const cryo::SecondaryLoopSpec& sec, const cryo::LiquidPropTable&
                                  f("%.6f", *table.freezeT) + " K — the loop would be frozen."));
       r.ok = false;
       r.error = r.warnings.back().message;
-    } else if (*s.freezeMarginK < kFreezeMarginK) {
+    } else if (*s.freezeMarginK < cryo::kCoolantFreezeMarginK) {  // D-E15-3 band, coolant_table.hpp
       r.warnings.push_back(W(cryo::COOLANT_FREEZE_MARGIN, kWarn,
                              "Coolant " + table.fluid + ": the coldest loop state " +
                                  f("%.6f", minT) + " K sits only " + f("%.3f", *s.freezeMarginK) +

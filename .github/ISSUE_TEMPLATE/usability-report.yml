@@ -1,0 +1,91 @@
+name: Usability report
+description: Something in Cryo Studio was slow, confusing or stopped you finishing a task.
+title: "[Usability] "
+labels: ["usability", "feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Short reports are fine. One problem per report.
+        Do not attach customer-confidential geometry.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: In Help > About / Credits, click "Copy release line" and paste the line starting "Release:". Older builds without that line - copy the "name" value from RELEASE.json next to cryostudio.exe.
+    validations:
+      required: true
+  - type: textarea
+    id: task
+    attributes:
+      label: What were you trying to do?
+      placeholder: Size a cold plate for a 350 W die with water at 1 L/min and 25 °C inlet.
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What went wrong or confused you. Include any warning or error text exactly as shown.
+    validations:
+      required: true
+  - type: dropdown
+    id: time-lost
+    attributes:
+      label: Time lost
+      options:
+        - Under 5 minutes
+        - 5 to 30 minutes
+        - 30 minutes to 2 hours
+        - Half a day
+        - More than a day
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where in the app?
+      multiple: true
+      options:
+        - Install or launch
+        - Builder
+        - Workshop
+        - Plate Lab - geometry and STL import
+        - Plate Lab - heat sources
+        - Plate Lab - coolant, channels and ports
+        - Plate Lab - running a solve
+        - Plate Lab - reading results
+        - Results
+        - Transient load
+        - Saving, loading or exporting
+        - Documentation
+        - Other
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps, if you remember them
+      description: Menu paths and button labels help.
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: How did it end?
+      options:
+        - Finished the task in Cryo Studio
+        - Finished with a workaround
+        - Gave up on the task
+        - Moved the task to another tool
+  - type: textarea
+    id: files
+    attributes:
+      label: Files and screenshots
+      description: Drag in the design file (.cryostudio.json), STL or screenshots if you may share them.
+  - type: checkboxes
+    id: guide
+    attributes:
+      label: Guide
+      options:
+        - label: I was following docs/user/getting-started.md or docs/user/solidworks-export.md

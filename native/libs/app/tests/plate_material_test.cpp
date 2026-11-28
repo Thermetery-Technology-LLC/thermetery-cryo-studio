@@ -1,10 +1,11 @@
-// Direct mirror gate for src/domain/plate/materialPresets.test.ts, plus (E9/α, D-E9-6) the
-// plate-material data-parity gate against the SHARED provenance manifest
-// src/domain/plate/plateMaterials.parity.json (the contactMaterials.parity.json pattern:
-// the web test deep-equals the compiled presets, this test compares plate_material.cpp
-// field-for-field via the CRYO_PLATE_MATERIALS_MANIFEST env path — a one-sided edit to any
-// name/k/density/cp/provenance field fails one side's gate until manifest AND twin move
-// together). Numbers compare with EXACT double equality: JSON parse and the C++ literals
+// Plate-material preset gate (historically the native mirror of the web
+// materialPresets.test.ts), plus (E9/α, D-E9-6) the data gate against the native-owned
+// provenance manifest native/tests/fixtures/plateMaterials.json: this test compares
+// plate_material.cpp field-for-field via the CRYO_PLATE_MATERIALS_MANIFEST env path, so an
+// edit to any name/k/density/cp/provenance field fails until the manifest moves with it.
+// E17 W2 (2026-11-24, web freeze) copied the manifest from the frozen web file
+// src/domain/plate/plateMaterials.parity.json, which this test no longer reads; the web keeps
+// its copy. Numbers compare with EXACT double equality: JSON parse and the C++ literals
 // come from the same decimal text.
 #include <cstdlib>
 #include <string>

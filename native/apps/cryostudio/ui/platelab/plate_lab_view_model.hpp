@@ -18,7 +18,11 @@
 
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/loadmap.hpp"
+#include "cryo/plate_loop.hpp"                // E18 2F.3: cryo::SinkSpec (the chiller sink stash)
+#include "ui/platelab/coolant_fluid_editor_model.hpp"  // E18 2F.4: CustomFluidDraft
+#include "ui/platelab/loop_panel_model.hpp"   // E18 2F.3: LoopCardMessage
 #include "ui/platelab/plate_panel_model.hpp"
+#include "ui/platelab/port_placement_model.hpp"  // E18 2B.5: PortCheckCache
 #include "ui/platelab/results_panel_model.hpp"
 
 namespace cryostudio::ui {
@@ -121,6 +125,44 @@ struct PlateLabUiState {
   /// tagged component (region_editor_model previewRegionCellCounts), for the CURRENT
   /// plateInputRevision only. nullopt keeps the region advisory bbox-only.
   std::optional<std::vector<std::vector<std::int64_t>>> previewRegionCells;
+  /// E18 2B.5: the Uniform port check, cached on the preview grid, the ports, the wetted mode,
+  /// channels enabled and the method (never plateInputRevision). The shell refreshes it each frame
+  /// (window_app.cpp); the Channels card reads it through currentPortCheck. UI state only: never
+  /// persisted, never part of an undo step.
+  PortCheckCache portCheck;
+  /// E18 2B.5: why the last typed port value was refused (withPortField), shown under the port
+  /// fields until the ports change by any route (dropStalePortFieldRejection: an accepted field,
+  /// Auto-propose, Clear, undo/redo, a viewport pick, a design or preset load). nullopt when
+  /// nothing was refused.
+  std::optional<PortFieldRejection> portFieldRejection;
+  /// E18 2F.3 (spec 2F, "Data model and validation"): the sink the chiller-loop toggle moved off
+  /// plate.loop when it was turned off; turning it back on restores it. Non-persisted UI state:
+  /// never in plate.loop, an undo snapshot or serializeDesign(). 2F.5 resets it on every
+  /// document replace (afterDocumentReplaced).
+  std::optional<cryo::SinkSpec> chillerSinkStash;
+  /// E18 2F.3: the Loop card's last refusal or disable notice (loop_panel_model's
+  /// recordLoopCommit / visibleLoopCardMessage), shown only while its plateInputRevision stands.
+  std::optional<LoopCardMessage> loopCardMessage;
+  /// E18 2F.4 (spec 2F, "Custom editor and property preview"): the Loop card's custom-fluid
+  /// editor draft. Present IFF the editor is open; default nullopt (closed). Non-persisted UI
+  /// state: plate.loop.fluid is written only by commitCustomFluid, once the draft is complete
+  /// and its verdict passes. 2F.5 resets it on every document replace (afterDocumentReplaced).
+  std::optional<CustomFluidDraft> customFluidDraft;
+  /// E18 2F.5 (spec 2F, "Custom editor and property preview"): the Fluid section's property
+  /// preview: the request it waits for or shows, the worker ticket that answers it and the
+  /// preview itself (loop_panel_model's CoolantPreviewState). Display only; never persisted,
+  /// never part of an undo step. Reset on every document replace (resetLoopUiOnDocumentReplace).
+  CoolantPreviewState coolantPreview;
+  /// E18 2F.6 (spec 2F, "Failure handling and web"): the Loop results' "Apply return T and ṁ·cp
+  /// to Evaporator part" inline status (presentEvaporatorApplyStatus). nullopt until pressed.
+  /// Reset on every document replace (resetLoopUiOnDocumentReplace): a status about design A's
+  /// Evaporator never shows under design B.
+  std::optional<cryo::app::AppState::ApplyResult> evaporatorApplyStatus;
+  /// E18 2F.6: the Evaporator Apply press of this frame. The renderer only requests it
+  /// (requestEvaporatorApply); the shell drains it (takeEvaporatorApplyRequest) after every
+  /// column has submitted its fields, calls applySecondaryLoopToEvaporator inside the frame's
+  /// document transaction and stores the status above. Never persisted.
+  bool evaporatorApplyRequested{false};
   PlateLabAdapterState adapter;
 };
 
@@ -172,6 +214,46 @@ bool takePlateLoopRunRequest(PlateLabFrameCommands& commands);
 /// Mirror PlateLabView unmount: discard every component-local panel/editor/draft value. Store
 /// state and viewport state are deliberately not arguments and remain untouched.
 void plateLabViewUnmounted(PlateLabUiState& state);
+
+/// E18 2F.5 (spec 2F, "Data model and validation", Lifecycle): what 1A's afterDocumentReplaced
+/// hook resets so nothing of design A's Loop card survives into design B: the chiller sink
+/// stash, the card message, the custom-fluid draft, the Evaporator Apply status and request
+/// (E18 2F.6) and the property preview (its pending ticket
+/// goes with it, so a preview completion from before the replace is dropped by
+/// acceptCoolantPreview). One statement per field, each back to its PlateLabUiState{} default;
+/// a new loop UI field adds its own line here and in the plate_lab_view_model test's pin.
+void resetLoopUiOnDocumentReplace(PlateLabUiState& state);
+
+/// E17 1B.8 (U3, [F] ruling 49): what the shell runs after every undo and redo. The three lines
+/// that say a value was applied to the graph (applyStatus, loopApplyStatus,
+/// evaporatorApplyStatus) go back to their defaults: an Apply changes only the graph, so a
+/// restore that does not change the plate (and so does not unmount Plate Lab) would otherwise
+/// leave "Applied ..." on screen after the Apply was undone. Nothing else is touched.
+void clearApplyStatusesAfterRestore(PlateLabUiState& state);
+
+/// E18 2F.6: the Evaporator Apply button. The Loop results renderer requests it; window_app.cpp
+/// takes the request once per frame, after every Plate Lab column has drawn (the run-request
+/// order), and applies.
+void requestEvaporatorApply(PlateLabUiState& state);
+bool takeEvaporatorApplyRequest(PlateLabUiState& state);
+
+/// E18 2F.5: one per-frame step of the property preview, given the card's current request
+/// (coolantPreviewRequest). An unchanged request does nothing. A changed one becomes `wanted`,
+/// drops the shown preview and any pending ticket (a late answer to the old request is then
+/// dropped), and returns where the new preview is computed: on the worker (CoolProp and INCOMP)
+/// or here on the UI thread (library and custom, CoolProp-free). No request ⇒ None.
+enum class CoolantPreviewStep : std::uint8_t { None, SubmitToWorker, ComputeHere };
+CoolantPreviewStep stepCoolantPreview(CoolantPreviewState& state,
+                                      const std::optional<CoolantPreviewRequest>& current);
+/// The worker took the request: remember its ticket (SolverThread::submitCoolantPreview).
+void coolantPreviewSubmitted(CoolantPreviewState& state, std::uint64_t ticket);
+/// A worker completion (SolverThread::takeCoolantPreview). Shown IFF its ticket is the pending
+/// one AND it was computed for exactly `wanted` (fluid, pressure, anchor); otherwise dropped.
+/// Returns whether it was shown.
+bool acceptCoolantPreview(CoolantPreviewState& state, std::uint64_t ticket, CoolantPreview preview);
+/// A preview computed on the UI thread (library and custom fluids): shown IFF it was computed
+/// for exactly `wanted` and no worker ticket is pending. Returns whether it was shown.
+bool acceptLocalCoolantPreview(CoolantPreviewState& state, CoolantPreview preview);
 
 /// ChannelsResults owns applyStatus on the web. When that conditional child disappears its local
 /// status disappears too; retaining the child across one channel result to another retains it.

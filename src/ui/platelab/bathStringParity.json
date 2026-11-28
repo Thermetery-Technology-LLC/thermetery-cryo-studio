@@ -63,7 +63,6 @@
     "Inlet temperature",
     "Subcooled water inlet; the die temperature rises above it.",
     "Mixed exit T",
-    "single-phase h: fully-developed laminar (conservative)",
     "TEC stage",
     "Drive current",
     "T cold (die)",
@@ -196,7 +195,6 @@
     "Refrigerant channels",
     "Apply duty + ΔP to loop",
     "ṁ (g/s)",
-    "ΔP (kPa)",
     "charge (g)"
   ]
 }

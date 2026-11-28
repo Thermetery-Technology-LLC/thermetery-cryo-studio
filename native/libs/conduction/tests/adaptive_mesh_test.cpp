@@ -252,5 +252,22 @@ int main() {
   }
   failed(extractActiveMesh(domain.mesh,std::vector<uint8_t>(occupancy.size(),0)),BuildStatus::Invalid);
   failed(extractActiveMesh(domain.mesh,occupancy,[]{return true;}),BuildStatus::Cancelled);
+  // E17 P2 (D-E17-12): the refinement test edge > target + (ulp(min)+ulp(max))
+  // *2^-level + 8*eps*edge is decided exactly, never in long double. These two
+  // 4 mm cubes have a level-2 edge whose exact excess over the target clears
+  // the tolerance by less than one part in 1e16. The old long double test
+  // refined to level 3 (512 cells) with binary128, but stopped at level 2 (64
+  // cells) with double (MSVC) for the first cube and with x87 and double
+  // (Windows w64devkit, MSVC) for the second, whose minimum is 1e-11 m.
+  struct NearThreshold {double lo,hi,target;};
+  for(const auto& c:{NearThreshold{0x1.6fc522ac3aa6p-9,0x1.be076e8537f2cp-8,0x1.0624dd2f1a9f2p-10},
+                     NearThreshold{0x1.66c3a79da2c76p-37,0x1.0624dd3a50bdp-8,0x1.0624dd2f1a9f3p-10}}) {
+    MeshPolicy near;near.domain={{c.lo,c.lo,c.lo},{c.hi,c.hi,c.hi}};
+    near.maxCellSize=near.minCellSize=c.target;near.maxCells=4096;
+    const auto built=buildMesh(near);
+    check(built.ok() && built.mesh.cells.size()==512,
+          "a target within 1e-16 of the refinement threshold refines the same on every platform (exact test)");
+    if(built.ok() && built.mesh.cells.size()!=512)std::cerr<<"near-threshold cube cells="<<built.mesh.cells.size()<<'\n';
+  }
   return failures?1:0;
 }

@@ -7,6 +7,7 @@
 #include "plate_panel_widgets.hpp"
 #include "results_panel_model.hpp"
 
+#include "../run_history_panel.hpp"
 #include "../ui_scale.hpp"
 
 #include <imgui.h>
@@ -102,7 +103,7 @@ void drawChannelsResults(cryo::app::AppState& state, PlateLabUiState& ui,
                             ImGuiTableFlags_SizingStretchProp)) {
     ImGui::TableSetupColumn("id", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("ṁ (g/s)", ImGuiTableColumnFlags_WidthFixed);
-    ImGui::TableSetupColumn("ΔP (kPa)", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableSetupColumn("ΔP", ImGuiTableColumnFlags_WidthFixed);  // unit in each cell (2D.7)
     ImGui::TableSetupColumn("exit", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("dryout", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("h̄", ImGuiTableColumnFlags_WidthFixed);
@@ -116,7 +117,7 @@ void drawChannelsResults(cryo::app::AppState& state, PlateLabUiState& ui,
       ImGui::TableNextColumn();
       ImGui::TextUnformatted(channel.mdotGs.c_str());
       ImGui::TableNextColumn();
-      ImGui::TextUnformatted(channel.deltaPKpa.c_str());
+      ImGui::TextUnformatted(channel.deltaP.c_str());
       ImGui::TableNextColumn();
       ImGui::TextUnformatted(channel.exit.c_str());
       ImGui::TableNextColumn();
@@ -137,8 +138,8 @@ void drawChannelsResults(cryo::app::AppState& state, PlateLabUiState& ui,
     chipBadge(channels.accuracy.text.c_str(), panel::kMuted);
   else
     panel::hintText(channels.accuracy.text);
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s", channels.accuracy.tooltip.value_or("").c_str());
+  if (ImGui::IsItemHovered() && channels.accuracy.tooltip.has_value()) {
+    panel::wrappedTooltip(*channels.accuracy.tooltip);  // 2D.7: the duct-model text is long
   }
 
   ImGui::Dummy(ImVec2(0.0f, 6.0f * cryostudio::ui::uiScale()));
@@ -199,12 +200,8 @@ void drawTecResults(const PlateResultsReadyView& results) {
   }
 }
 
-}  // namespace
-
-void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
-  panel::beginCardGroup();
-  panel::mutedText("Results");
-
+// The card's content above the run history; returns early for the empty and failed states.
+void drawPlateResultsBody(cryo::app::AppState& state, PlateLabUiState& ui) {
   const std::shared_ptr<const cryo::PlateSimResult> result = state.plate.result;
   const cryo::app::PlateResultPresentationProvenance* provenance =
       state.plate.resultPresentationProvenance.has_value()
@@ -218,7 +215,6 @@ void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
 
   if (const auto* empty = std::get_if<PlateResultsEmptyView>(&presentation)) {
     panel::hintText(empty->message);
-    panel::endCardGroup();
     return;
   }
 
@@ -228,14 +224,10 @@ void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
     panel::styledWrapped(failed->error, panel::kText);
     panel::endCardGroup(ImGui::ColorConvertFloat4ToU32(panel::kDanger));
     if (!failed->warnings.empty()) warnList(failed->warnings);
-    panel::endCardGroup();
     return;
   }
 
-  if (ready == nullptr) {
-    panel::endCardGroup();
-    return;
-  }
+  if (ready == nullptr) return;
 
   // D-V6-5: a non-fatal critical-warning banner above the T max headline — the failure-card visual
   // reused so a critical caveat is never buried below the fold on an otherwise successful result.
@@ -320,7 +312,17 @@ void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
   if (ready->bath.has_value()) drawBathResults(*ready);
   if (ready->tec.has_value()) drawTecResults(*ready);
   if (!ready->warnings.empty()) warnList(ready->warnings);
+}
 
+}  // namespace
+
+void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
+  panel::beginCardGroup();
+  panel::mutedText("Results");
+  drawPlateResultsBody(state, ui);
+  // E18 2E.4: the plate run history, below the warning list. It is drawn in every state (no
+  // result, a failed or a ready one), so the rows a design brings back show before any run.
+  drawRunHistory(state, cryo::app::RunKind::Plate);
   panel::endCardGroup();
 }
 

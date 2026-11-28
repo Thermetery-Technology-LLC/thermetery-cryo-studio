@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import type { HeatSourceRect, PlateSimInput, SatTable } from '../types';
 import { generateSamplePlate, generateSamplePlateDetached, loadPresets, runPlateSim } from './index';
+import { E1_ENGINE_VERSION } from './channels/couple';
 import { makeBoxMesh } from './sample';
 import { classifyVoids, VOID_INTERNAL, voxelize } from './voxelize';
 
@@ -239,7 +240,7 @@ describe('runPlateSim — E1 isolated-solid reconciliation (detached island)', (
     expect(result.ok).toBe(true);
     // The E1 coupled-channels path actually ran (not the E0 fallback).
     expect(result.channels).toBeDefined();
-    expect(result.provenance?.engineVersion).toBe('e1-0.2.0');
+    expect(result.provenance?.engineVersion).toBe(E1_ENGINE_VERSION);
 
     // Reconciliation fired: island (no wetted face) excluded, its 50 W dropped.
     const iso = result.warnings.find((w) => w.code === 'ISOLATED_SOLID');

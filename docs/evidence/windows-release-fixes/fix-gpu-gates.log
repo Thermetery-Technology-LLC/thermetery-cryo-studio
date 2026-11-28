@@ -1,0 +1,315 @@
+[gpu-gates] running: ctest -L gpu  (build=C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full)
+UpdateCTestConfiguration  from :C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/DartConfiguration.tcl
+Test project C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 58
+      Start  58: gpu::adaptive_csr
+
+58: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\conduction\gpu_adaptive_csr_test.exe
+58: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/conduction
+58: Environment variables:
+58:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+58: Test timeout computed to be: 10000000
+58: device=NVIDIA GeForce RTX 5080 iterations=80 residual=5.03973e-11 maxError=4.55656e-11
+ 1/20 Test  #58: gpu::adaptive_csr ..................   Passed    1.70 sec
+test 59
+      Start  59: gpu::cg_parity
+
+59: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_parity_test.exe
+59: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/conduction
+59: Environment variables:
+59:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+59: Test timeout computed to be: 10000000
+59: [gpu] device=NVIDIA GeForce RTX 5080 (vendorID 0x10de, deviceID 0x2c02, timestamps yes)
+59: [gpu] column1D: worst |dT| = 1.660e-11 K (worst ulp 146); iterations cpu=20 gpu=20 (chunk-quantized, report-only)
+59: [gpu] slab: worst |dT| = 5.291e-08 K (worst ulp 930788); iterations cpu=99 gpu=40 (chunk-quantized, report-only)
+59: [gpu] isolatedIsland: worst |dT| = 0.000e+00 K (worst ulp 0); iterations cpu=1 gpu=10 (chunk-quantized, report-only)
+59: [gpu] plate-e0: GPU worst |dT| vs fixture = 3.312e-05 K, vs CPU = 2.832e-05 K (ulp 996273150)
+59: [gpu] plate-e0: Rjc gpu=0.0502174331 cpu=0.0502174331 fixture=0.0502174331
+59: [gpu] plate-e0: iterations cpu=220 gpu=100 (chunk-quantized, report-only); residual gpu(true)=1.410206e-09 cpu(recursive)=9.722040e-07
+ 2/20 Test  #59: gpu::cg_parity .....................   Passed    0.99 sec
+test 60
+      Start  60: gpu::cg_perface
+
+60: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_perface_test.exe
+60: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/conduction
+60: Environment variables:
+60:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+60: Test timeout computed to be: 10000000
+60: [gpu] device=NVIDIA GeForce RTX 5080 (vendorID 0x10de, deviceID 0x2c02, timestamps yes)
+60: [gpu] per-face: gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000 (degenerate c=0 -> cheb k=3 a=30)] [chunk=twotier f=10 p=50]
+ 3/20 Test  #60: gpu::cg_perface ....................   Passed    0.68 sec
+test 61
+      Start  61: gpu::cg_determinism
+
+61: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_determinism_test.exe
+61: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/conduction
+61: Environment variables:
+61:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+61: Test timeout computed to be: 10000000
+61: [gpu] device=NVIDIA GeForce RTX 5080 (vendorID 0x10de, deviceID 0x2c02, timestamps yes)
+61: [gpu] device=NVIDIA GeForce RTX 5080 (vendorID 0x10de, deviceID 0x2c02, timestamps yes)
+61: [gpu] determinism: iterations=150 (chunk-quantized), rerun + cross-process bit-compare done
+ 4/20 Test  #61: gpu::cg_determinism ................   Passed    1.37 sec
+test 62
+      Start  62: gpu::cg_cheb
+
+62: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_cheb_test.exe
+62: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/conduction
+62: Environment variables:
+62:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+62: Test timeout computed to be: 10000000
+62: [gpu] device=NVIDIA GeForce RTX 5080 (vendorID 0x10de, deviceID 0x2c02, timestamps yes)
+62: [gpu] cheb |dT|inf vs cpu = 1.381e-07 K
+62: [gpu] iterations: jacobi=300 cheb=150
+ 5/20 Test  #62: gpu::cg_cheb .......................   Passed    0.79 sec
+test 63
+      Start  63: gpu::cg_mg
+
+63: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_mg_test.exe
+63: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/conduction
+63: Environment variables:
+63:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+63: Test timeout computed to be: 10000000
+63: [gpu] device=NVIDIA GeForce RTX 5080 (vendorID 0x10de, deviceID 0x2c02, timestamps yes)
+63: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+63: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:nu=2,nu=3' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+63: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:bogus=1' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+63: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:l=0' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+63: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:nmin=63' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+63: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:nu=1.5' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+63: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:nu=2,' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+63: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:alphac=9999' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+63: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='MG' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+63: [gpu] mg describe: gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]
+63: [gpu] mg levels: c=2  n per level: 500000 -> 62500 -> 8125  precondDispatches/iter=23
+63: [gpu] mg |dT|inf vs cpu = 1.773e-07 K
+63: [gpu] child describe (mg:nmin=64 inherited): gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=64] [chunk=twotier f=10 p=50]
+63: [gpu] latch fuzz: 9 malformed CRYO_GPU_PRECOND strings all rejected loudly
+63: [gpu] iterations: cheb=150 mg=30 (chunk=50)
+63: [gpu] degenerate describe: gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000 (degenerate c=0 -> cheb k=3 a=30)] [chunk=twotier f=10 p=50]
+63: [gpu] degenerate |dT|inf vs cpu = 6.763e-09 K (iterations=30)
+63: [gpu] mg hierarchy cache: builds=3 over 4 solves (fresh, post-teardown hit, different topology, evicted re-solve)
+ 6/20 Test  #63: gpu::cg_mg .........................   Passed    3.66 sec
+test 64
+      Start  64: gpu::cg_chunk
+
+64: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_chunk_test.exe
+64: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/conduction
+64: Environment variables:
+64:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+64: Test timeout computed to be: 10000000
+64: [gpu] device=NVIDIA GeForce RTX 5080 (vendorID 0x10de, deviceID 0x2c02, timestamps yes)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:fine=1' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:fine=60' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:prefix=1001' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:fine=10,fine=10' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:bogus=1' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:fine=10,' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='TWOTIER' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='uniform ' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:fine=3' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:fine=20,prefix=100' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+64: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:prefix=20' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+64: [gpu] chunk: cold iterations twotier=150 (chunks 10,10,10,10,10,50,50) uniform=150 (chunks 50,50,50)
+64: [gpu] chunk: warm resume iterations twotier=0 (chunks ) uniform=0; rr0 warm=9.252e-13 vs cold=4.243e-01
+64: [gpu] chunk: perturbed resume twotier=10 iters (chunks 10, rr0=3.092e-07) uniform=50 iters
+64: [gpu] chunk: cap rig (tol 0, max 30) twotier=30 (chunks 10,10,10) uniform=50
+64: [gpu] chunk: 1e-10 cold=150 iters, warm-from-1e-8=0 iters (chunks )
+64: [gpu] chunk latch fuzz: 12 malformed CRYO_GPU_CHUNK strings all rejected loudly
+64: [gpu] child describe (uniform inherited): gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=uniform]
+ 7/20 Test  #64: gpu::cg_chunk ......................   Passed    2.46 sec
+test 65
+      Start  65: gpu::cg_perf
+
+65: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_perf_test.exe
+65: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/conduction
+65: Environment variables:
+65:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+65: Test timeout computed to be: 10000000
+65: [gpu] device=NVIDIA GeForce RTX 5080 (vendorID 0x10de, deviceID 0x2c02, timestamps yes)
+65: [gpu] perf: chunks ms: 1.867 (fine, excluded) 1.859 (fine, excluded) 1.858 (fine, excluded) 1.858 (fine, excluded) 1.856 (fine, excluded) 9.280 9.282 9.289 9.286 9.288
+65: [gpu] perf ms/iter=0.1857 (gate <= 2.0) @ 500000 cells; est. effective bandwidth 689.3 GB/s (256 B/cell/iter model) mgLevels=2
+ 8/20 Test  #65: gpu::cg_perf .......................   Passed    0.77 sec
+test 66
+      Start  66: gpu::context_coexist
+
+66: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\conduction\gpu_context_coexist_test.exe
+66: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/conduction
+66: Environment variables:
+66:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+66: Test timeout computed to be: 10000000
+66: [gpu] device=NVIDIA GeForce RTX 5080 (vendorID 0x10de, deviceID 0x2c02, timestamps yes)
+66: ok:   CPU reference solve converged
+66: ok:   GPU solve (context creation) converged
+66: ok:   GPU solve did not silently fall back to CPU
+66: [gpu] coexist pass 0: worst |dT| vs CPU = 2.196e-09 K
+66: ok:   GPU field matches the CPU engine (<= 1e-6 K)
+66: ok:   volk global dispatch is bit-identical after the GPU solve
+66: ok:   the volk window device still responds through the untouched globals
+66: ok:   GPU solve (context reuse) converged
+66: ok:   GPU solve did not silently fall back to CPU
+66: [gpu] coexist pass 1: worst |dT| vs CPU = 2.196e-09 K
+66: ok:   GPU field matches the CPU engine (<= 1e-6 K)
+66: ok:   volk global dispatch is bit-identical after the GPU solve
+66: ok:   the volk window device still responds through the untouched globals
+66: ok:   Adaptive CSR GPU solves while volk window device remains alive
+66: ok:   CSR context creation and solve preserve every snapshotted volk dispatch
+66: ok:   volk window remains usable after CSR dispatch
+66: ok:   Adaptive CSR GPU solves while volk window device remains alive
+66: ok:   CSR context creation and solve preserve every snapshotted volk dispatch
+66: ok:   volk window remains usable after CSR dispatch
+66: ok:   volk global dispatch is bit-identical after backend destruction
+66: ok:   the volk window device still responds after backend destruction
+66: all coexistence checks passed
+ 9/20 Test  #66: gpu::context_coexist ...............   Passed    0.87 sec
+test 121
+      Start 121: gpu::plate_component_body_parity
+
+121: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\plate\plate_component_body_test.exe "--gpu"
+121: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/plate
+121: Environment variables:
+121:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+121: Test timeout computed to be: 10000000
+121: component bottom GPU/CPU max field error 0 K
+121: component top GPU/CPU max field error 0 K
+121: component stepped GPU/CPU max field error 0 K
+10/20 Test #121: gpu::plate_component_body_parity ...   Passed    0.78 sec
+test 122
+      Start 122: gpu::plate_couple_parity
+
+122: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+122: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/plate
+122: Environment variables:
+122:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+122: Test timeout computed to be: 10000000
+122: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+122:   couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+122:   couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+122:   0.5mm-synthetic                  |dT|inf=7.225e-04 K  dutyRel=6.263e-06  mdotRel=1.382e-05  dPRel=4.239e-05  outer(gpu=12,cpu=12)  headroom=1.384x
+122: perf 0.5mm (230k cells): GPU 2.85 s, CPU 4.07 s (gate: GPU <=25s, GPU not slower)
+11/20 Test #122: gpu::plate_couple_parity ...........   Passed   17.29 sec
+test 123
+      Start 123: gpu::plate_couple_cheb_parity
+
+123: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+123: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/plate
+123: Environment variables:
+123:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+123:  CRYO_GPU_PRECOND=cheb
+123: Test timeout computed to be: 10000000
+123: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA GeForce RTX 5080 [precond=cheb k=3 a=30] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+123:   couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+123:   couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+123:   0.5mm-synthetic                  |dT|inf=5.514e-04 K  dutyRel=1.680e-06  mdotRel=1.095e-05  dPRel=3.024e-05  outer(gpu=12,cpu=12)  headroom=1.814x
+123: perf 0.5mm (230k cells): GPU 2.91 s, CPU 4.49 s (gate: GPU <=25s, GPU not slower)
+12/20 Test #123: gpu::plate_couple_cheb_parity ......   Passed   17.80 sec
+test 124
+      Start 124: gpu::plate_load_face_parity
+
+124: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\libs\plate\plate_load_face_gpu_parity_test.exe
+124: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/libs/plate
+124: Environment variables:
+124:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+124: Test timeout computed to be: 10000000
+124: E14/M2 (x) +z FACE LOAD GPU-vs-CPU parity (gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50])
+124:   gates: |dT|inf <= 1e-03 K on the f32 field, Tmax/Rjc/TbaseAvg <= 1e-09 relative on the f64 scalars
+124: REALIZED 1.0mm(cheb)    |dT|inf = 0 K over 23200 finite cells — the published f32 field is BIT-IDENTICAL across backends (observed, not gated)
+124: REALIZED 1.0mm(cheb)    Tmax cpu 330.42546764327255  gpu 330.42546764326374  rel 2.666480e-14
+124: REALIZED 1.0mm(cheb)    Rjc  cpu 0.12364102516540328  gpu 0.12364102516538907  rel 1.149364e-13
+124: REALIZED 1.0mm(cheb)    TbaseAvg rel 8.752461e-15   iterations cpu=351 gpu=150   cells=28800 (mg=0)
+124: REALIZED 1.0mm(cheb)    placement row: rect/top cells=400 landedArea=0.00039999999999999996 fluxDensity=500000.00000000006 wettedArea=0.0051199999999999996
+124: REALIZED 0.5mm(mg)      |dT|inf = 3.051758e-05 K over 185600 finite cells (gate 1e-03, headroom 32.8x)
+124: REALIZED 0.5mm(mg)      Tmax cpu 330.43993792699462  gpu 330.4399379273886  rel 1.192295e-12
+124: REALIZED 0.5mm(mg)      Rjc  cpu 0.12417562957179996  gpu 0.12417562957372724  rel 1.552058e-11
+124: REALIZED 0.5mm(mg)      TbaseAvg rel 1.186618e-12   iterations cpu=721 gpu=50   cells=230400 (mg=1)
+124: REALIZED 0.5mm(mg)      placement row: rect/top cells=1600 landedArea=0.00039999999999999996 fluxDensity=500000.00000000006 wettedArea=0.0051199999999999996
+13/20 Test #124: gpu::plate_load_face_parity ........   Passed    1.11 sec
+test 208
+      Start 208: gpu::plate_surface_renderer
+
+208: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--surface-smoke"
+208: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/apps/cryostudio
+208: Test timeout computed to be: 10000000
+208: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+208: surface-smoke: PASS - camera frames=48, initial shaded=12279, submissions=61, scene uploads=5, geometry bytes=4752, UBO bytes=5856, readbacks=11, slot waits=11
+14/20 Test #208: gpu::plate_surface_renderer ........   Passed    0.21 sec
+test 209
+      Start 209: gpu::plate_preview_residency
+
+209: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--plate-preview-benchmark"
+209: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/apps/cryostudio
+209: Test timeout computed to be: 180
+209: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+209: sample triangles: 80; GPU geometry vertices: 240
+209: 1280 x 720: CPU raster median 17.230 ms (p95 21.056); GPU orbit mean 0.232 ms; orbit geometry uploads 0, image readbacks 0, uniform bytes/frame 96; checksum 129898
+209: 1920 x 1080: CPU raster median 38.082 ms (p95 39.174); GPU orbit mean 0.503 ms; orbit geometry uploads 0, image readbacks 0, uniform bytes/frame 96; checksum 294261
+15/20 Test #209: gpu::plate_preview_residency .......   Passed    1.37 sec
+test 262
+      Start 262: gpu::window_lifecycle
+
+262: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\tools\w64devkit\bin\cmake.exe "-DEXE=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DOPEN_DESIGN=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation/designs/cpu-evap-import.design.json" "-DOPEN_MESH=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation/meshes/cpu-evap.stl" "-P" "C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/apps/cryostudio/window_lifecycle_e2e.cmake"
+262: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/apps/cryostudio
+262: Test timeout computed to be: 180
+16/20 Test #262: gpu::window_lifecycle ..............   Passed    6.73 sec
+test 263
+      Start 263: gpu::workshop_renderer
+
+263: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--ws-smoke"
+263: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/apps/cryostudio
+263: Test timeout computed to be: 10000000
+263: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+263: ws-smoke: 320x240, items=1, tris=12, shaded px=5393/76800, runs identical=1
+263: ws-smoke: PASS
+17/20 Test #263: gpu::workshop_renderer .............   Passed    0.29 sec
+test 266
+      Start 266: cryostudio::transient_cli_gpu
+
+266: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--open" "C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation/designs/plate-e9-transient-gpu.design.json" "--plate-use-sample" "--run-transient" "--transient-duration" "5" "--transient-dtmax" "1" "--plate-backend" "gpu" "--dump-transient-json" "C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/apps/cryostudio/transient_cli_gpu_out.json"
+266: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/apps/cryostudio
+266: Test timeout computed to be: 10000000
+266: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+266: transient: ok=1 cancelled=0 steps=6 peakTj=274.541 K; byte-replay(threads 1 vs 4)=MATCH
+266: transient: CPU-vs-GPU |ΔTmax|=2.79e-05 K |ΔTbase|=2.06e-06 K (tol 0.001 K) = OK
+266: transient: GPU ring-vs-re-march byte-equality over 6 keyframes = MATCH
+266: transient: wrote C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/apps/cryostudio/transient_cli_gpu_out.json
+18/20 Test #266: cryostudio::transient_cli_gpu ......   Passed    0.37 sec
+test 276
+      Start 276: gpu::workshop_bmp
+
+276: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--load-demo" "r290-chiller-1kw" "--ws-image" "C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/apps/cryostudio/ws_tripwire.bmp"
+276: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/apps/cryostudio
+276: Test timeout computed to be: 10000000
+276: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+276: ws-image: wrote C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/apps/cryostudio/ws_tripwire.bmp (1280x720, 34 items; double-run identical)
+19/20 Test #276: gpu::workshop_bmp ..................   Passed    0.32 sec
+test 304
+      Start 304: gpu::plate_async_gpu
+
+304: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\release-evidence-20261127\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--open" "C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation/designs/plate-e1-sample-r134a.design.json" "--plate-use-sample" "--run-plate" "--plate-async" "--plate-backend" "gpu"
+304: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full/apps/cryostudio
+304: Environment variables:
+304:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/../validation
+304: Test timeout computed to be: 10000000
+304: [solver] plate conduction engine: gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000 (degenerate c=0 -> cheb k=3 a=30)] [chunk=twotier f=10 p=50]
+304: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+304: plate-e2e: run-plate ok=1 Tmax 280.48 K Rjc 0.0543 K/W 20 iters
+304: plate-e2e: async ok=1; matches sync=1
+20/20 Test #304: gpu::plate_async_gpu ...............   Passed    0.76 sec
+
+100% tests passed, 0 tests failed out of 20
+
+Label Time Summary:
+app         =   9.45 sec*proc (5 tests)
+coolprop    =   0.76 sec*proc (1 test)
+gpu         =  60.32 sec*proc (20 tests)
+plate       =  36.97 sec*proc (4 tests)
+
+Total Test time (real) =  60.34 sec
+[gpu-gates] status=pass passed=20 failed=0 skipped=0 - wrote C:\Users\Administrator.COPEGE\cryo-multicore-audit\e17-e18-evidence\gpu-fixes\gpu-a2ebb58c.json

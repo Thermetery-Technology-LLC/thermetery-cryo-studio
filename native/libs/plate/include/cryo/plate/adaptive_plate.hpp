@@ -12,6 +12,9 @@
 
 namespace cryo::plate {
 
+struct ThinFeatureMeasurement;        // cryo/plate/thin_features.hpp (spec 2C)
+class ThinFeatureMeasurementCache;    // cryo/plate/thin_features.hpp (step 2C.5b)
+
 struct PlateSourceAttachment {
   uint8_t axis{2};
   int8_t direction{-1};
@@ -64,24 +67,40 @@ struct AdaptivePlatePreparation {
   size_t estimatedDofs{0};
   std::string topologyIdentity;
   std::vector<AdaptivePreparationDiagnostic> preparationDiagnostics;
+  // Spec 2C: THIN_FEATURE_* result warnings of this preparation's partition (at most one per
+  // code), set only on success. publishAdaptivePlate appends them to every published result, so
+  // copies (rebinding, pool, channels, station, transient frames) carry them unchanged.
+  std::vector<SimWarning> thinWarnings;
   std::optional<PlateSimResult> refusal;
   bool ok() const { return !refusal && diffusion.mesh && geometryField; }
 };
 
+// `thinFeatures` is the plate mesh's thin-feature measurement (measureThinFeatures(input.mesh)).
+// Null means measure here, and only when it is used: a successful preparation classifies it
+// against its own partition (thinWarnings plus Warning diagnostics with worldLocation and
+// RefineRegion), and an E16_GEOMETRY_UNRESOLVED refusal about the plate's own geometry appends
+// the nearest thin feature's thickness and a minimum cell size after its unchanged text. A
+// refusal that names a source body or the IHS slab gets no suffix (step 2C.5b), and an earlier
+// refusal never measures. simulateAdaptivePlate measures at most once per run, at the first pass
+// that classifies or writes that suffix, and shares it with every later pass.
 AdaptivePlatePreparation prepareAdaptivePlate(
     const PlateSimInput&, const AdaptiveDiscretizationPolicy&,
     const std::function<bool()>& cancelled = {},
-    const std::vector<conduction::adaptive::RefinementRegion>& solutionRegions = {});
+    const std::vector<conduction::adaptive::RefinementRegion>& solutionRegions = {},
+    std::shared_ptr<const ThinFeatureMeasurement> thinFeatures = nullptr);
 
 PlateSimResult publishAdaptivePlate(const AdaptivePlatePreparation&,
     const conduction::adaptive::DiffusionResult&);
 
+// `thinFeatureCache` (step 2C.5b): when given, the run's one measurement comes from it, so the
+// probes of a solve-for share one measurement (simulate.cpp). Null measures within the run.
 PlateSimResult simulateAdaptivePlate(const PlateSimInput&,
     const std::optional<SatTable>&,
     const std::function<void(std::optional<double>, const std::string&)>& onProgress = {},
     const std::optional<LiquidPropTable>& liquidTable = std::nullopt,
     const std::optional<SupercriticalPropTable>& scTable = std::nullopt,
     const std::function<bool()>& cancelled = {},
-    conduction::ConductionBackend* backend = nullptr);
+    conduction::ConductionBackend* backend = nullptr,
+    ThinFeatureMeasurementCache* thinFeatureCache = nullptr);
 
 } // namespace cryo::plate

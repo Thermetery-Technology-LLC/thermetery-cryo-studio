@@ -297,6 +297,16 @@ struct PlateViewportGeometry {
   std::optional<cryo::IhsBlockSpec> ihs{};
   std::shared_ptr<const cryo::AdaptivePlateField> preparedGeometry{};
   std::optional<uint64_t> preparationRevision{};
+  /// E18 2B: the channel ports, plate-local metres (plate.channels.inlet / .outlet), drawn as a
+  /// 12-edge wireframe each, offset by bounds min. The shell sets them while the port tools are
+  /// offered (channels on, InternalChannels); absent draws nothing.
+  std::optional<cryo::PortRegion> inlet{};
+  std::optional<cryo::PortRegion> outlet{};
+  /// E18 2B (spec "Generator lock"): false while a 2A generator drives the plate, which disables
+  /// Place inlet / Place outlet with the Detach tooltip. makePlateViewportGeometry sets it to
+  /// !generatorActive, where generatorActive is plate.generator.has_value() (E18 2A.4); Detach
+  /// clears the block and so gives the port tools back.
+  bool channelsAuthorable{true};
 };
 
 // A station result has no authority to bind the global authoring CAD/assignments.

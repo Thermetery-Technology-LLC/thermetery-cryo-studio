@@ -1,0 +1,121 @@
+{
+  "schema": "cryo-gpu-gate-v1",
+  "sha": "a2ebb58c",
+  "commitDate": "2026-11-27T21:28:00-08:00",
+  "status": "pass",
+  "device": "NVIDIA GeForce RTX 5080",
+  "testCount": 20,
+  "passed": 20,
+  "failed": 0,
+  "skipped": 0,
+  "ctestExit": 0,
+  "tests": [
+    {
+      "name": "gpu::adaptive_csr",
+      "result": "passed",
+      "seconds": 1.7
+    },
+    {
+      "name": "gpu::cg_parity",
+      "result": "passed",
+      "seconds": 0.99
+    },
+    {
+      "name": "gpu::cg_perface",
+      "result": "passed",
+      "seconds": 0.68
+    },
+    {
+      "name": "gpu::cg_determinism",
+      "result": "passed",
+      "seconds": 1.37
+    },
+    {
+      "name": "gpu::cg_cheb",
+      "result": "passed",
+      "seconds": 0.79
+    },
+    {
+      "name": "gpu::cg_mg",
+      "result": "passed",
+      "seconds": 3.66
+    },
+    {
+      "name": "gpu::cg_chunk",
+      "result": "passed",
+      "seconds": 2.46
+    },
+    {
+      "name": "gpu::cg_perf",
+      "result": "passed",
+      "seconds": 0.77
+    },
+    {
+      "name": "gpu::context_coexist",
+      "result": "passed",
+      "seconds": 0.87
+    },
+    {
+      "name": "gpu::plate_component_body_parity",
+      "result": "passed",
+      "seconds": 0.78
+    },
+    {
+      "name": "gpu::plate_couple_parity",
+      "result": "passed",
+      "seconds": 17.29
+    },
+    {
+      "name": "gpu::plate_couple_cheb_parity",
+      "result": "passed",
+      "seconds": 17.8
+    },
+    {
+      "name": "gpu::plate_load_face_parity",
+      "result": "passed",
+      "seconds": 1.11
+    },
+    {
+      "name": "gpu::plate_surface_renderer",
+      "result": "passed",
+      "seconds": 0.21
+    },
+    {
+      "name": "gpu::plate_preview_residency",
+      "result": "passed",
+      "seconds": 1.37
+    },
+    {
+      "name": "gpu::window_lifecycle",
+      "result": "passed",
+      "seconds": 6.73
+    },
+    {
+      "name": "gpu::workshop_renderer",
+      "result": "passed",
+      "seconds": 0.29
+    },
+    {
+      "name": "cryostudio::transient_cli_gpu",
+      "result": "passed",
+      "seconds": 0.37
+    },
+    {
+      "name": "gpu::workshop_bmp",
+      "result": "passed",
+      "seconds": 0.32
+    },
+    {
+      "name": "gpu::plate_async_gpu",
+      "result": "passed",
+      "seconds": 0.76
+    }
+  ],
+  "perf": {
+    "msPerIter": 0.1857,
+    "gateMsPerIter": 2,
+    "cells": 500000,
+    "estBandwidthGBs": 689.3,
+    "bandwidthModel": "256 B/cell/iter nominal"
+  }
+}

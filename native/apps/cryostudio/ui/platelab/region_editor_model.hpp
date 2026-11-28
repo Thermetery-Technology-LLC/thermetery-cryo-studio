@@ -21,7 +21,8 @@ namespace cryostudio::ui {
 /// viewport-model tests that include this header do not have on their include path).
 struct PlacementPreview;
 
-enum class PlacementTool { Orbit, Region, Load };
+/// Inlet / Outlet (E18 2B): the port tools; port_placement_model owns their refusals and commit.
+enum class PlacementTool { Orbit, Region, Load, Inlet, Outlet };
 enum class RegionGeomField { X, Y, Z, W, D, H };
 
 struct RegionEditorState {

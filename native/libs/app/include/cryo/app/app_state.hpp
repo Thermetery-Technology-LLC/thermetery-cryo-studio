@@ -42,7 +42,9 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -57,6 +59,7 @@
 #include "cryo/app/plate_loop_config.hpp"  // E13/P2: persisted plate.loop block + lowering helpers
 #include "cryo/app/plate_transient_config.hpp"  // E9/α: persisted transient config (app-level mirror)
 #include "cryo/app/workshop_state.hpp"  // N8: WorkshopState member + section types
+#include "cryo/plate/cold_plate_generator.hpp"  // E18 2A.2: ColdPlateSpec (the plate.generator block)
 #include "cryo/props.hpp"  // SaturationDome, FluidInfo (types only — no CoolProp linkage)
 #include "cryo/types.hpp"
 
@@ -74,11 +77,25 @@ enum class RotAxis : uint8_t;
 }  // namespace cryo::plate
 
 namespace cryo::app {
-struct PlateEditHistory;
+struct DocumentHistory;  // libs/app/src/edit_history.hpp (private; E17 1B.1)
 struct PlateEditHistoryStats {
   uint64_t captures{0};
   uint64_t jsonComparisons{0};
   uint64_t unchangedCommits{0};
+};
+
+/// E17 1B.1: diagnostics of the document undo history, for regression and cost checks. The
+/// counters only ever rise (a document replace keeps them); the depths and byte totals describe
+/// the history as it stands. No solver state participates.
+struct EditHistoryStats {
+  uint64_t captures{0};          ///< slice snapshots taken (graph, ambient or plate)
+  uint64_t keyBuilds{0};         ///< graph value keys built (graph_io::graphKey)
+  uint64_t jsonComparisons{0};   ///< plate authoring JSON comparisons (samePlateAuthoring)
+  uint64_t unchangedCommits{0};  ///< commits settled by the cheap check alone
+  std::size_t undoDepth{0};
+  std::size_t redoDepth{0};
+  std::size_t geometryBytes{0};  ///< distinct geometry over undo + redo (128 MiB budget)
+  std::size_t otherBytes{0};     ///< estimated non-geometry slices over undo + redo (16 MiB budget)
 };
 
 // --------------------------------------------------------------------------------------------
@@ -96,6 +113,22 @@ inline constexpr const char* toString(AppView v) {
   }
   return "builder";
 }
+
+/// E17 1B.1: what one undoEdit or redoEdit restored. All fields are default (false, "",
+/// Builder) when there was nothing to restore; the caller checks canUndo / canRedo first.
+struct RestoreReport {
+  /// The authored plate changed by value (samePlateAuthoring): the plate result was reset and
+  /// the shell resets Plate Lab drafts and the transient run.
+  bool plateChanged{false};
+  /// The physics key (graph_io::graphKey without positions, plus ambient) differs before against
+  /// after the restore: results were marked stale and the input revisions advanced (as they are
+  /// on plateChanged too). False for a layout-only restore, which bumps nothing.
+  bool physicsChanged{false};
+  /// The label of the edit undone or redone, e.g. "Delete condenser".
+  std::string label;
+  /// The view that edit was made in (the shell notices when it differs from the current one).
+  AppView view{AppView::Builder};
+};
 
 enum class TcoolantMode : uint8_t { FromCycle, Manual };    ///< 'fromCycle' | 'manual'
 enum class ChannelsSource : uint8_t { FromCycle, Manual };  ///< 'fromCycle' | 'manual'
@@ -326,6 +359,17 @@ struct PlateResultPresentationProvenance {
   std::optional<double> jetOverride;
 };
 
+/// E18 / spec 2A (step 2A.2): the persisted `plate.generator` block, the parametric cold plate the
+/// plate mesh was generated from. `spec` is set when the block reads as version 1
+/// (cryo::plate::parseColdPlateSpec); otherwise `verbatim` holds the block's text, which the
+/// writer emits unchanged and which nothing edits (the card is read-only). Compare blocks for
+/// dirty, key and undo purposes through their written JSON (plateSectionToOjson), never through
+/// ColdPlateSpec values: a Parallel spec does not keep firstPass through write and parse.
+struct ColdPlateGeneratorBlock {
+  std::optional<cryo::plate::ColdPlateSpec> spec;
+  std::string verbatim;
+};
+
 struct PlateLabState {
   /// Derived solve geometry; native projects embed the raw import or direct mesh on save.
   std::shared_ptr<const TriangleMesh> mesh;
@@ -404,6 +448,18 @@ struct PlateLabState {
   std::vector<PlateResultPresentationProvenance> loopStationProvenance;
   /// Mesh-import transform params (design v5, E4/P1) — see MeshImportSettings.
   MeshImportSettings meshImport;
+  /// E18 / spec 2A: the PERSISTED `plate.generator` block, written after `meshImport` and before
+  /// `geometry`, present IFF set (absent ⇒ no key ⇒ byte-identical). Load-authoritative (a design
+  /// without the block CLEARS it). On open a supported block with no embedded geometry
+  /// regenerates the mesh; embedded geometry wins over the parameters. Part of the plate
+  /// authoring registry (copyPlateAuthoring + plateSectionToOjson), so the document key and undo
+  /// see it.
+  std::optional<ColdPlateGeneratorBlock> generator;
+  /// E18 / spec 2A: runtime notice about the generator block (an embedded plate that differs
+  /// from its parameters, an unsupported version, parameters that cannot be generated). UI
+  /// state: never serialized. copyPlateAuthoring does not copy it and resets it on its target,
+  /// so undo, redo, a cancelled edit and New all drop it.
+  std::optional<std::string> generatorNotice;
   /// Import pipeline: the post-unit-scale raw mesh is embedded in native projects. This is the
   /// PRE-transform import the derivation re-runs from when meshImport changes, and the
   /// derived per-body split (ALL bodies, final translation applied — hidden ones included so
@@ -520,6 +576,16 @@ struct PlateRunRequest {
   std::optional<CoolantFluidSpec> coolantFluid{};
 };
 
+/// E18 2E.2 (spec 2E "Validity"): what AppState::plateRunInputs() returns — every field of a
+/// PlateRunRequest except the token, decided by the same rules beginRunPlate applies (beginRunPlate
+/// builds its request from this value). 1C's submissionFingerprint field overload takes these four.
+struct PlateRunInputs {
+  PlateSimInput input;
+  std::optional<SystemSpec> coupledCycleSpec;
+  std::optional<double> commandedChargeKg;
+  std::optional<CoolantFluidSpec> coolantFluid{};
+};
+
 /// E13/P2 (D-E13-17): the loop-of-plates run request. A SEPARATE path from PlateRunRequest (which
 /// stays textually untouched — the absent ⇒ byte-identical proof) under the SAME
 /// EngineJobKind::Plate admission and `activePlateInputRevision_` gate.
@@ -546,6 +612,30 @@ struct NativePlateCreationMethod {
 // Initial authored template policy only. Does not rewrite loaded/explicit requests or gate
 // general engine capability; UI consumes this decision rather than duplicating its constants.
 NativePlateCreationMethod nativePlateTemplateCreationMethod(const PlateSimInput&,const std::string& presetId);
+
+/// E18 2A.7 ([F] amendment 2, rule A2'): one anchor of a coordinate the datum carry moves.
+/// `axis` is the coordinate's world axis (0 x, 1 y, 2 z), `base` the coordinate's value when the
+/// anchor was made and `anchor` the plate datum (bbox minimum) on that axis at that time. The
+/// anchor GIVES, at a datum `d`, `base` when `d` equals `anchor` on its axis bit for bit, else
+/// `base - (d - anchor)`.
+struct PlateDatumCarryAnchor {
+  int axis{0};
+  double base{0.0};
+  double anchor{0.0};
+};
+/// E18 2A.7 ([F] amendment 2, rule A2'): the anchors of one carried coordinate, oldest first.
+struct PlateDatumCarryEntry {
+  std::vector<PlateDatumCarryAnchor> anchors;
+};
+/// E18 2A.7 ([F] amendments A and 2): the session memo of carryPlateItemsWithDatum (loadmap.hpp),
+/// which makes a coordinate return to its exact bits whenever it holds, at the current datum, a
+/// value the memo has seen there. One entry per carried coordinate, in the carry's order.
+/// Session state only: never saved, exported, snapshotted for undo, or part of any fingerprint or
+/// document key. Cleared where the plate is replaced as a whole (setPlateMesh, importPlateMesh, a
+/// document replace).
+struct PlateDatumCarryMemo {
+  std::vector<PlateDatumCarryEntry> entries;
+};
 
 
 class AppState {
@@ -621,6 +711,11 @@ class AppState {
   /// nullopt when compilation fails or another job owns the worker. On success attaches
   /// ambient and returns the spec plus its generation-owned claim.
   std::optional<CycleRunRequest> beginRunCycle();
+  /// E18 2E.2 (spec 2E "Validity"): what beginRunCycle would compile, without the token:
+  /// compileGraph(nodes, edges), with ambient attached to the spec when the graph compiles.
+  /// CONST: no engine claim, and compileErrors is not written (beginRunCycle copies `errors`
+  /// into it). beginRunCycle builds its request from this value.
+  CompileOutput cycleRunInputs() const;
   /// runCycle success: only the owning token with a current captured input revision publishes
   /// result/domes/navigation; an obsolete owner releases without publishing.
   void finishRunCycle(const EngineJobToken& token, std::shared_ptr<const SystemResult> result,
@@ -634,6 +729,12 @@ class AppState {
   /// Monotonic ownership version for every input captured by beginRunPlate().
   uint64_t plateInputRevision{0};
   PlateBackendJobModel plateBackendJob;
+  /// E18 2A.7 ([F] amendments A and 2): the anchors of the datum carry (PlateDatumCarryMemo).
+  /// Written only by carryPlateItemsWithDatum; cleared by setPlateMesh, importPlateMesh and
+  /// resetForDocumentReplace. Not in the undo history: an undo or a redo restores the plate's
+  /// values and leaves this memo as it was, and the next carry finds the anchor that gives the
+  /// restored value at the current datum, so the coordinate returns to its exact bits.
+  PlateDatumCarryMemo plateDatumCarry;
   bool plateResultCurrent() const;
   bool plateLoopResultCurrent() const;
   /// Native panels edit typed plate fields directly; call once for each committed input edit.
@@ -648,6 +749,63 @@ class AppState {
   /// associations become durable review records and block solving until explicitly resolved.
   /// Raw SI geometry is embedded on save; reopening needs no external source file.
   void importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const std::string& name);
+  /// E18 / spec 2A (step 2A.3): "New cold plate". A user mutator (it marks through
+  /// markUserEdit, so inside a transaction it is one undo step). Seeds the plate once from
+  /// defaultColdPlateSpec(pattern) through setPlateMesh: wettedMode InternalChannels, Manual
+  /// single-phase water at 300 K, 0.02 kg/s and 2e5 Pa, the derived inlet and outlet bands, a
+  /// centred 20 x 20 mm 200 W "die" when the plate has no load, and the creation method of
+  /// nativePlateTemplateCreationMethod (both patterns Uniform at 0.5 mm with a notice:
+  /// "cold-plate-serpentine" by D-E18-5, "cold-plate-parallel" by E17 1D.9). Loads are not carried.
+  void createColdPlate(cryo::plate::ColdPlatePattern pattern);
+  /// E18 / spec 2A (step 2A.3): one committed generator edit. A user mutator (marks through
+  /// markUserEdit). An invalid spec never replaces the plate: the validation error is returned
+  /// and nothing changes. Otherwise the plate is regenerated through setPlateMesh (one
+  /// plateInputRevision bump, no second one), the block and the derived port bands are assigned,
+  /// and top- and bottom-face loads, the IHS block and analytic source bodies keep their offset
+  /// from the plate centre (carryFootprintByCentre, D-E18-1); generatorNotice names loads that
+  /// now overhang the plate and side-face loads that were not moved. wettedMode and the channel
+  /// settings other than the ports are never touched. Under Uniform with InternalChannels the
+  /// generalised void invariant (channelCount components for Parallel, 1 for Serpentine) runs,
+  /// and a failure sets the failed-result refusal.
+  std::optional<cryo::plate::ColdPlateSpecError> applyColdPlateGenerator(
+      const cryo::plate::ColdPlateSpec& spec);
+  /// E18 / spec 2A (step 2A.4): "Detach". A user mutator (marks through markUserEdit). Drops
+  /// plate.generator and generatorNotice and keeps everything else: the mesh, its name, the loads
+  /// and the ports, which become ordinary authored ports again (2B's tools return, starting from
+  /// the derived bands). The solve input does not change; plateInputRevision still advances once,
+  /// as for every authored plate write. Does nothing when no generator block is set.
+  void detachColdPlateGenerator();
+  /// E18 / spec 2A (step 2A.4): "Regenerate", offered when the plate differs from its parameters
+  /// (an embedded mesh that loadDesign kept, or the procedural sample a design names). A user
+  /// mutator (marks through markUserEdit). Rebuilds the plate from the readable block exactly as
+  /// applyColdPlateGenerator does; both measure the footprint change from the mesh in place
+  /// (E18 2A.7), so loads keep their offset from the centre of the plate they were placed on
+  /// (carryFootprintByCentre, D-E18-1). Returns the validation error, and changes
+  /// nothing, when the parameters cannot be generated; does nothing and returns nullopt when no
+  /// readable block is set.
+  std::optional<cryo::plate::ColdPlateSpecError> regenerateColdPlate();
+  /// E18 / spec 2A (step 2A.4, E18 [F] ruling 35): the shell's sample staging (--plate-demo,
+  /// --plate-use-sample). Makes the procedural sample the plate through setPlateMesh, except when
+  /// a generator block is set and the plate already is the sample under its sentinel name: that
+  /// is a design that names the sample and embeds no geometry, which loadDesign has staged, and
+  /// staging it again would only drop the block. Then nothing changes and the block is kept and
+  /// written back on save.
+  void stageSamplePlate();
+  /// E18 / spec 2A (step 2A.4): what the card shows and Run needs to know about the generator.
+  struct ColdPlateGeneratorStatus {
+    /// The block reads as version 1 (plate.generator->spec is set).
+    bool readable{false};
+    /// The plate is the one its parameters generate (no import, positions byte-equal).
+    bool matchesParameters{false};
+    /// The generalised void invariant's refusal on the current state (spec 2A: channelCount
+    /// enclosed cavities for Parallel, one for Serpentine, with the bands as seals). Set only for
+    /// a plate that matches its parameters, under Uniform with InternalChannels and both ports.
+    std::optional<std::string> voidRefusal;
+  };
+  /// Derived from the current state alone (no cache, no history), so the card and Run agree after
+  /// undo, redo and a change of the cell size or method. Generates the plate when a readable block
+  /// is set and voxelizes it when the invariant applies. All false and empty without a generator.
+  ColdPlateGeneratorStatus coldPlateGeneratorStatus() const;
   /// Explicitly acknowledge a source-body remap (empty id acknowledges revised visibility).
   void resolveGeometryBinding(const std::string& bodyId);
   /// Preserve pending geometry review through an authored source-body rename or duplicate.
@@ -658,6 +816,10 @@ class AppState {
   /// physics writes must advance plateInputRevision (the existing store mutation contract).
   /// Unchanged frames reuse a snapshot; geometry names/review metadata are compared directly.
   /// History contains authored state and shared immutable geometry, never solver results.
+  /// E17 1B.1: these are wrappers over the document history below (begin/commit/undo/redo/can*
+  /// are beginDocumentEdit, commitDocumentEdit, undoEdit, redoEdit, canUndo and canRedo), so a
+  /// marked graph edit inside the same transaction is part of the same step. cancelPlateEdit
+  /// stays plate-only: it restores the plate fields the transaction began with and closes it.
   void beginPlateEdit();
   bool commitPlateEdit();
   void cancelPlateEdit();
@@ -667,11 +829,72 @@ class AppState {
   bool canRedoPlateEdit() const;
   /// Lightweight diagnostics for regression/performance checks; no solver state participates.
   PlateEditHistoryStats plateEditHistoryStats() const;
+
+  // --- document edit history (E17 1B.1, spec 1B "Undo and redo in every view") ---
+  // One linear history for the whole design (graph, ambient and plate slices, and since 1B.2
+  // the doc companion: the backing document's nodes, edges and workshop subtrees, and since
+  // 1B.7 its plate subtree without the geometry value, copied only when docGeneration_ moved
+  // and written back on restore, so an undo returns the saved bytes; 1B.3 adds the workshop
+  // slice). The shell opens a transaction per frame and commits it when no gesture is in
+  // progress. Headless paths open none, so nothing records.
+  //
+  // Recording rule: user mutators call markUserEdit themselves (moveNode, deleteNode,
+  // deleteEdge, onConnect, addPart, updateNodeData, setAmbient, and first thing in the three
+  // apply methods); derived writers never do (setEdgeLine, setGraph, routeSync, writeback,
+  // finishRun*, the Plate Lab load mirror into a linked cold plate). A commit pushes one step
+  // when a mark is set and the graph, ambient or workshop changed by value, or when the
+  // authored plate changed (samePlateAuthoring, the Plate Lab rule, mark or not). The graph and
+  // the plate are compared by value only past their cheap gates: the graph when
+  // cycleInputRevision moved or its node ids, positions or edge ids changed; the plate when
+  // plateInputRevision moved or samePlateMetadata fails. So every write of graph data advances
+  // cycleInputRevision and every write of a persisted plate field advances plateInputRevision
+  // (markPlateInputChanged), or joins samePlateMetadata (E17 1B.7, [F] ruling 49 H3). Any
+  // other change refreshes the present state in place and pushes nothing; a plate write that
+  // passes both plate gates is not even refreshed, and the next plate step's undo reverts it.
+  //
+  // History never feeds dirty: documentDirty() is the only dirty signal, and the history never
+  // calls markDocumentSaved or markDocumentUnsaved. Every document replace (loadDesign,
+  // newDesign) clears it; setGraph alone neither marks nor clears. Bounds: 64 undo steps,
+  // 128 MiB of distinct geometry and 16 MiB of other slices (byte estimates fixed at capture).
+
+  /// Open a transaction (no-op while one is open). Refreshes the present state in place first,
+  /// so changes made outside any transaction never become part of the next step.
+  void beginDocumentEdit();
+  /// Close the open transaction. Returns true iff it pushed an undo step (which drops redo).
+  bool commitDocumentEdit();
+  /// Name the open transaction's step: the first label and the current view win. Outside a
+  /// transaction it does nothing.
+  void markUserEdit(const std::string& label);
+  /// A transaction is open and carries a mark.
+  bool hasPendingUserEdit() const;
+  /// Commit the open transaction, then restore the state before the last step: plate first,
+  /// then graph, ambient, workshop and doc slices, then the settle, then staleness once. Results
+  /// are never revived: on a physics or plate change (RestoreReport) both input revisions
+  /// advance and the cycle result, if any, is marked stale; a restored plate resets the plate
+  /// result. A layout-only restore bumps nothing, so a running solve still publishes.
+  RestoreReport undoEdit();
+  /// Commit the open transaction (a new step drops the redo branch), then re-apply the last
+  /// undone step.
+  RestoreReport redoEdit();
+  /// An undo step exists, or the open transaction would push one.
+  bool canUndo() const;
+  bool canRedo() const;
+  /// Label of the step undoEdit / redoEdit would act on ("" when none).
+  std::string undoLabel() const;
+  std::string redoLabel() const;
+  /// History identity of the present state: a pushing commit creates one, undo and redo restore
+  /// the stored one, derived refreshes keep it, a document replace creates one. It is NOT a
+  /// dirty signal (documentDirty() is).
+  uint64_t documentEditSerial() const;
+  EditHistoryStats editHistoryStats() const;
+
   /// Web setMeshImport: sanitizeMeshImport field rules on the merged patch, then re-derive
   /// from rawImport when present (the re-derivation also resets result — the merged solve
   /// mesh changed); without rawImport stores the settings only (they apply at the next
-  /// import) and leaves the current mesh untouched. A changed hidden list also carries the
-  /// side-face loads with the plate's bottom bbox plane (carrySideLoadsWithDatum, D-E14-7).
+  /// import) and leaves the current mesh untouched. A changed hidden list also carries every
+  /// plate-local item (ports, bath seal, loads, IHS block, analytic bodies, jet target) with the
+  /// plate's bbox minimum, so each keeps its world position (carryPlateItemsWithDatum, D-E14-7,
+  /// E18 2A.7).
   void setMeshImport(const MeshImportSettings& next);
   /// Refresh the plate-only mesh/datum after component tagging (or a tag-driven hide/show): a
   /// re-derive from rawImport with the current meshImport. Keeps imported component indices
@@ -684,8 +907,15 @@ class AppState {
   std::string emptyPlateImportReason() const;
   /// Pure plate-input derivation used by beginRunPlate and direct truth-table tests.
   std::optional<PlateSimInput> plateInput() const;
+  /// E18 2E.2 (spec 2E "Validity"): what beginRunPlate would submit, without the token:
+  /// plateInput(), the authored coolant (single-phase channels runs only) and the coupled
+  /// routing (coupledCycleSpec compiled with ambient, commandedChargeKg) of a From-cycle flooded
+  /// pool. nullopt exactly when plateInput() is. CONST: no engine claim, no state change.
+  std::optional<PlateRunInputs> plateRunInputs() const;
   /// runPlate phase 1: nullopt when no mesh or another job owns the worker. Sets running +
-  /// indeterminate progress and returns the assembled input plus its generation-owned claim.
+  /// indeterminate progress and returns plateRunInputs() plus its generation-owned claim.
+  /// E18 2A.4: also nullopt, with the refusal published as the failed plate.result, when a
+  /// generated plate fails the void invariant (coldPlateGeneratorStatus().voidRefusal).
   std::optional<PlateRunRequest> beginRunPlate();
   std::optional<PlateRunRequest> beginPreparePlate();
   bool finishPreparePlate(const EngineJobToken&, PlatePreparationReport);
@@ -742,8 +972,13 @@ class AppState {
   /// Why a loop run cannot start (nullopt ⇒ it can). The Loop card shows it as an ADVISORY; the
   /// run itself refuses. Strings are pinned by app_state_test.
   std::optional<std::string> loopRunBlocker() const;
+  /// E18 2F.1: the secondary-loop issues of `plate.loop` (cryo::app::secondaryLoopIssues), with
+  /// the context built from `cycleResult` and the cached graph compile. Empty without a loop block
+  /// or without a sink. loopRunBlocker's secondary branch returns the first issue's text.
+  std::vector<LoopIssue> secondaryLoopIssues() const;
   /// runPlateLoop phase 1: nullopt when loopRunBlocker() fires, the inlet does not resolve, or
   /// the coordinator refuses. Claims the SAME EngineJobKind::Plate slot as beginRunPlate.
+  /// E18 2A.4: refuses a generated plate that fails the void invariant as beginRunPlate does.
   std::optional<PlateLoopRunRequest> beginRunPlateLoop();
   /// The owner always releases; publishes only for the captured input revision. On publish the
   /// HOTTEST station is selected and `plate.result` is ALIASED into it (shared_ptr aliasing).
@@ -777,8 +1012,24 @@ class AppState {
   // --- persistence ---
   /// v5 design JSON via the DesignFile backing document: graph/ambient/plate/workshop
   /// patched in place (graph_io), untouched sections byte-preserved. Mirrors serializeDesign
-  /// key order.
+  /// key order. It PATCHES doc_ and advances docGeneration_: call it only where the bytes are
+  /// the new saved file (a successful save, a CLI writing its output). A save that can fail goes
+  /// through writeDesignWith; anything else that only needs the bytes uses serializeDesignCopy.
   std::string serializeDesign() const;
+  /// E17 1B.7 ([F] ruling 49, K1): the bytes serializeDesign() would return now, made from a copy
+  /// of the backing document. doc_ and docGeneration_ are not touched, so the undo history and
+  /// every later save are exactly as if it had never run. 1A.4's autosave MUST use this and never
+  /// serializeDesign(): an autosave must never patch the backing document (it amends ruling 36
+  /// on that point). It still reads the state and doc_, so it runs on the UI thread, which hands
+  /// the bytes to the writer's worker (ruling 36).
+  std::string serializeDesignCopy() const;
+  /// E17 1B.7 (K1): serializeDesign() made transactional on the backing document. Patches a copy
+  /// of doc_, passes the bytes to `write`, and adopts the copy (doc_ and docGeneration_ then
+  /// stand as serializeDesign() leaves them) only when `write` returns true. When it returns
+  /// false or throws, doc_ and docGeneration_ are as they were, so documentDirty(), an undo and
+  /// the next save see no trace of the attempt. saveDesignFileAtomic saves through it. Returns
+  /// what `write` returned.
+  bool writeDesignWith(const std::function<bool(const std::string& bytes)>& write) const;
   struct LoadResult {
     bool ok{false};
     std::string error;
@@ -790,10 +1041,60 @@ class AppState {
   /// released (the importPlateMesh rule, other door): they index a different mesh.
   LoadResult loadDesign(const std::string& json);
 
+  // --- document state (E17 1A.1, spec 1A "Data model") ---
+  /// One canonical JSON string of exactly what serializeDesign writes, in four named sections:
+  /// graph (graph_io::graphKey, positions included), ambient, workshop
+  /// (graph_io::workshopSectionToOjson) and plate (plateDocumentKey: the plate authoring key
+  /// without the never-saved _solveFor and _geometryNotice; geometry enters as a pointer token,
+  /// rawImport else mesh). A pure function of the document values: nothing is cached, and it
+  /// never reads or bumps cycleInputRevision / plateInputRevision.
+  std::string documentKey() const;
+  /// Remember documentKey() as the saved state (and keep the saved geometry's identity so a
+  /// recycled allocation address can never read clean). loadDesign and newDesign call it; the
+  /// shell calls it after a successful save.
+  void markDocumentSaved();
+  /// Forget the saved state: documentDirty() is true until the next markDocumentSaved. For a
+  /// recovered autosave, whose bytes were never saved to its own path. (A fresh AppState is not
+  /// in this state: the constructor takes the baseline.)
+  void markDocumentUnsaved();
+  /// documentKey() != the key at the last markDocumentSaved (always true after
+  /// markDocumentUnsaved and until the next markDocumentSaved). A freshly constructed AppState
+  /// reads clean: the constructor takes the baseline, like newDesign. The tie that binds the design:
+  /// documentDirty() equals (serializeDesign() != the bytes at the last save). Solver runs,
+  /// view changes and selection changes do not change the key.
+  bool documentDirty() const;
+  /// Replace the open design with an empty one built under `creationPolicy`: nodes, edges,
+  /// ambient, Workshop, the backing document and the plate authoring fields come from a fresh
+  /// AppState; derived plate state (bodies, results, provenance) is dropped; revisions advance,
+  /// job tokens and history reset, nodeCounter_ returns to 1. Like loadDesign it keeps
+  /// engineCoordinator, fluids and plate.running, so a late finishRunPlate for a run started
+  /// before the call is rejected. The new design reads clean (markDocumentSaved).
+  void newDesign(PlateCreationPolicy creationPolicy);
+
  private:
   std::unique_ptr<DesignFile> doc_;  ///< backing document (document-preserving)
-  std::unique_ptr<PlateEditHistory> plateEditHistory_;
+  /// E17 1B.2: advances whenever doc_ may have changed: serializeDesign (which patches it, hence
+  /// mutable), loadDesign and newDesign (which replace it), and a history restore (which writes
+  /// the doc companion back). The history copies doc_'s subtrees only when it moved.
+  mutable uint64_t docGeneration_{0};
+  /// E17 1B.1: the document undo history (always allocated; empty until the first begin).
+  std::unique_ptr<DocumentHistory> history_;
+  /// Shared body of undoEdit and redoEdit.
+  RestoreReport restoreFromHistory(bool redo);
   int nodeCounter_{1};
+  /// documentKey() at the last markDocumentSaved, taken at the end of construction; nullopt only
+  /// after markDocumentUnsaved (no saved state: always dirty).
+  std::optional<std::string> savedKey_;
+  /// The geometry object the saved key's pointer token names (rawImport else mesh). Weak, so it
+  /// keeps no memory alive; if it has expired the token's address may have been recycled and
+  /// the document reads dirty even when the key strings match.
+  std::weak_ptr<const TriangleMesh> savedGeometry_;
+  bool savedHadGeometry_{false};
+  /// The part of loadDesign's tail that only RESETS state (results, stale flags, selection,
+  /// input revisions, job tokens, edit history), shared by loadDesign and newDesign. It adopts
+  /// nothing: the caller has already installed the new nodes, edges, ambient, Workshop and
+  /// doc_. It does not touch nodeCounter_ (newDesign sets it; loadDesign only raises it).
+  void resetForDocumentReplace();
   uint64_t activeCycleInputRevision_{0};
   uint64_t activePlateInputRevision_{0};
   std::optional<PlateBackendJobToken> activePlateBackendToken_;

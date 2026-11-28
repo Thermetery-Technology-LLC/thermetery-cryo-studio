@@ -536,7 +536,8 @@ function singlePhaseAccuracy(): PlateResultHint {
   return {
     text: 'single-phase h: fully-developed laminar (conservative)',
     tooltip:
-      'Single-phase waterblock h uses the fully-developed laminar Nusselt number — it under-predicts h in short entrance-dominated channels, so the die temperature is over-predicted (conservative).',
+      'Single-phase waterblock h uses the fully-developed laminar Nusselt number — it under-predicts h in short entrance-dominated channels, so the die temperature is over-predicted (conservative). ' +
+      'The desktop app models duct shape, entrance length and port losses, so it gives a different single-phase h and pressure drop for the same design.',
     chip: true,
   };
 }

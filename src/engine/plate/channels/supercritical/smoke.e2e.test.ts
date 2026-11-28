@@ -11,6 +11,7 @@ import type { PlateSimInput } from '../../../types';
 import { generateSamplePlate } from '../../sample';
 import { runPlateSim } from '../../index';
 import { prepareSupercriticalRun } from '../../../worker/channelsPrep';
+import { E7_SC_ENGINE_VERSION } from './version';
 
 function scInput(overrides: Partial<PlateSimInput['channels']> = {}): PlateSimInput {
   return {
@@ -65,7 +66,7 @@ describe('E7ζ supercritical e2e (real CoolProp CO2)', () => {
     expect(codes).toContain('SC_PSEUDOCRITICAL_CROSSED');
     expect(codes).toContain('SC_DETERIORATION_RISK');
     // Provenance stamped with the sc engine version (present-IFF-supercritical-solve).
-    expect(result.provenance?.engineVersion).toBe('e7-sc-0.1.0');
+    expect(result.provenance?.engineVersion).toBe(E7_SC_ENGINE_VERSION);
 
     const met = result.channels?.mixedExitTemperature as number;
     expect(met).toBeGreaterThan(305); // heated
@@ -121,6 +122,6 @@ describe('E7ζ supercritical e2e (real CoolProp CO2)', () => {
     const codes = result.warnings.map((w) => w.code);
     expect(codes).toContain('SC_SUBCRITICAL_PRESSURE');
     expect(codes).not.toContain('SC_EXPERIMENTAL');
-    expect(result.provenance?.engineVersion).not.toBe('e7-sc-0.1.0');
+    expect(result.provenance?.engineVersion).not.toBe(E7_SC_ENGINE_VERSION);
   });
 });

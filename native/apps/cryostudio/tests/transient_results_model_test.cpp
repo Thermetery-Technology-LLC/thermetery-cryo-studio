@@ -5,9 +5,13 @@
 #include "ui/transient/transient_results_model.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <string>
+#include <vector>
+
+#include "cryo/plate/transient.hpp"
 
 namespace {
 int failures = 0;
@@ -325,26 +329,115 @@ int main() {
     check(rows.front().label == "Status", "rows: status banner first");
   }
 
-  // ---- [QW-5] march-series CSV builder ------------------------------------------------------
+  // ---- [QW-5] march-series CSV builder (E17 1C.2: stamp block, degrees C, csv_format) --------
   {
     const std::vector<double> t = {0.0, 0.5, 1.0};
     const std::vector<double> tmax = {300.0, 310.25, 320.5};
-    const std::vector<double> shortCol = {1.0};  // shorter than the axis → blank cells
-    const std::vector<TransientCsvColumn> cols = {{"T_max_K", &tmax},
-                                                  {"pool, kPa \"raw\"", &shortCol}};
-    const std::string csv = transientMarchCsv(t, cols);
-    check(csv.rfind("t_s,T_max_K,\"pool, kPa \"\"raw\"\"\"\n", 0) == 0,
-          "csv: header row with RFC-4180 quoting for comma/quote headers");
+    const std::vector<double> shortCol = {1.0};  // shorter than the axis -> blank cells
+    const std::vector<TransientCsvColumn> cols = {{"T_max_C", tmax}, {"pool, kPa \"raw\"", shortCol}};
+    const cryo::app::CsvStampLines stamp = {{"format", "cryostudio-export-1"},
+                                            {"table", "transient_march"}};
+    const std::string head = std::string("\xEF\xBB\xBF") + "# format: cryostudio-export-1\n" +
+                             "# table: transient_march\n";
+    const std::string csv = transientMarchCsv(t, cols, stamp);
+    check(csv.rfind(head + "t_s,T_max_C,\"pool, kPa \"\"raw\"\"\"\n", 0) == 0,
+          "csv: BOM, stamp block, then the header row with RFC-4180 quoting");
     check(csv.find("\n0.5,310.25,\n") != std::string::npos,
           "csv: data row carries the value and blanks the short column");
     check(csv.find("\n1,320.5,\n") != std::string::npos, "csv: %.17g trims cleanly");
-    // Row count: header + one row per step, trailing newline.
+    // Row count: 2 stamp lines + header + one row per step, trailing newline.
     std::size_t lines = 0;
     for (char c : csv)
       if (c == '\n') ++lines;
-    check(lines == 4, "csv: header + 3 steps");
-    check(transientMarchCsv({}, cols) == "t_s,T_max_K,\"pool, kPa \"\"raw\"\"\"\n",
-          "csv: empty axis emits the header only");
+    check(lines == 6, "csv: stamp + header + 3 steps");
+    check(transientMarchCsv({}, cols, stamp) == head + "t_s,T_max_C,\"pool, kPa \"\"raw\"\"\"\n",
+          "csv: empty axis emits the stamp and header only");
+  }
+
+  // ---- E17 1C.7 (X3): a cancelled march says so in its stamp; a finished one is unchanged ----
+  {
+    const std::vector<double> t = {0.0, 100.0, 200.0};
+    const std::vector<double> tmax = {300.0, 310.0, 320.0};
+    const std::vector<TransientCsvColumn> cols = {{"T_max_C", tmax}};
+    const cryo::app::CsvStampLines base = {{"format", "cryostudio-export-1"},
+                                           {"table", "transient_march"},
+                                           {"exported_utc", "2026-01-01T00:00:00Z"}};
+    const std::string head = std::string("\xEF\xBB\xBF") + "# format: cryostudio-export-1\n" +
+                             "# table: transient_march\n# exported_utc: 2026-01-01T00:00:00Z\n";
+    const std::string body = "t_s,T_max_C\n0,300\n100,310\n200,320\n";
+
+    cryo::app::CsvStampLines finished = base;
+    appendTransientCancelledStamp(finished, false, 200.0, 600.0);
+    check(finished == base, "cancelled stamp: a finished march adds no line");
+    check(transientMarchCsv(t, cols, finished) == head + body,
+          "cancelled stamp: a finished march's file is byte-identical to the plain stamp");
+
+    cryo::app::CsvStampLines cancelled = base;
+    appendTransientCancelledStamp(cancelled, true, 200.0, 600.0);
+    check(cancelled.size() == base.size() + 1, "cancelled stamp: one line added");
+    check(transientMarchCsv(t, cols, cancelled) ==
+              head +
+                  "# cancelled: true; partial; reached_t_s=200; requested_duration_s=600\n" +
+                  body,
+          "cancelled stamp: the line follows the stamp block, with the time reached and the "
+          "duration asked for, and the rows are unchanged");
+
+    cryo::app::CsvStampLines fractional = base;
+    appendTransientCancelledStamp(fractional, true, 0.1, std::numeric_limits<double>::quiet_NaN());
+    check(fractional.back().second ==
+              "true; partial; reached_t_s=0.10000000000000001; requested_duration_s=",
+          "cancelled stamp: values are %.17g and a non-finite one is empty");
+  }
+
+  // ---- E17 1C.2 test 6: transientCsvColumns converts to degrees C ---------------------------
+  {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const std::vector<double> tmaxK = {300.0, nan};
+    const std::vector<double> srcK = {350.0, 351.0};
+    const std::vector<TransientCsvSeriesK> series = {{"T_max", &tmaxK}, {"die \"A\", left", &srcK}};
+    const std::vector<TransientCsvColumn> cols = transientCsvColumns(series, nullptr);
+    check(cols.size() == 2, "cols: one column per series, no result -> no pool columns");
+    check(cols[0].header == "T_max_C", "cols: T_max_C");
+    check(cols[1].header == "die \"A\", left_C", "cols: a source label keeps its text, ends _C");
+    check(std::abs(cols[0].values[0] - 26.85) < 1e-12, "cols: 300 K is 26.85 C");
+    check(std::isnan(cols[0].values[1]), "cols: NaN stays NaN until the writer");
+    check(std::abs(cols[1].values[1] - 77.85) < 1e-12, "cols: 351 K is 77.85 C");
+
+    const std::vector<double> t = {0.0, 1.0};
+    const std::string csv =
+        transientMarchCsv(t, cols, {{"format", "cryostudio-export-1"}, {"table", "transient_march"}});
+    const std::size_t table = csv.find("# table: transient_march\n");
+    const std::size_t header = csv.find("t_s,T_max_C,");
+    check(table != std::string::npos && header != std::string::npos && table < header,
+          "csv: '# table: transient_march' precedes the header");
+    check(csv.find("_K") == std::string::npos, "csv: no _K column");
+    const std::size_t row0 = csv.find("\n0,");
+    check(row0 != std::string::npos &&
+              std::abs(std::strtod(csv.c_str() + row0 + 3, nullptr) - 26.85) < 1e-12,
+          "csv: the first T_max value parses to 26.85");
+    check(csv.find("\n1,,") != std::string::npos, "csv: the NaN cell is empty, not 'nan'");
+    check(csv.find("nan") == std::string::npos, "csv: no 'nan' text anywhere");
+
+    // Pool and film columns: present IFF the result carries them, SI names unchanged.
+    cryo::plate::TransientResult r;
+    check(transientCsvColumns(series, &r).size() == 2, "cols: an empty result adds no columns");
+    r.poolPressurePa = {1.0e5, 1.1e5};
+    r.poolLevelFraction = {0.9, 0.8};
+    r.poolQevapPumpedW = {100.0, 90.0};
+    r.gammaFilmAreaFrac = {0.0, 0.1};
+    const std::vector<TransientCsvColumn> full = transientCsvColumns(series, &r);
+    check(full.size() == 6, "cols: two series + three pool + one film");
+    check(full[2].header == "pool_pressure_Pa" && full[3].header == "pool_level_frac" &&
+              full[4].header == "pool_Qevap_pumped_W" &&
+              full[5].header == "gamma_film_area_frac_EXPERIMENTAL",
+          "cols: pool and film columns keep their names and SI units");
+    check(full[2].values[1] == 1.1e5, "cols: pool pressure is not converted");
+    const std::vector<double> poolTsatK = {101.0, 102.0};
+    const std::vector<TransientCsvColumn> withPool =
+        transientCsvColumns({{"Pool T_sat", &poolTsatK}}, nullptr);
+    check(withPool.size() == 1 && withPool[0].header == "Pool T_sat_C" &&
+              std::abs(withPool[0].values[0] - (101.0 - 273.15)) < 1e-12,
+          "cols: Pool T_sat is converted to Pool T_sat_C");
   }
 
   if (failures != 0) {

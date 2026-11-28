@@ -1,35 +1,67 @@
 // ============================================================================================
-// singlephase_golden_test — the E7β single-phase (waterblock) SYSTEM parity gate (delegated owner
-// plate::singlephase_golden_test). The plate-sp-waterblock golden is solved through the native
-// single-phase closure and gated against the web (wasm-cpu) oracle within the case's NATIVE_GATES.
+// singlephase_golden_test — the native single-phase (waterblock) SELF-GOLDEN gate (E18 spec 2D,
+// step 5; acceptance test 4) plus the remaining web tie-back. Delegated owner
+// plate::singlephase_golden_test of the plate-sp-waterblock case.
 //
-// Single-phase uses CoolProp WATER, so the whole test is CRYO_BUILD_COOLPROP-gated (the simple
-// case — the α split pattern exists if ever needed). The LiquidPropTable is built here from the
-// case's liquidTableBuild band (the worker RANGE policy written out: n=64 linear T grid, tHi
-// clamped below Tsat(P)) — a faithful mirror of buildLiquidPropTable — then inletEnthalpy is
-// resolved off the low knot (prepareSinglePhaseRun's behavior). Registered UNCONDITIONALLY so the
-// cryoparity delegated-owner→registered-ctest gate is satisfied; a CoolProp-off build skips.
-// Authored by [S] independently of the port lane.
+// SELF-GOLDEN. Since 2D the native single-phase model (duct-shape friction, plenum ports, mid-flux
+// acceleration, developing laminar h; since E18 2D.8 the section between the ports, one leg's
+// shape and the channel flux on the voxel grid, and the developed h on the inlet port region's
+// walls; engine E7_SP_ENGINE_VERSION) deliberately differs from the
+// web oracle, so Tmax, TbaseAvg, Rjc, per-channel dP and h are no longer gated against
+// validation/golden/expected/wasm-cpu/. They are gated BYTE-FOR-BYTE against the committed
+// native canonical dump
+//     validation/golden/expected/native-sp/<caseId>.json
+// (the native-transient precedent, transient_cli.cpp): the whole result as canonical JSON (keys
+// sorted, compact, NaN void voxels as null, optionals present-IFF-set, LF, trailing newline),
+// warnings with their message text and the provenance with its engineVersion stamp included. A
+// numeric change, a warning-text change or a version bump without regeneration therefore fails
+// here. There is NO tolerance tier: each supported reference environment stays byte-gated.
+// Windows x86-64 uses native/tests/fixtures/native-sp/windows-x86_64/<caseId>.json;
+// the original Linux aarch64 reference remains in validation/golden/expected/native-sp.
+// CoolProp/libm floating-point differences were measured on Windows (GCC 16.1) before
+// adding its separate reference; see docs/design/windows-release-blockers.md.
+// Missing references fail closed. --gen only writes a missing reference, never overwrites.
+// A physical model change still requires the engine version bump and reviewed regeneration
+// of both environments. Adding a platform reference does not change the physical model.
+//
+// WEB TIE-BACK (what 2D keeps of the old parity gate): the mixed exit temperature within the
+// case's dTmaxK and per-channel mdot within mdotRelTol of the web oracle (energy closure and the
+// flow split do not depend on the closure model), the warning-code multiset through
+// compareWarningSets (which drops unexpected native-only THIN_FEATURE_* entries, spec 2C), and the
+// structural single-phase signals (ok, channel count, phase, exitQuality null, superheat 0).
+//
+// Single-phase uses CoolProp WATER, so the whole test is CRYO_BUILD_COOLPROP-gated. The
+// LiquidPropTable is built here from the case's liquidTableBuild band (the worker RANGE policy
+// written out: n=64 linear T grid, tHi clamped below Tsat(P)) — a faithful mirror of
+// buildLiquidPropTable — then inletEnthalpy is resolved off the low knot (prepareSinglePhaseRun's
+// behavior). Registered UNCONDITIONALLY so the cryoparity delegated-owner→registered-ctest gate is
+// satisfied; a CoolProp-off build skips.
 // ============================================================================================
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "cryo/plate/channels/singlePhase/couple.hpp"  // E7_SP_ENGINE_VERSION_NATIVE
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
 #ifdef CRYO_BUILD_COOLPROP
 #include "cryo/props.hpp"  // makeCoolPropBackend, PropsAPI
 #endif
 #include "golden.hpp"
+#include "json_adapters.hpp"  // cryo_core to_json (SimWarning, PlateChannelsResult, provenance)
 
 using nlohmann::json;
 namespace ct = cryo::testing;
 namespace cp = cryo::plate;
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -110,12 +142,102 @@ cryo::LiquidPropTable buildLiquidTable(cryo::PropsAPI& props, const json& ltb) {
 
 bool relOk(double a, double e, double tol) { return std::abs(a - e) <= tol * std::max(1.0, std::abs(e)); }
 
-void runSpCase(const std::string& caseId) {
+// The self-golden's canonical form: every PlateSimResult member a Uniform single-phase solve
+// produces, under the same keys and conventions as the web expected `result` block and the app's
+// canonicalPlateResultJson (kept test-local: the lane rule forbids PlateSimResult adapters in
+// cryo_core, and a libs/plate test cannot link the app). nlohmann::json's default object is a
+// std::map, so keys are sorted at every depth; NaN array entries dump as null.
+json canonicalSpResultJson(const cryo::PlateSimResult& r) {
+  json j;
+  j["ok"] = r.ok;
+  j["grid"] = r.grid;
+  j["solid"] = r.solid;
+  j["T"] = r.T;
+  j["Tmax"] = r.Tmax;
+  j["TmaxLocation"] = r.TmaxLocation;
+  j["TbaseAvg"] = r.TbaseAvg;
+  j["Rjc"] = r.Rjc;
+  j["totalPower"] = r.totalPower;
+  j["wettedArea"] = r.wettedArea;
+  j["energyBalance"] = {{"Qin", r.energyBalance.Qin},
+                        {"Qout", r.energyBalance.Qout},
+                        {"relError", r.energyBalance.relError}};
+  j["iterations"] = r.iterations;
+  j["residual"] = r.residual;
+  j["warnings"] = r.warnings;
+  if (r.error.has_value()) j["error"] = *r.error;
+  if (r.channels.has_value()) j["channels"] = *r.channels;
+  if (r.provenance.has_value()) j["provenance"] = *r.provenance;
+  return j;
+}
+
+// The canonical form above covers only what this path produces. Any other result member showing
+// up would be invisible to the byte gate, so it fails loudly instead.
+void checkNoUncoveredMembers(const std::string& caseId, const cryo::PlateSimResult& r) {
+  ct::check(!r.adaptive, caseId + ": no adaptive field (Uniform case)");
+  ct::check(!r.flooded.has_value() && !r.contactSources.has_value() && !r.sourceBodies.has_value() &&
+                !r.loadPlacements.has_value() && !r.bath.has_value() && !r.tecStages.has_value() &&
+                !r.solveForResult.has_value() && !r.forwardLoop.has_value() &&
+                !r.solveForFloodedChf.has_value(),
+            caseId + ": no result member outside the self-golden's canonical form");
+}
+
+void byteGateSelfGolden(const std::string& caseId, const std::string& dump, bool gen) {
+#if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64))
+  const fs::path expDir = ct::nativeFixturesRoot() / "native-sp" / "windows-x86_64";
+#else
+  const fs::path expDir = ct::validationRoot() / "golden" / "expected" / "native-sp";
+#endif
+  const fs::path expPath = expDir / (caseId + ".json");
+  std::error_code ec;
+  if (!fs::exists(expPath, ec)) {
+    if (!gen) {
+      ct::fail(caseId, "missing committed native self-golden " + expPath.string() +
+                           " (generate it with `plate_singlephase_golden_test --gen` and commit it)");
+      return;
+    }
+    fs::create_directories(expDir, ec);
+    std::ofstream out(expPath, std::ios::binary);
+    out << dump;
+    out.close();
+    if (!out) {
+      ct::fail(caseId, "cannot write missing native self-golden " + expPath.string());
+      return;
+    }
+    std::printf("  native-sp: %s: WROTE missing expected (%zu bytes) %s\n", caseId.c_str(),
+                dump.size(), expPath.string().c_str());
+  } else if (gen) {
+    std::printf("  native-sp: %s: --gen refuses to overwrite the existing %s (delete it in the "
+                "commit that bumps E7_SP_ENGINE_VERSION, then regenerate); byte-checking it\n",
+                caseId.c_str(), expPath.string().c_str());
+  }
+
+  std::ifstream in(expPath, std::ios::binary);
+  std::ostringstream committed;
+  committed << in.rdbuf();
+  const std::string committedStr = committed.str();
+  if (committedStr == dump) {
+    std::printf("  native-sp: %s: byte-match (%zu bytes)\n", caseId.c_str(), dump.size());
+    return;
+  }
+  std::size_t i = 0;
+  while (i < committedStr.size() && i < dump.size() && committedStr[i] == dump[i]) ++i;
+  // Preserve the complete result for diagnosing cross-platform or numerical drift.
+  std::ofstream actual(caseId + ".actual.json", std::ios::binary);
+  actual << dump;
+  actual.close();
+  ct::fail(caseId, "canonical dump differs from the committed native self-golden at byte " +
+                       std::to_string(i) + " of " + std::to_string(committedStr.size()) + "/" +
+                       std::to_string(dump.size()) + " (committed ..." +
+                       committedStr.substr(i > 40 ? i - 40 : 0, 80) + "... vs actual ..." +
+                       dump.substr(i > 40 ? i - 40 : 0, 80) + "...)");
+}
+
+void runSpCase(const std::string& caseId, bool gen) {
   const json caseDoc = ct::loadSystemCase(caseId);
   const json& in = caseDoc.at("input");
   const json gates = caseDoc.at("toleranceGates").at("plate");
   const double dTmaxK = gates.at("dTmaxK").get<double>();
-  const double rjcRelTol = gates.at("rjcRelTol").get<double>();
   const double mdotRelTol = gates.at("mdotRelTol").get<double>();
 
   const json exWrap = ct::loadSystemExpected(caseId);
@@ -153,24 +275,32 @@ void runSpCase(const std::string& caseId) {
 
   const cryo::PlateSimResult r = cp::simulatePlate(input, std::nullopt, nullptr, {}, table);
 
-  // System-level gates vs the web oracle.
-  ct::check(r.ok == ex.at("ok").get<bool>(), caseId + ": ok");
-  ct::check(std::abs(r.Tmax - ex.at("Tmax").get<double>()) <= dTmaxK, caseId + ": Tmax dTmaxK",
-            "native=" + std::to_string(r.Tmax) + " web=" + std::to_string(ex.at("Tmax").get<double>()));
-  ct::check(std::abs(r.TbaseAvg - ex.at("TbaseAvg").get<double>()) <= dTmaxK,
-            caseId + ": TbaseAvg dTmaxK",
-            "native=" + std::to_string(r.TbaseAvg) + " web=" + std::to_string(ex.at("TbaseAvg").get<double>()));
-  ct::check(relOk(r.Rjc, ex.at("Rjc").get<double>(), rjcRelTol), caseId + ": Rjc rjcRelTol",
-            "native=" + std::to_string(r.Rjc) + " web=" + std::to_string(ex.at("Rjc").get<double>()));
+  // --- Self-golden (spec 2D acceptance test 4) ----------------------------------------------------
+  ct::check(r.provenance.has_value() &&
+                r.provenance->engineVersion == std::string(cp::E7_SP_ENGINE_VERSION_NATIVE),
+            caseId + ": provenance stamps E7_SP_ENGINE_VERSION_NATIVE",
+            r.provenance.has_value() ? r.provenance->engineVersion : "(absent)");
+  checkNoUncoveredMembers(caseId, r);
+  const std::string dump = canonicalSpResultJson(r).dump() + "\n";
+  byteGateSelfGolden(caseId, dump, gen);
+  if (r.channels.has_value() && !r.channels->channels.empty()) {
+    const cryo::ChannelResult& c0 = r.channels->channels.front();
+    std::printf("  native-sp: %s: engine %s, Tmax %.17g K, TbaseAvg %.17g K, Rjc %.17g K/W, "
+                "ch0 dP %.17g Pa, ch0 hMean %.17g W/m2K, %zu warning(s)\n",
+                caseId.c_str(), r.provenance.has_value() ? r.provenance->engineVersion.c_str() : "-",
+                r.Tmax, r.TbaseAvg, r.Rjc, c0.dP, c0.hMean, r.warnings.size());
+  }
 
-  // Warning-code multiset (codes only; message text excluded).
+  // --- Web tie-back (what 2D keeps) ----------------------------------------------------------------
+  ct::check(r.ok == ex.at("ok").get<bool>(), caseId + ": ok");
+
+  // Warning-code multiset (codes only; message text excluded; unexpected THIN_FEATURE_* dropped).
   std::vector<std::pair<std::string, std::string>> actW, expW;
   for (const cryo::SimWarning& w : r.warnings) actW.emplace_back(w.code, std::string());
   for (const json& c : exWrap.at("warningCodes")) expW.emplace_back(c.get<std::string>(), std::string());
   const ct::WarningSetReport wr = ct::compareWarningSets(expW, actW);
   ct::check(wr.pass, caseId + ": warning codes", wr.describe());
 
-  // Single-phase channel-result parity (D-E7-10).
   ct::check(r.channels.has_value(), caseId + ": channels present");
   ct::check(ex.contains("channels") && !ex.at("channels").is_null(), caseId + ": web carries channels");
   if (r.channels.has_value() && ex.contains("channels")) {
@@ -179,7 +309,7 @@ void runSpCase(const std::string& caseId) {
     ct::check(ch.phase.has_value() && *ch.phase == cryo::ChannelPhase::SinglePhase,
               caseId + ": channels.phase == singlePhase");
     ct::check(ec.value("phase", std::string()) == "singlePhase", caseId + ": web channels.phase");
-    // The meaningful single-phase output: mixed exit temperature (temperature scale ⇒ dTmaxK).
+    // The energy-closure output: mixed exit temperature (temperature scale ⇒ dTmaxK).
     ct::check(ch.mixedExitTemperature.has_value(), caseId + ": mixedExitTemperature present");
     if (ch.mixedExitTemperature.has_value() && ec.contains("mixedExitTemperature")) {
       const double e = ec.at("mixedExitTemperature").get<double>();
@@ -197,8 +327,6 @@ void runSpCase(const std::string& caseId) {
       ct::check(relOk(c.mdot, e.at("mdot").get<double>(), mdotRelTol),
                 caseId + ": ch" + std::to_string(i) + ".mdot",
                 "native=" + std::to_string(c.mdot) + " web=" + std::to_string(e.at("mdot").get<double>()));
-      ct::check(relOk(c.dP, e.at("dP").get<double>(), 1e-2), caseId + ": ch" + std::to_string(i) + ".dP",
-                "native=" + std::to_string(c.dP) + " web=" + std::to_string(e.at("dP").get<double>()));
       ct::check(!c.exitQuality.has_value() && e.at("exitQuality").is_null(),
                 caseId + ": ch" + std::to_string(i) + ".exitQuality null");
       ct::check(c.phase.has_value() && *c.phase == cryo::ChannelPhase::SinglePhase,
@@ -211,13 +339,25 @@ void runSpCase(const std::string& caseId) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  bool gen = false;
+  for (int i = 1; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--gen") {
+      gen = true;
+    } else {
+      std::fprintf(stderr, "plate::singlephase_golden_test: unknown argument '%s' (only --gen)\n",
+                   arg.c_str());
+      return 2;
+    }
+  }
 #ifdef CRYO_BUILD_COOLPROP
   const std::vector<std::string> cases = ct::systemCaseIdsForGate("plate::singlephase_golden_test");
   ct::check(!cases.empty(), "native ownership assigns plate::singlephase_golden_test at least one case");
-  for (const std::string& caseId : cases) runSpCase(caseId);
+  for (const std::string& caseId : cases) runSpCase(caseId, gen);
   return ct::exitCode();
 #else
+  (void)gen;
   std::printf("  plate::singlephase_golden_test: skipping (single-phase needs a CoolProp Water "
               "table; CoolProp-off build)\n");
   return 0;

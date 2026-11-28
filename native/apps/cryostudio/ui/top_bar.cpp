@@ -6,12 +6,13 @@
 // flex column (.topbar is `flex: none` above `.app-view`'s `flex: 1 1 auto`).
 //
 // Layout mirrors TopBar.tsx left-to-right: brand -> view tabs -> right-aligned action cluster
-// (transient load-error banner, Demos dropdown, Save, Load, Run). Colors lifted verbatim from
-// src/index.css (--accent #53d7f0, --muted #7e93a9, --danger #ff5c5c) per layout.css intent —
-// there is no native stylesheet, so the palette is hand-carried here.
+// (transient undo notice, transient load-error banner, Demos dropdown, Save, Load, Run). Colors
+// lifted verbatim from src/index.css (--accent #53d7f0, --muted #7e93a9, --danger #ff5c5c) per
+// layout.css intent — there is no native stylesheet, so the palette is hand-carried here.
 //
 // Side effects are exactly: app.setView (tab click), the ChromeActions callbacks (Demos item /
-// Save / Load / Run click), and expiring chrome.loadError once its display deadline passes.
+// Save / Load / Run click), and expiring chrome.loadError and chrome.undoNotice once their
+// display deadlines pass.
 // Everything else (demo popup open/closed, spinner phase) is local ImGui/derived state — never
 // written back into AppState/ChromeState beyond that contract.
 // ============================================================================================
@@ -102,6 +103,10 @@ void drawTopBar(cryo::app::AppState& app, ChromeState& chrome, const ChromeActio
   if (!chrome.loadError.empty() && ImGui::GetTime() >= chrome.loadErrorUntil) {
     chrome.loadError.clear();
   }
+  // E17 1B.5: the same for the undo notice (4 s, set by the shell's restore).
+  if (!chrome.undoNotice.empty() && ImGui::GetTime() >= chrome.undoNoticeUntil) {
+    chrome.undoNotice.clear();
+  }
 
   const bool haveDemos = !cryo::app::demos().empty();
   const char* kRunLabelIdle = "▶ Run";
@@ -111,6 +116,9 @@ void drawTopBar(cryo::app::AppState& app, ChromeState& chrome, const ChromeActio
   const ImGuiStyle& style = ImGui::GetStyle();
   float clusterWidth = 0.0f;
   std::string errorText;
+  if (!chrome.undoNotice.empty()) {
+    clusterWidth += ImGui::CalcTextSize(chrome.undoNotice.c_str()).x + style.ItemSpacing.x;
+  }
   if (!chrome.loadError.empty()) {
     errorText = "load failed: " + chrome.loadError;
     clusterWidth += ImGui::CalcTextSize(errorText.c_str()).x + style.FramePadding.x * 2.0f +
@@ -118,7 +126,11 @@ void drawTopBar(cryo::app::AppState& app, ChromeState& chrome, const ChromeActio
   }
   clusterWidth += ImGui::CalcTextSize("Demos").x + style.FramePadding.x * 2.0f +
                   ImGui::CalcTextSize("▾").x + style.ItemSpacing.x * 2.0f;
-  clusterWidth += ImGui::CalcTextSize("Save").x + style.FramePadding.x * 2.0f + style.ItemSpacing.x;
+  // E17 1A.2: 'Save*' while modified. The '###save' id keeps the button's identity stable, and
+  // CalcTextSize stops at '##', so the width counts exactly the visible label.
+  const char* saveLabel = actions.modified ? "Save*###save" : "Save###save";
+  clusterWidth += ImGui::CalcTextSize(saveLabel, nullptr, true).x + style.FramePadding.x * 2.0f +
+                  style.ItemSpacing.x;
   clusterWidth += ImGui::CalcTextSize("Load").x + style.FramePadding.x * 2.0f + style.ItemSpacing.x;
   const float runLabelWidth =
       app.cycleRunning()
@@ -135,6 +147,10 @@ void drawTopBar(cryo::app::AppState& app, ChromeState& chrome, const ChromeActio
     ImGui::SameLine();
   }
 
+  if (!chrome.undoNotice.empty()) {
+    ImGui::TextColored(kAccent, "%s", chrome.undoNotice.c_str());
+    ImGui::SameLine();
+  }
   if (!chrome.loadError.empty()) {
     ImGui::TextColored(kDanger, "%s", errorText.c_str());
     if (ImGui::IsItemHovered()) {
@@ -172,11 +188,13 @@ void drawTopBar(cryo::app::AppState& app, ChromeState& chrome, const ChromeActio
   }
 
   // ---- Save / Load -------------------------------------------------------------------------
-  if (ImGui::Button("Save")) {
+  if (ImGui::Button(saveLabel)) {
     if (actions.onSaveDesign) actions.onSaveDesign();
   }
   if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("Save the current design as a .cryostudio.json file");
+    ImGui::SetTooltip(actions.modified
+                          ? "Save the current design as a .cryostudio.json file (unsaved changes)"
+                          : "Save the current design as a .cryostudio.json file");
   }
   ImGui::SameLine();
 
