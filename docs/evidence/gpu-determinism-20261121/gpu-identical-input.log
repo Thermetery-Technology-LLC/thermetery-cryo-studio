@@ -1,0 +1,72 @@
+UpdateCTestConfiguration  from :C:/Users/Administrator.COPEGE/cryo-multicore-audit/e17-e18-current/native/build/dev-w64devkit-full/DartConfiguration.tcl
+Test project C:/Users/Administrator.COPEGE/cryo-multicore-audit/e17-e18-current/native/build/dev-w64devkit-full
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 120
+    Start 120: gpu::plate_couple_parity
+
+120: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\e17-e18-current\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+120: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/e17-e18-current/native/build/dev-w64devkit-full/libs/plate
+120: Environment variables: 
+120:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/e17-e18-current/native/../validation
+120: Test timeout computed to be: 10000000
+120: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA GeForce RTX 5080 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+120:   couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+120:   couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=30/30
+120: IDENTICAL INPUT: equal=0 delta=1.1368683772161603e-13 iterations=30/30
+120: IDENTICAL INPUT: equal=0 delta=1.1368683772161603e-13 iterations=20/20
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=20/20
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=20/20
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=20/20
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=20/20
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=20/20
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=20/20
+120: IDENTICAL INPUT: equal=0 delta=5.6843418860808015e-14 iterations=20/20
+120: IDENTICAL INPUT: equal=0 delta=5.6843418860808015e-14 iterations=20/20
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=20/20
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=10/10
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=30/30
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=30/30
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=20/20
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=20/20
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=20/20
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=20/20
+120: IDENTICAL INPUT: equal=0 delta=5.6843418860808015e-14 iterations=20/20
+120: IDENTICAL INPUT: equal=0 delta=5.6843418860808015e-14 iterations=20/20
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=20/20
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=20/20
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=20/20
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=20/20
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=10/10
+120: GPU repeat: ok=1/1 changed=229827/230400 maxDelta=6.0254023992456496e-12 outer=12/12 duty=199.99993797436986/199.99993797435826
+120: GPU fresh: deltaFirst=2.5579538487363607e-12 deltaSecond=6.5938365878537297e-12 ok=1
+120:   0.5mm-synthetic (MG-ENGAGED)     |dT|inf=7.225e-04 K  dutyRel=6.263e-06  mdotRel=1.382e-05  dPRel=4.239e-05  outer(gpu=12,cpu=12)  headroom=1.384x
+120: FAIL: 0.5mm: GPU self-rerun byte-identical
+120: perf 0.5mm (230k cells): GPU 2.92 s, CPU 3.95 s (gate: GPU <=25s, GPU not slower)
+1/1 Test #120: gpu::plate_couple_parity .........***Failed   17.24 sec
+
+0% tests passed, 1 tests failed out of 1
+
+Label Time Summary:
+gpu      =  17.24 sec*proc (1 test)
+plate    =  17.24 sec*proc (1 test)
+
+Total Test time (real) =  17.25 sec
+
+The following tests FAILED:
+	120 - gpu::plate_couple_parity (Failed)                 gpu plate
+ctest : Errors while running CTest
+At line:4 char:1
++ ctest --test-dir native/build/dev-w64devkit-full -R '^gpu::plate_coup ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Errors while running CTest:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Output from these tests are in: C:/Users/Administrator.COPEGE/cryo-multicore-audit/e17-e18-current/native/build/dev-w64
+devkit-full/Testing/Temporary/LastTest.log
+Use "--rerun-failed --output-on-failure" to re-run the failed cases verbosely.

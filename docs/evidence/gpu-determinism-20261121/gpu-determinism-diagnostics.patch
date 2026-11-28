@@ -1,0 +1,76 @@
+diff --git a/native/libs/conduction/src/vk/cg_gpu.cpp b/native/libs/conduction/src/vk/cg_gpu.cpp
+index e8283342..064d1408 100644
+--- a/native/libs/conduction/src/vk/cg_gpu.cpp
++++ b/native/libs/conduction/src/vk/cg_gpu.cpp
+@@ -528,7 +528,23 @@ ConductionSolution GpuBackend::solve(const ConductionProblem& problem, int threa
+ 
+   ConductionSolution sol;
+   std::string reason;
+-  if (solveOnDevice(A, problem, sol, reason)) return sol;
++  if (solveOnDevice(A, problem, sol, reason)) {
++    if (A.active->size() > 200000) {
++      const auto hashBytes=[](const void* data,std::size_t bytes) {
++        uint64_t hash=14695981039346656037ull;
++        const auto* p=static_cast<const unsigned char*>(data);
++        for(std::size_t i=0;i<bytes;++i)hash=(hash^p[i])*1099511628211ull;
++        return static_cast<unsigned long long>(hash);
++      };
++      std::printf("ASSEMBLED diag=%llu b=%llu x0=%llu nb=%llu G=%.17g out=%llu\n",
++        hashBytes(A.diag.data(),A.diag.size()*sizeof(double)),
++        hashBytes(A.b.data(),A.b.size()*sizeof(double)),
++        hashBytes(A.x0.data(),A.x0.size()*sizeof(double)),
++        hashBytes(A.nbTable->data(),A.nbTable->size()*sizeof(int32_t)),A.G,
++        hashBytes(sol.T.data(),sol.T.size()*sizeof(double)));
++    }
++    return sol;
++  }
+ 
+   // Internal device failure (allocation, submit, ...): degrade THIS solve to the CPU engine
+   // and record why — never crash, never return garbage. The arena is torn down so the next
+diff --git a/native/libs/plate/tests/couple_gpu_parity_test.cpp b/native/libs/plate/tests/couple_gpu_parity_test.cpp
+index 007c9332..efd29d3b 100644
+--- a/native/libs/plate/tests/couple_gpu_parity_test.cpp
++++ b/native/libs/plate/tests/couple_gpu_parity_test.cpp
+@@ -230,15 +230,41 @@ int main() {
+     json in05 = ct::loadModuleCase("couple", "couple-sample-plate-synthetic").at("inputs");
+     in05["voxelSize"] = 0.0005;
+     cp::CoupleArgs a = buildArgs(in05);
+-    a.backend = gpu.get();
++    struct RepeatProbe final : cc::ConductionBackend {
++      cc::ConductionBackend& inner;
++      explicit RepeatProbe(cc::ConductionBackend& b):inner(b){}
++      const char* kind() const override {return inner.kind();}
++      const std::string& fallbackReason() const override {return inner.fallbackReason();}
++      cc::ConductionSolution solve(const cc::ConductionProblem& p,int threads) override {
++        auto first=inner.solve(p,threads);
++        auto second=inner.solve(p,threads);
++        std::printf("IDENTICAL INPUT: equal=%d delta=%.17g iterations=%lld/%lld\n",
++          ct::bitEqualF64(first.T,second.T),maxAbsDT(first.T,second.T),
++          static_cast<long long>(first.iterations),static_cast<long long>(second.iterations));
++        return first;
++      }
++    } probe(*gpu);
++    a.backend = &probe;
+     const auto g0 = std::chrono::steady_clock::now();
+     const cp::CoupleOutcome og = cp::runCoupledChannels(a);
+     const double gsec = std::chrono::duration<double>(std::chrono::steady_clock::now() - g0).count();
+     const cp::CoupleOutcome og2 = cp::runCoupledChannels(a);  // GPU self-rerun (same device)
++    std::size_t changed = 0;
++    for (std::size_t i = 0; i < og.sol.T.size() && i < og2.sol.T.size(); ++i)
++      if (og.sol.T[i] != og2.sol.T[i]) ++changed;
++    std::printf("GPU repeat: ok=%d/%d changed=%zu/%zu maxDelta=%.17g outer=%d/%d duty=%.17g/%.17g\n",
++                og.ok, og2.ok, changed, og.sol.T.size(), maxAbsDT(og.sol.T, og2.sol.T),
++                og.channels.outerIterations, og2.channels.outerIterations,
++                og.channels.duty, og2.channels.duty);
+     a.backend = nullptr;
+     const auto c0 = std::chrono::steady_clock::now();
+     const cp::CoupleOutcome oc = cp::runCoupledChannels(a);
+     const double csec = std::chrono::duration<double>(std::chrono::steady_clock::now() - c0).count();
++    auto freshGpu = cc::makeConductionBackend(cc::BackendPreference::Gpu);
++    a.backend = freshGpu.get();
++    const auto fresh = cp::runCoupledChannels(a);
++    std::printf("GPU fresh: deltaFirst=%.17g deltaSecond=%.17g ok=%d\n",
++                maxAbsDT(og.sol.T, fresh.sol.T), maxAbsDT(og2.sol.T, fresh.sol.T), fresh.ok);
+     const long long kcells = static_cast<long long>(a.grid.nx * a.grid.ny * a.grid.nz) / 1000;
+     ct::check(og.ok && oc.ok, "0.5mm: both backends ok");
+     if (og.ok && oc.ok) {

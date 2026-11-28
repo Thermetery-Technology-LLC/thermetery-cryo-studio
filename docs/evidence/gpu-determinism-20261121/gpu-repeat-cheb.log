@@ -1,0 +1,45 @@
+UpdateCTestConfiguration  from :C:/Users/Administrator.COPEGE/cryo-multicore-audit/e17-e18-current/native/build/dev-w64devkit-full/DartConfiguration.tcl
+Test project C:/Users/Administrator.COPEGE/cryo-multicore-audit/e17-e18-current/native/build/dev-w64devkit-full
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 120
+    Start 120: gpu::plate_couple_parity
+
+120: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\e17-e18-current\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+120: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/e17-e18-current/native/build/dev-w64devkit-full/libs/plate
+120: Environment variables: 
+120:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/e17-e18-current/native/../validation
+120: Test timeout computed to be: 10000000
+120: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA GeForce RTX 5080 [precond=cheb k=3 a=30] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+120:   couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+120:   couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+120: GPU repeat: ok=1/1 changed=229344/230400 maxDelta=5.0590642786119133e-12 outer=12/12 duty=199.99902134289272/199.99902134286424
+120:   0.5mm-synthetic (MG-ENGAGED)     |dT|inf=5.514e-04 K  dutyRel=1.680e-06  mdotRel=1.095e-05  dPRel=3.024e-05  outer(gpu=12,cpu=12)  headroom=1.814x
+120: FAIL: 0.5mm: GPU self-rerun byte-identical
+120: perf 0.5mm (230k cells): GPU 2.88 s, CPU 4.54 s (gate: GPU <=25s, GPU not slower)
+1/1 Test #120: gpu::plate_couple_parity .........***Failed   14.86 sec
+
+0% tests passed, 1 tests failed out of 1
+
+Label Time Summary:
+gpu      =  14.86 sec*proc (1 test)
+plate    =  14.86 sec*proc (1 test)
+
+Total Test time (real) =  14.88 sec
+
+The following tests FAILED:
+	120 - gpu::plate_couple_parity (Failed)                 gpu plate
+ctest : Errors while running CTest
+At line:4 char:1
++ ctest --test-dir native/build/dev-w64devkit-full -R '^gpu::plate_coup ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Errors while running CTest:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Output from these tests are in: C:/Users/Administrator.COPEGE/cryo-multicore-audit/e17-e18-current/native/build/dev-w64
+devkit-full/Testing/Temporary/LastTest.log
+Use "--rerun-failed --output-on-failure" to re-run the failed cases verbosely.

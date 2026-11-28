@@ -8762,3 +8762,15 @@ Built by E17 step 1A.4 on branch `agent/e17/1a.4-autosave` (code commit `3c4c67e
 - Checks: the autosave is queued and written, and the autosave file exists; "Autosave creates no *.cryoruns file" (one `*.cryoruns` file under the whole temporary directory, the adopted one, and none under the state folder); the adopted sidecar's bytes and the 3 in-memory records are unchanged.
 - Result: `cryostudio::run_history_session` passed (`2/3 Test #238: cryostudio::run_history_session ...   Passed    0.18 sec`), and passed again in the full battery.
 - Gate ε's other half, "neither headless paths ... write a sidecar", is not touched by this step.
+
+### Windows native qualification of integration e1de999e — 2026-11-27
+
+Fresh GCC 16.1 `dev-w64devkit-full` build; RTX 5080, NVIDIA 621.01.
+Full native suite: **301/304 passed, 3 failed, no skips**. This is not a closed gate.
+The existing `gpu::plate_couple_parity` repeatability failure reproduces. Two Linux-minted
+pins also fail and reproduce in an independent Windows recheck:
+`plate::singlephase_golden_test` and `cryostudio::plate_e2e_generator`.
+Generator observed SHA-256:
+`fa25b415d074a7be4e2719fad79536ac9ae8704f57a763a9adf1cea007718c76`.
+No reference was re-minted and no tolerance was loosened. Per-platform golden policy
+remains an owner decision. [Full evidence and limitations](../evidence/windows-regression-20261127/README.md).
