@@ -157,6 +157,7 @@ const char* sweepConflict(const Options& o) {
       {!o.ws.checkRouteSpec.empty(), "--check-route-spec"},
       {o.wsSmoke, "--ws-smoke"},
       {o.surfaceSmoke, "--surface-smoke"},
+      {o.listPlateDevices, "--list-plate-devices"},
       {o.previewBenchmark, "--plate-preview-benchmark"},
       {o.printCredits, "--credits"},
   };
@@ -323,6 +324,17 @@ Options parseArgs(int argc, char** argv) {
       o.runPlateLoop = true;
     } else if (std::strcmp(argv[i], "--dump-plate-loop-json") == 0 && i + 1 < argc) {
       o.dumpPlateLoopJson = argv[++i];
+    } else if (std::strcmp(argv[i], "--list-plate-devices") == 0) {
+      o.listPlateDevices = true;
+    } else if (std::strcmp(argv[i], "--plate-device") == 0) {
+      if (!takePathOperand(argc, argv, i, o.plateDevice) || o.plateDevice.size() != 32 ||
+          o.plateDevice.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
+        o.parseError = "--plate-device: expected a 32-digit hex ID from --list-plate-devices";
+        return o;
+      }
+      for (char& digit : o.plateDevice) {
+        if (digit >= 'A' && digit <= 'F') digit = static_cast<char>(digit - 'A' + 'a');
+      }
     } else if (std::strcmp(argv[i], "--plate-backend") == 0 && i + 1 < argc) {
       o.plateBackend = argv[++i];
       if (o.plateBackend != "cpu" && o.plateBackend != "gpu") {
@@ -456,6 +468,13 @@ Options parseArgs(int argc, char** argv) {
         return o;
       }
     }
+  }
+  if (!o.plateDevice.empty()) {
+    if (o.plateBackend == "cpu") {
+      o.parseError = "--plate-device requires a GPU backend";
+      return o;
+    }
+    o.plateBackend = "gpu";
   }
   if (o.simulateCloseAt.has_value() && !o.frameLimited) {
     o.parseError = "--simulate-close-at requires --frames";

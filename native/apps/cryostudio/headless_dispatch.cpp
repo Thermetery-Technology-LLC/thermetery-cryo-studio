@@ -6,6 +6,7 @@
 namespace cryostudio {
 
 std::optional<HeadlessCommand> selectHeadlessCommand(const Options& opts) {
+  if (opts.listPlateDevices) return HeadlessCommand::ListPlateDevices;
   if (opts.wsSmoke) return HeadlessCommand::WorkshopSmoke;
   if (opts.surfaceSmoke) return HeadlessCommand::SurfaceSmoke;
   if (opts.previewBenchmark) return HeadlessCommand::PreviewBenchmark;

@@ -76,6 +76,15 @@ int main(int argc, char**) {
   p.neumann.push_back({0, 1.0});
   p.tolerance = 1e-10;
   const auto reference = solveConduction(p, 1);
+  const std::string unavailableDevice = "unavailable-device-for-test";
+  const auto fallback = makeConductionBackend(BackendPreference::Gpu, 3, unavailableDevice);
+  check(std::string(fallback->kind()) == "cpu" &&
+            fallback->fallbackReason().find(unavailableDevice) != std::string::npos,
+        "missing compute device falls back to CPU and identifies the requested device");
+  check(fallback->solve(p).ok && fallback->describe().find("3 threads") != std::string::npos,
+        "device fallback preserves the configured CPU thread budget");
+  if (fallback->fallbackReason().find("built without Vulkan") != std::string::npos)
+    check(listConductionDevices().empty(), "CPU-only builds report an empty compute-device list");
   auto backend = makeConductionBackend(BackendPreference::Cpu, 3);
   for (int requested : {0, 8, 0}) {
     const auto actual = backend->solve(p, requested);

@@ -824,7 +824,7 @@ int runTransientCommand(const Options& opts) {
   if (wantGpu) {
     gpuBackend =
         cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu,
-                                                opts.cpuThreads);
+                                                opts.cpuThreads, opts.plateDevice);
     if (!gpuBackend->fallbackReason().empty()) {
       std::fprintf(stderr, "transient: SKIP GPU compare — %s\n",
                    gpuBackend->fallbackReason().c_str());

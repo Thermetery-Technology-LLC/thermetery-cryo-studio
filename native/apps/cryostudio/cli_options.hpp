@@ -63,6 +63,8 @@ struct Options {
   bool applyLoopToEvaporator{false};
   std::string dumpPlateLoopJson;  ///< --dump-plate-loop-json <path> (canonical loop spec + result)
   std::string plateBackend;       ///< --plate-backend <cpu|gpu>
+  std::string plateDevice;        ///< --plate-device <Vulkan device UUID> implies GPU.
+  bool listPlateDevices{false};   ///< --list-plate-devices prints eligible compute devices.
   bool runTransient{false};       ///< --run-transient (E9/α forward transient march)
   std::string dumpTransientJson;  ///< --dump-transient-json <path> (canonical scalar/probe/hash dump)
   double transientDurationS{0};   ///< --transient-duration <s> (spec fallback when the design has none)

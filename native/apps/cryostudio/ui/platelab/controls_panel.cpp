@@ -469,8 +469,59 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
 
 }  // namespace
 
+namespace {
+
+std::string deviceChoiceLabel(const std::vector<cryo::conduction::ConductionDevice>& devices,
+                              const cryo::conduction::ConductionDevice& device) {
+  // A short ordinal comes first so identical board names remain distinct in a narrow inspector.
+  const auto sameName = [&](const auto& candidate) { return candidate.name == device.name; };
+  if (std::count_if(devices.begin(), devices.end(), sameName) == 1) return device.name;
+  const auto it = std::find_if(devices.begin(), devices.end(),
+      [&](const auto& candidate) { return candidate.id == device.id; });
+  const auto ordinal = 1 + std::count_if(devices.begin(), it, sameName);
+  return "GPU " + std::to_string(ordinal) + " · " + device.name;
+}
+
+void drawComputeDevicePicker(std::string& selectedId,
+    std::optional<std::vector<cryo::conduction::ConductionDevice>>& devices) {
+  const bool firstLookup = !devices;
+  if (firstLookup) devices = cryo::conduction::listConductionDevices();
+  const auto selected = std::find_if(devices->begin(), devices->end(),
+      [&](const auto& device) { return device.id == selectedId; });
+  const bool unavailable = !selectedId.empty() && selected == devices->end();
+  const std::string preview = selectedId.empty() ? "Automatic" :
+      unavailable ? "Unavailable GPU" : deviceChoiceLabel(*devices, *selected);
+  mutedText("Compute GPU");
+  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+  if (ImGui::BeginCombo("##computeDevice", preview.c_str())) {
+    // Refresh hot-plugged adapters when the list opens. Never enumerate on each frame.
+    if (!firstLookup && ImGui::IsWindowAppearing()) devices = cryo::conduction::listConductionDevices();
+    if (ImGui::Selectable("Automatic", selectedId.empty())) selectedId.clear();
+    if (selectedId.empty()) ImGui::SetItemDefaultFocus();
+    for (const auto& device : *devices) {
+      ImGui::PushID(device.id.c_str());
+      const auto label = deviceChoiceLabel(*devices, device);
+      if (ImGui::Selectable(label.c_str(), device.id == selectedId)) selectedId = device.id;
+      if (device.id == selectedId) ImGui::SetItemDefaultFocus();
+      ImGui::SetItemTooltip("%s", device.id.c_str());
+      ImGui::PopID();
+    }
+    ImGui::EndCombo();
+  }
+  if (!selectedId.empty()) ImGui::SetItemTooltip("%s", selectedId.c_str());
+  if (!selectedId.empty() && std::none_of(devices->begin(), devices->end(),
+      [&](const auto& device) { return device.id == selectedId; }))
+    warnText("Selected GPU " + selectedId + " is unavailable. The next solve will fall back to CPU.");
+  else if (devices->empty())
+    hintText("No compatible Vulkan compute GPU is available. The next solve will use CPU.");
+}
+
+}  // namespace
+
 void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
                        bool& plateGpuEngine,
+                       std::string& computeGpuId,
+                       std::optional<std::vector<cryo::conduction::ConductionDevice>>& computeDevices,
                        int& cpuThreads, const std::string& engineDesc) {
   using cryo::app::PlateMaterialKind;
   using cryo::app::TcoolantMode;
@@ -1190,12 +1241,10 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     ImGui::BeginDisabled(!discretization.canSolve);
     bool gpu = plateGpuEngine;
     if (checkboxLine("plate-gpu-engine", "GPU (Vulkan f64)", gpu) && discretization.canSolve) plateGpuEngine = gpu;
+    if (plateGpuEngine) drawComputeDevicePicker(computeGpuId, computeDevices);
     ImGui::EndDisabled();
     if(uniformBackend) {
-      hintText("Applies from the next Uniform solve. Needs a float64-capable GPU; falls back to CPU "
-               "with a note otherwise.");
-      hintText("GPU solves are deterministic per device; the CPU engine stays the "
-               "byte-reproducible reference.");
+      if (plateGpuEngine) hintText("Applies to the next solve. GPU results are deterministic per device.");
     } else if(discretization.canSolve) {
       hintText("GPU accelerates the Adaptive linear solve. Geometry and matrix preparation run on CPU.");
       hintText("A GPU failure retries the same Adaptive problem on CPU and is reported with the result.");
@@ -1209,8 +1258,8 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     ImGui::EndDisabled();
     if(uniformBackend) {
       hintText("0 = automatic. Applies from the next Uniform solve, including CPU fallback.");
-      if (!engineDesc.empty()) hintText("Engine used: " + engineDesc);
     } else if(discretization.canSolve) hintText("Uniform CPU thread preference is retained.");
+    if (!engineDesc.empty()) hintText("Solver backend: " + engineDesc);
   }
 
   // ---- E5γ Solve for power (mirror of ControlsPanel.tsx) ----

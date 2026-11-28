@@ -1616,6 +1616,24 @@ int main() {
     for(const auto& item:ready.main) if(item.label=="Resolution check")
       budget=item.value=="budget exhausted" && item.tone==PlateResultTone::Warning;
     check(budget,"adaptive budget exhaustion remains separate from successful solve status");
+    check(!ready.resolutionNote, "an unspecified budget limit gets no physical-region advice");
+    field->resolutionReason = "Physical refinement request budget exhausted; all earlier requests and the latest completed level are retained.";
+    field->requestedPolicy.temperatureTolerance = 0.125;
+    const auto summary = [&]() {
+      return std::get<PlateResultsReadyView>(cryostudio::ui::presentPlateResults(&adaptive, false, &provenance));
+    };
+    const auto fixedLimit = summary();
+    check(fixedLimit.resolutionNote && fixedLimit.resolutionNote->find("8192") != std::string::npos &&
+          fixedLimit.resolutionNote->find("0.125 K") != std::string::npos &&
+          fixedLimit.resolutionNote->find("Temperature tolerance") != std::string::npos,
+          "physical-region exhaustion identifies the limit and this run's accuracy target");
+    field->requestedPolicy.markingFraction = 0.5;
+    const auto lowerFraction = summary();
+    check(lowerFraction.resolutionNote && lowerFraction.resolutionNote->find("Marking fraction") != std::string::npos,
+          "a sub-unit marking fraction can mark fewer regions without relaxing the target");
+    field->resolutionReason = "Adaptive solve allocation failed; any last complete level is retained.";
+    check(!summary().resolutionNote, "memory exhaustion is distinct from region request exhaustion");
+
   }
   return failures == 0 ? 0 : 1;
 }

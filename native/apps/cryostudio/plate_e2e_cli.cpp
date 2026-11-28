@@ -271,7 +271,7 @@ int runPlateE2eCommand(const Options& opts) {
     if (opts.plateBackend == "gpu") {
       loopBackend =
           cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu,
-                                                  opts.cpuThreads);
+                                                  opts.cpuThreads, opts.plateDevice);
       if (!loopBackend->fallbackReason().empty()) {
         std::fprintf(stderr, "plate-e2e: SKIP — %s\n", loopBackend->fallbackReason().c_str());
         return 125;
@@ -563,7 +563,7 @@ int runPlateE2eCommand(const Options& opts) {
   if (opts.plateBackend == "gpu") {
     syncBackend =
         cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu,
-                                                opts.cpuThreads);
+                                                opts.cpuThreads, opts.plateDevice);
     if (!syncBackend->fallbackReason().empty()) {
       std::fprintf(stderr, "plate-e2e: SKIP — %s\n", syncBackend->fallbackReason().c_str());
       return 125;

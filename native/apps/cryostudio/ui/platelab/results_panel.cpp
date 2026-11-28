@@ -264,6 +264,7 @@ void drawPlateResultsBody(cryo::app::AppState& state, PlateLabUiState& ui) {
     drawResultRows(ready->main);
     ImGui::EndTable();
   }
+  if (ready->resolutionNote) panel::warnText(*ready->resolutionNote);
 
   // D-V6-2/D-V6-3: the coupled-forward loop section — the honest floated operating point, headed with
   // its load qualifier ("Pool state (at N W)").

@@ -35,8 +35,10 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "cryo/app/app_state.hpp"
+#include "cryo/conduction.hpp"
 #include "ui/platelab/plate_lab_view_model.hpp"
 
 namespace cryostudio::ui {
@@ -59,6 +61,8 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
 
 /// Simulation setup and the channel/port inspector use the same document edit reducer.
 void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui, bool& plateGpuEngine,
+                       std::string& computeGpuId,
+                       std::optional<std::vector<cryo::conduction::ConductionDevice>>& computeDevices,
                        int& cpuThreads, const std::string& engineDesc);
 void drawPlateChannelsPanel(cryo::app::AppState& st, PlateLabUiState& ui);
 /// Edits one selected port. Returns true when the user requests placement in the canvas.

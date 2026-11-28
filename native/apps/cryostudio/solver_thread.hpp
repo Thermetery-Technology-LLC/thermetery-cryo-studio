@@ -255,6 +255,7 @@ class SolverThread {
   struct Done {
     std::shared_ptr<const cryo::PlateSimResult> result;
     std::optional<cryo::app::EngineJobToken> token;
+    std::string backend{};  // actual execution; empty if preparation refused before solving
   };
   // Poll (UI thread): the most recently finished plate solve since the last call, or nullopt.
   // Clears the ready flag so each finished solve is returned exactly once.
@@ -457,22 +458,19 @@ class SolverThread {
   // jobs when the preference changed — a toggle takes effect on the NEXT solve. Gpu is now
   // windowed-safe: the conduction context owns per-context dispatch (vk/context.hpp) and
   // never touches the volk globals the GpuWindow render loop uses.
-  void setBackendPreference(cryo::conduction::BackendPreference p) {
-    // Generation bumps ONLY on a real change: callers apply the preference on every submit,
-    // and an unconditional bump would tear down + rebuild the (expensive) engine per solve.
-    const int v = static_cast<int>(p);
-    if (backendPref_.exchange(v, std::memory_order_acq_rel) != v) {
-      prefGeneration_.fetch_add(1, std::memory_order_release);
-    }
+  void setBackendPreference(cryo::conduction::BackendPreference preference,
+                            const std::string& preferredDeviceId = {}) {
+    std::lock_guard<std::mutex> lock(m_);
+    requestedEngine_.preference = preference;
+    requestedEngine_.deviceId = preference == cryo::conduction::BackendPreference::Gpu
+                                    ? preferredDeviceId : std::string{};
   }
 
   /// Session CPU solver width (0 = automatic). Applied between jobs, including GPU fallback.
   /// An injected backend retains its caller-owned execution settings.
   void setCpuThreadCount(int count) {
-    const int value = count < 0 ? 0 : (count > 256 ? 256 : count);
-    if (cpuThreadCount_.exchange(value, std::memory_order_acq_rel) != value) {
-      prefGeneration_.fetch_add(1, std::memory_order_release);
-    }
+    std::lock_guard<std::mutex> lock(m_);
+    requestedEngine_.cpuThreads = count < 0 ? 0 : (count > 256 ? 256 : count);
   }
 
   /// Engine disclosure for the UI (thread-safe copy): the active backend's describe() line
@@ -493,10 +491,19 @@ class SolverThread {
     injectedBackend_.store(b, std::memory_order_release);
   }
  private:
+  struct EngineSettings {
+    cryo::conduction::BackendPreference preference{cryo::conduction::BackendPreference::Cpu};
+    std::string deviceId;  // empty selects a device automatically
+    int cpuThreads{0};
+    bool operator==(const EngineSettings&) const = default;
+  };
+  struct MailboxEngineSettings {
+    EngineSettings plate, autoPlate, coupled, loop, transient, scrub;
+  };
   void run();
-  // Lazily create the worker-confined conduction backend per backendPref_. Called ONLY from
+  // Lazily create the worker-confined conduction backend for the claimed work. Called ONLY from
   // run(); logs the engine + any degradation reason to stderr once.
-  cryo::conduction::ConductionBackend* conductionBackend();
+  cryo::conduction::ConductionBackend* conductionBackend(const EngineSettings& settings);
   // Re-publish engineDesc_ after a job completes (worker only) — describe() is per-solve-dynamic
   // on the GPU engine (mid-session degradation must reach the UI disclosure line).
   void publishEngineDesc(const cryo::PlateSimResult* completed = nullptr, bool adaptiveRequested = false);
@@ -536,6 +543,7 @@ class SolverThread {
   std::optional<cryo::app::EngineJobToken> pendingToken_;
   bool hasResult_{false};
   std::shared_ptr<const cryo::PlateSimResult> doneResult_;
+  std::string doneBackend_;
   std::optional<cryo::app::EngineJobToken> doneToken_;
 
   // plate-auto mailbox (N7) — sat table built on the worker; added beside the plate mailbox
@@ -545,6 +553,7 @@ class SolverThread {
   std::optional<cryo::CoolantFluidSpec> pendingAutoFluid_;  ///< E15/M0 authored coolant (coalesces with the input).
   bool hasAutoResult_{false};
   std::shared_ptr<const cryo::PlateSimResult> doneAutoResult_;
+  std::string doneAutoBackend_;
   std::optional<cryo::app::EngineJobToken> doneAutoToken_;
 
   // coupled mailbox (v0.5, D-V5-1) — cycle re-solves + EOS sat tables on the worker; beside the rest
@@ -555,6 +564,7 @@ class SolverThread {
   std::optional<cryo::app::EngineJobToken> pendingCoupledToken_;
   bool hasCoupledResult_{false};
   std::shared_ptr<const cryo::PlateSimResult> doneCoupledResult_;
+  std::string doneCoupledBackend_;
   std::optional<cryo::app::EngineJobToken> doneCoupledToken_;
 
   // loop-of-plates mailbox (E13/P2) — beside the coupled mailbox; worker builds the table set.
@@ -656,22 +666,13 @@ class SolverThread {
   std::unique_ptr<cryo::PropsAPI> auxProps_;
   bool auxPropsTried_{false};  // same one-attempt policy as propsTried_
 
-  // Conduction backend — worker-thread-only after creation (the GPU engine owns a Vulkan
-  // context; it must never be touched from the UI thread). Preference/injection read once at
-  // the first plate job.
-  std::atomic<int> backendPref_{static_cast<int>(cryo::conduction::BackendPreference::Cpu)};
-  std::atomic<int> cpuThreadCount_{0};
-  // Bumped by setBackendPreference/setCpuThreadCount; the worker rebuilds its backend when it differs from the
-  // generation the current backend was built with (checked between jobs only).
-  std::atomic<std::uint64_t> prefGeneration_{0};
-  std::uint64_t builtPrefGeneration_{0};  // worker-thread only
-  int builtCpuThreadCount_{0};  // worker-thread only
-  cryo::conduction::BackendPreference builtPrefValue_{cryo::conduction::BackendPreference::Cpu};  // worker-thread only
+  EngineSettings requestedEngine_;      // guarded by m_; each submit snapshots its own settings
+  MailboxEngineSettings pendingEngines_; // guarded by m_, coalesces with each respective mailbox
+  std::optional<EngineSettings> builtEngine_;  // settings used for backend_, including a fallback
   mutable std::mutex engineDescM_;
   std::string engineDesc_;  // guarded by engineDescM_; written by the worker at backend build
   std::atomic<cryo::conduction::ConductionBackend*> injectedBackend_{nullptr};
   std::unique_ptr<cryo::conduction::ConductionBackend> backend_;
-  bool backendTried_{false};
 
   std::atomic<bool> busy_{false};
   mutable std::mutex progressM_;

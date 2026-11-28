@@ -68,6 +68,11 @@ struct WindowDocumentSession;  // window_startup.hpp
 /// scan live under this folder.
 std::filesystem::path resolveStateDirectory(const std::string& overridePath, bool frameLimited);
 
+// The device UUID is a machine preference outside the design. Empty selects Automatic.
+std::string loadComputeDeviceId(const std::filesystem::path& stateDirectory);
+bool saveComputeDeviceId(const std::filesystem::path& stateDirectory, const std::string& id,
+                         std::string& error);
+
 /// The ten newest interactive document paths. An empty state directory disables the list.
 /// recent.json is a bare JSON array of absolute UTF-8 paths, newest first. Reading it never
 /// throws and never blocks: only a regular file is opened, a partly valid list keeps its valid

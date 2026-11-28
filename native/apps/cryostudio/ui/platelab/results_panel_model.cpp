@@ -5,12 +5,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <sstream>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "cryo/app/plate_geometry.hpp"
 #include "cryo/app/units.hpp"
+#include "cryo/plate/adaptive_geometry.hpp"
 #include "cryo/plate/bath_outputs.hpp"  // BATH_CHF_WARN_RATIO / BATH_CHF_CRIT_RATIO (ui F1)
 #include "cryo/plate/channels/jetChf.hpp"  // E12β: kJetChfMultiplierCap (the cap is NEVER retyped)
 #include "cryo/plate/channels/singlePhase/duct.hpp"  // E18 2D.7: kDuctModelTooltip (never retyped)
@@ -359,6 +361,23 @@ PlateResultsView presentPlateResults(
       case cryo::AdaptiveResolutionState::BudgetExhausted: resolution = "budget exhausted"; break;
       case cryo::AdaptiveResolutionState::Unresolved: resolution = "unresolved"; break;
       case cryo::AdaptiveResolutionState::Cancelled: resolution = "cancelled"; break;
+    }
+    // E16_RESOURCE_LIMIT covers several different stops. Only this reason identifies
+    // the physical-region list; a cell limit or an allocation failure needs other advice.
+    if (field.resolution == cryo::AdaptiveResolutionState::BudgetExhausted &&
+        field.resolutionReason.starts_with("Physical refinement request budget exhausted")) {
+      resolution = "refinement region limit reached";
+      const auto& policy = field.requestedPolicy;
+      std::ostringstream note;
+      note << "Adaptive used all " << cryo::plate::GeometryPreparationLimits{}.maxPhysicalRegions
+           << " refinement regions before confirming the " << policy.temperatureTolerance
+           << " K target. Temperatures are from the last completed mesh. "
+              "Cell budget limits the mesh cell count separately. ";
+      if (policy.markingFraction.value_or(1.0) < 1.0)
+        note << "In Simulation setup, raising Marking fraction toward 1 can request fewer regions at the same tolerance.";
+      else
+        note << "If a larger temperature change is acceptable, increase Temperature tolerance in Simulation setup and rerun.";
+      view.resolutionNote = note.str();
     }
     view.main.push_back(row("Resolution check", resolution,
         field.resolution == cryo::AdaptiveResolutionState::TargetMet ? PlateResultTone::Ok : PlateResultTone::Warning,

@@ -1563,7 +1563,41 @@ void checkPlatePublicationCancellation() {
 }
 }  // namespace
 
+void checkWorkerDeviceSelection() {
+  using cryo::conduction::BackendPreference;
+  cryostudio::SolverThread worker;
+  const std::string first(32, 'f');
+  const std::string second(32, 'e');
+  const auto take = [&] {
+    for (int attempt = 0; attempt < 2000; ++attempt) {
+      if (auto done = worker.takePlateAutoResult()) return done->result;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return std::shared_ptr<const cryo::PlateSimResult>{};
+  };
+
+  worker.setBackendPreference(BackendPreference::Gpu, first);
+  worker.submitPlateAuto(sampleInput());
+  // Selecting B immediately after submitting A exercises the same race on a queued or active job.
+  worker.setBackendPreference(BackendPreference::Gpu, second);
+  const auto a = take();
+  check(a && a->ok && worker.engineDescription().starts_with("cpu") &&
+        worker.engineDescription().find(first) != std::string::npos,
+        "a queued solve keeps its explicit GPU and reports that device's CPU fallback");
+  worker.submitPlateAuto(sampleInput());
+  worker.setBackendPreference(BackendPreference::Cpu);
+  const auto b = take();
+  check(b && b->ok && worker.engineDescription().find(second) != std::string::npos,
+        "switching device while GPU mode stays on invalidates the worker's cached backend");
+  worker.submitPlateAuto(sampleInput());
+  const auto cpu = take();
+  const auto desc = worker.engineDescription();
+  check(cpu && cpu->ok && desc.starts_with("cpu") && desc.find("gpu unavailable") == std::string::npos,
+        "selecting CPU clears the previous GPU fallback for the next solve");
+}
+
 int main() {
+  checkWorkerDeviceSelection();
   {
     auto input=sampleInput();
     cryo::DiscretizationSpec policy;policy.mode=cryo::DiscretizationMode::Adaptive;

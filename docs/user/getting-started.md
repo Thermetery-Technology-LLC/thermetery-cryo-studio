@@ -20,6 +20,8 @@ This preset uses **Uniform/manual** with a **Voxel size** of 0.25 mm. Halving th
 
 ## 3. Build your own plate
 
+To choose the GPU for plate solves, open **Simulation setup**, enable **GPU (Vulkan f64)** and choose a device under **Compute GPU**. **Automatic** lets Cryo Studio pick. Changing the device applies to the next solve. Cryo Studio remembers the device on this machine.
+
 For an STL, follow [Exporting from SolidWorks](solidworks-export.md). In **Geometry**, set **STL units**, choose **Import STL…** and check **Load face** and **Bounding box**. Under **Channels**, tick **enable** in **Refrigerant channels**, choose **Single-phase (waterblock)** and set the coolant.
 
 Choose **Auto-propose ports** and check that both bands cover the channel ends. For manual placement, choose **Place inlet** or **Place outlet** and click the plate face over a channel. Select an existing port under **Channels** or click its outline with **Select**. For buried ports, use **View options** → **Select through surfaces**.

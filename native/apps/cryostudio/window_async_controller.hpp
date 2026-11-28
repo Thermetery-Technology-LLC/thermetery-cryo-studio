@@ -32,6 +32,7 @@ struct WindowBootCompletion {
 struct WindowPlateCompletion {
   std::shared_ptr<const cryo::PlateSimResult> result;
   cryo::app::EngineJobToken token;
+  std::string backend{};
 };
 
 struct WindowPlateProgress {
@@ -256,7 +257,7 @@ class WindowAsyncController {
   void retireSweepToken(const cryo::app::EngineJobToken& token);
   // E18 2E.3 recording.
   void recordPlate(const cryo::app::EngineJobToken& token, const cryo::PlateSimResult& result,
-                   WindowAsyncEffects& effects) const;
+                   WindowAsyncEffects& effects, const std::string& backend = {}) const;
   void recordCycle(const cryo::app::EngineJobToken& token, const cryo::SystemResult& result,
                    WindowAsyncEffects& effects) const;
   /// failRunPlate on `token`, and a record when it published (plate.result changed).

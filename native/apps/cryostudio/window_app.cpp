@@ -210,7 +210,6 @@ struct ShellState {
   // (the CSV's sweep_id).
   cryostudio::ui::SweepWindowState sweepWindow;
   std::vector<std::string> sweepPointUtc;
-  std::vector<std::string> sweepPointBackend;  // plate engine preference when point k settled
   std::size_t sweepsBegun{0};
   cryostudio::ui::ChromeState chrome;  // transient load-error banner
 
@@ -312,6 +311,8 @@ struct ShellState {
   /// byte-identical results with the web engine; GPU results are deterministic per device but
   /// differ from CPU in low-order bits (the D-N6 tolerance contract).
   bool plateGpuEngine{false};
+  std::string computeGpuId;  // selected Vulkan device UUID; empty uses automatic selection
+  std::optional<std::vector<cryo::conduction::ConductionDevice>> computeDevices;
   /// CPU solver width for this session (0 = auto), including GPU fallback.
   int cpuThreads{0};
 
@@ -494,7 +495,7 @@ bool startCycleRun(ShellState& st, bool stay) {
 void applyConductionEnginePreference(ShellState& st) {
   st.solver.setBackendPreference(st.plateGpuEngine
                                      ? cryo::conduction::BackendPreference::Gpu
-                                     : cryo::conduction::BackendPreference::Cpu);
+                                     : cryo::conduction::BackendPreference::Cpu, st.computeGpuId);
   st.solver.setCpuThreadCount(st.cpuThreads);
 }
 
@@ -542,7 +543,7 @@ cryostudio::WindowAsyncEvents takeWindowAsyncEvents(ShellState& st) {
   if (auto done = st.solver.takePlateAutoResult()) {
     if (done->token.has_value()) {
       events.plate = cryostudio::WindowPlateCompletion{
-          std::move(done->result), *done->token};
+          std::move(done->result), *done->token, std::move(done->backend)};
     } else {
       events.plateCompletionTokenMissing = true;
     }
@@ -552,7 +553,8 @@ cryostudio::WindowAsyncEvents takeWindowAsyncEvents(ShellState& st) {
   // exclusive per run (the store routes to exactly one), so draining both here cannot double-finish.
   if (auto done = st.solver.takeCoupledResult()) {
     if (done->token.has_value()) {
-      events.plate = cryostudio::WindowPlateCompletion{std::move(done->result), *done->token};
+      events.plate = cryostudio::WindowPlateCompletion{
+          std::move(done->result), *done->token, std::move(done->backend)};
     } else {
       events.plateCompletionTokenMissing = true;
     }
@@ -1297,23 +1299,13 @@ cryostudio::ui::PlateViewportGeometry makePlateViewportGeometry(ShellState& st) 
 std::string utcNowText();
 
 void applyWindowAsyncEffects(ShellState& st, cryostudio::WindowAsyncEffects effects) {
-  // E18 2E.3: the runs this frame settled join the history and are persisted. The backend is
-  // metadata only: the plate engine preference the run was submitted under.
+  // Completed results already carry the worker's actual backend, including a CPU fallback.
   if (!effects.recordedRuns.empty()) {
-    for (cryo::app::RunRecord& record : effects.recordedRuns) {
-      if (record.kind == cryo::app::RunKind::Plate && record.backend.empty()) {
-        record.backend = st.plateGpuEngine ? "gpu" : "cpu";
-      }
-    }
     st.runHistory.append(std::move(effects.recordedRuns), utcNowText());
   }
   // E18 2E.6: when each sweep point settled, for the Sweep window's CSV.
   for (std::size_t k : effects.sweepPointsSettled) {
     if (k < st.sweepPointUtc.size()) st.sweepPointUtc[k] = utcNowText();
-    if (k < st.sweepPointBackend.size() && st.asyncController.sweep().has_value() &&
-        st.asyncController.sweep()->target() == cryostudio::SweepTarget::Plate) {
-      st.sweepPointBackend[k] = st.plateGpuEngine ? "gpu" : "cpu";
-    }
   }
   if (effects.plateResultAccepted && st.app.plate.result) {
     cryostudio::ui::plateViewportResultArrived(st.plateViewport, *st.app.plate.result, st.app.plateInputRevision);
@@ -1622,7 +1614,6 @@ void runSweepFromWindow(ShellState& st, const cryostudio::SweepPlan& plan) {
   if (started && sweep.has_value()) {
     ++st.sweepsBegun;
     st.sweepPointUtc.assign(sweep->points().size(), std::string());
-    st.sweepPointBackend.assign(sweep->points().size(), std::string());
   }
   applyWindowAsyncEffects(st, std::move(begin.effects));
 }
@@ -1645,7 +1636,6 @@ void exportSweepCsvFromWindow(ShellState& st) {
   cryostudio::ui::SweepCsvContext context;
   context.sweepId = "sweep-" + std::to_string(st.sweepsBegun);
   context.pointUtc = st.sweepPointUtc;
-  context.pointBackend = st.sweepPointBackend;
   context.stampLines = cryostudio::stampLines(stamp, cryo::app::kRunRecordsTableId);
   context.statusOf = [&st](const cryo::app::RunRecord& record) {
     return cryostudio::currentRunStatus(record, st.app, st.runFingerprints);
@@ -2450,6 +2440,7 @@ void drawPlateWorkspaceInspector(ShellState& st, const cryostudio::ui::PlateLabA
       break;
     case PlatePage::Simulation:
       cryostudio::ui::drawPlateSimPanel(st.app, ui, st.plateGpuEngine,
+                                        st.computeGpuId, st.computeDevices,
                                         st.cpuThreads, st.solver.engineDescription());
       break;
     case PlatePage::Preparation:
@@ -3178,6 +3169,9 @@ int runWindowSession(const Options& opts) {
   const std::filesystem::path stateDirectory =
       cryostudio::resolveStateDirectory(opts.stateDir, opts.frameLimited);
   app.recentFiles.load(stateDirectory);
+  app.computeGpuId = opts.plateDevice.empty() ? cryostudio::loadComputeDeviceId(stateDirectory)
+                                              : opts.plateDevice;
+  std::string lastGpuSelection = app.computeGpuId;
   // E17 1A.4: autosave and recovery live under the same state folder; an empty one (--frames
   // without --state-dir) turns both off. A folder or lock that cannot be made turns them off for
   // this session with one banner, and never stops the app from starting. The scan holds each
@@ -3362,6 +3356,12 @@ int runWindowSession(const Options& opts) {
     app.png.captureSupported = gpu->canCapture();
     app.png.framebufferVisible = fbW > 0 && fbH > 0;
     buildUi(app);
+    if (app.computeGpuId != lastGpuSelection) {
+      lastGpuSelection = app.computeGpuId;
+      std::string error;
+      if (!cryostudio::saveComputeDeviceId(stateDirectory, lastGpuSelection, error))
+        showFileError(app, "Could not remember the compute GPU for the next session: " + error);
+    }
     // E17 1A.2: '<file>*', 'Untitled*' (and 1A.4's '<file> (recovered)*'), then ' - Cryo Studio'.
     // setTitle reaches GLFW only when the text changes.
     gpu->setTitle(cryostudio::formatWindowTitle(app.document.activeDocumentPath,

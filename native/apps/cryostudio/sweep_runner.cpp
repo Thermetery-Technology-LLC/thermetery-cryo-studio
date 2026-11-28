@@ -440,7 +440,7 @@ void SweepRunner::markFailed(std::size_t k, std::string error) {
 }
 
 void SweepRunner::completePlate(std::size_t k, std::shared_ptr<const cryo::PlateSimResult> result,
-                                std::string fingerprint) {
+                                std::string fingerprint, std::string backend) {
   SweepPoint& p = points_.at(k);
   p.status = SweepPointStatus::Done;
   p.fingerprint = std::move(fingerprint);
@@ -452,6 +452,7 @@ void SweepRunner::completePlate(std::size_t k, std::shared_ptr<const cryo::Plate
   cryo::app::RunRecordMeta meta;
   meta.inputFp = p.fingerprint;
   meta.engineStamp = engineStamp(*result);
+  meta.backend = std::move(backend);
   p.record = cryo::app::recordFromPlate(*result, meta);
 }
 
@@ -537,7 +538,7 @@ cryo::app::RunRecord sweepPointRecord(const SweepRunner& sweep, std::size_t k,
     record.label = m.label;
     record.createdUtc = m.createdUtc;
     record.inputFp = m.inputFp;
-    record.backend = m.backend;
+    if (!m.backend.empty()) record.backend = m.backend;
   } else {
     record.id = m.id;
     record.kind = sweep.target() == SweepTarget::Plate ? cryo::app::RunKind::Plate

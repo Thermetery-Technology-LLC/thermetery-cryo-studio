@@ -37,7 +37,7 @@
 // formula evaluated on the device's rr. See cg_gpu.hpp for the documented chunk quantization.
 // ============================================================================================
 #include "cg_gpu.hpp"
-#include "cryo/adaptive_gpu.hpp"
+#include "csr_gpu.hpp"
 
 #include <array>
 #include <cctype>   // isspace (mg grammar tokenizer)
@@ -277,8 +277,9 @@ bool parseMgGrammar(const std::string& body, MgGrammar& g) {
 
 }  // namespace
 
-std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::string& spvDir) {
-  std::shared_ptr<CgContext> ctx = CgContext::create(reason, spvDir);
+std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::string& spvDir,
+                                           const std::string& preferredDeviceId) {
+  std::shared_ptr<CgContext> ctx = CgContext::create(reason, spvDir, preferredDeviceId);
   if (!ctx) return nullptr;
 
   std::unique_ptr<GpuBackend> backend(new GpuBackend(std::move(ctx)));
@@ -517,7 +518,7 @@ GpuBackend::~GpuBackend() { destroyArena(); }
 
 std::shared_ptr<adaptive::DiffusionExecutionBackend> GpuBackend::adaptiveExecution() {
   std::lock_guard<std::mutex> lock(adaptiveExecutionMutex_);
-  if(!adaptiveExecution_)adaptiveExecution_=adaptive::makeAdaptiveGpuExecutionBackend();
+  if (!adaptiveExecution_) adaptiveExecution_ = makeCsrGpuExecutionBackend(ctx_->deviceUuid());
   return adaptiveExecution_;
 }
 

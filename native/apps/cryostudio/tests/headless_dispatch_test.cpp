@@ -64,6 +64,9 @@ void modifiersDoNotSelect() {
 
 void compoundSelectors() {
   Options opts;
+  opts.listPlateDevices = true;
+  expect(opts, HeadlessCommand::ListPlateDevices, "compute device listing needs no window");
+  opts = {};
   opts.savePlateProject = "embedded.json";
   expect(opts, HeadlessCommand::PlateE2e, "--save-plate-project selects headless project migration");
   opts = {};

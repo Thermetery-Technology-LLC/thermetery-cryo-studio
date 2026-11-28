@@ -14,9 +14,8 @@
 // per-allocator — nothing in this lane touches volk's process-global dispatch.
 //
 // Determinism (D-N5/D-N6):
-//   * Device pick is a pure function of the enumerated device set: filter (shaderFloat64 +
-//     compute queue) → stable sort by (discrete-first, deviceID, vendorID, enumeration index)
-//     → first. Reruns on the same box always select the same device.
+//   * Auto ranks eligible devices by type, deviceID, vendorID and enumeration index.
+//     An explicit selection matches the physical device UUID within that same eligible set.
 //   * Queue-family pick is the FIRST compute-capable family (probe pattern) — deterministic.
 //     A dedicated async-compute family (no graphics bit) was tried and REVERTED: it TDR'd the
 //     NVIDIA display engine during windowed solves (see the note at the selection loop).
@@ -111,7 +110,7 @@ bool loadInstanceFns(VkFns& f, VkInstance inst, std::string& reason) {
   CRYO_VK_LOAD(vkEnumeratePhysicalDevices, vkGetInstanceProcAddr, inst);
   CRYO_VK_LOAD(vkGetPhysicalDeviceFeatures, vkGetInstanceProcAddr, inst);
   CRYO_VK_LOAD(vkGetPhysicalDeviceQueueFamilyProperties, vkGetInstanceProcAddr, inst);
-  CRYO_VK_LOAD(vkGetPhysicalDeviceProperties, vkGetInstanceProcAddr, inst);
+  CRYO_VK_LOAD(vkGetPhysicalDeviceProperties2, vkGetInstanceProcAddr, inst);
   CRYO_VK_LOAD(vkCreateDevice, vkGetInstanceProcAddr, inst);
   CRYO_VK_LOAD(vkGetDeviceProcAddr, vkGetInstanceProcAddr, inst);
   return true;
@@ -218,24 +217,114 @@ std::string resolveSpvDir(const std::string& override_) {
 #endif
 }
 
-struct DeviceCandidate {
-  VkPhysicalDevice handle{VK_NULL_HANDLE};
-  VkPhysicalDeviceProperties props{};
-  uint32_t queueFamily{0};
-  bool timestamps{false};
-  bool int64{false};
-  uint32_t enumIndex{0};
-};
+std::vector<DeviceCandidate> eligibleDevices(const VkFns& f, VkInstance instance, std::string& reason) {
+  std::vector<VkPhysicalDevice> phys;
+  VkResult status;
+  do {
+    uint32_t count = 0;
+    status = f.vkEnumeratePhysicalDevices(instance, &count, nullptr);
+    if (status != VK_SUCCESS) break;
+    phys.resize(count);
+    if (!count) break;
+    status = f.vkEnumeratePhysicalDevices(instance, &count, phys.data());
+    phys.resize(count);
+  } while (status == VK_INCOMPLETE);
+  if (status != VK_SUCCESS) {
+    reason = "vkEnumeratePhysicalDevices failed (VkResult " + std::to_string(static_cast<int>(status)) + ")";
+    return {};
+  }
+  if (phys.empty()) { reason = "no Vulkan physical devices"; return {}; }
+  std::vector<DeviceCandidate> candidates;
+  for (uint32_t i = 0; i < phys.size(); i++) {
+    VkPhysicalDeviceFeatures feats{};
+    f.vkGetPhysicalDeviceFeatures(phys[i], &feats);
+    if (feats.shaderFloat64 != VK_TRUE) continue;  // REQUIRED — hard filter.
+
+    uint32_t nqf = 0;
+    f.vkGetPhysicalDeviceQueueFamilyProperties(phys[i], &nqf, nullptr);
+    std::vector<VkQueueFamilyProperties> qf(nqf);
+    f.vkGetPhysicalDeviceQueueFamilyProperties(phys[i], &nqf, qf.data());
+    // FIRST compute-capable family — the probe pattern, deliberately retained. A dedicated
+    // async-compute family (compute-without-graphics) was tried for the in-app lane and
+    // REVERTED: on the TITAN RTX dev box it TDR'd the display engine (nvlddmkm 4101 →
+    // VK_ERROR_DEVICE_LOST in the render loop) the moment a windowed solve ran, even with
+    // ~5 ms dispatch bursts, while the same solves on the graphics-capable family are clean —
+    // the driver serializes them with presents instead of racing its async-compute engine.
+    int family = -1;
+    bool ts = false;
+    for (uint32_t q = 0; q < nqf; q++) {
+      if (qf[q].queueCount && (qf[q].queueFlags & VK_QUEUE_COMPUTE_BIT)) {
+        family = static_cast<int>(q);
+        ts = qf[q].timestampValidBits > 0;
+        break;
+      }
+    }
+    if (family < 0) continue;
+
+    DeviceCandidate c;
+    c.handle = phys[i];
+    VkPhysicalDeviceIDProperties identity{};
+    identity.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+    VkPhysicalDeviceProperties2 properties{};
+    properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    properties.pNext = &identity;
+    f.vkGetPhysicalDeviceProperties2(phys[i], &properties);
+    c.props = properties.properties;
+    // VMA uses the Vulkan 1.2 API. The fixed CG kernels use 256 invocations and our
+    // pipeline layout binds kNumBindings storage buffers in one compute-stage set.
+    const auto& limits = c.props.limits;
+    if (c.props.apiVersion < VK_API_VERSION_1_2 || limits.maxComputeWorkGroupInvocations < kWorkgroupSize ||
+        limits.maxComputeWorkGroupSize[0] < kWorkgroupSize ||
+        limits.maxPerStageDescriptorStorageBuffers < kNumBindings || limits.maxDescriptorSetStorageBuffers < kNumBindings)
+      continue;
+    constexpr char hex[] = "0123456789abcdef";
+    for (const auto byte : identity.deviceUUID) {
+      c.uuid.push_back(hex[byte >> 4]);
+      c.uuid.push_back(hex[byte & 15]);
+    }
+    c.queueFamily = static_cast<uint32_t>(family);
+    c.timestamps = ts;
+    c.int64 = feats.shaderInt64 == VK_TRUE;  // optional — enabled when present.
+    c.enumIndex = i;
+    candidates.push_back(c);
+  }
+  if (candidates.empty()) {
+    reason = "no eligible Vulkan 1.2 device with shaderFloat64, a compute queue and the required compute limits";
+    return {};
+  }
+  // Prefer discrete, then any real GPU over a CPU software rasterizer (llvmpipe/lavapipe), then
+  // tie-break by deviceID, vendorID, enumeration index. The CPU tier matters on unified-memory
+  // parts (e.g. NVIDIA GB10) that enumerate as INTEGRATED, not DISCRETE: without it the deviceID
+  // tie-break can pick llvmpipe (deviceID 0x0000) over the real GPU. Still a deterministic function
+  // of the installed hardware (byte-identical reruns).
+  std::stable_sort(candidates.begin(), candidates.end(),
+                   [](const DeviceCandidate& a, const DeviceCandidate& b) {
+                     const bool da = a.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+                     const bool db = b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+                     if (da != db) return da;
+                     const bool ca = a.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+                     const bool cb = b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+                     if (ca != cb) return cb;  // prefer non-CPU (a real GPU) over the software device
+                     if (a.props.deviceID != b.props.deviceID) return a.props.deviceID < b.props.deviceID;
+                     if (a.props.vendorID != b.props.vendorID) return a.props.vendorID < b.props.vendorID;
+                     return a.enumIndex < b.enumIndex;
+                   });
+  return candidates;
+}
 
 }  // namespace
 
-std::unique_ptr<CgContext> CgContext::create(std::string& reason,const std::string& spvDir) {
-  return createImpl(reason,spvDir,false);
+const DeviceCandidate* chooseConductionDevice(const std::vector<DeviceCandidate>& ordered,
+                                             const std::string& preferredDeviceId) {
+  if (ordered.empty()) return nullptr;
+  if (preferredDeviceId.empty()) return &ordered.front();
+  const auto selected = std::find_if(ordered.begin(), ordered.end(), [&](const auto& candidate) {
+    return candidate.uuid == preferredDeviceId;
+  });
+  return selected == ordered.end() ? nullptr : &*selected;
 }
-std::unique_ptr<CgContext> CgContext::createCsr(std::string& reason,const std::string& spvDir) {
-  return createImpl(reason,spvDir,true);
-}
-std::unique_ptr<CgContext> CgContext::createImpl(std::string& reason,const std::string& spvDir,bool csr) {
+
+std::unique_ptr<CgContext> CgContext::createInstance(std::string& reason) {
   reason.clear();
 
   std::unique_ptr<CgContext> ctx(new CgContext());
@@ -258,74 +347,44 @@ std::unique_ptr<CgContext> CgContext::createImpl(std::string& reason,const std::
   }
   if (!loadInstanceFns(f, ctx->instance_, reason)) return nullptr;
 
-  // ---- deterministic physical-device pick ---------------------------------------------------
-  uint32_t nPhys = 0;
-  f.vkEnumeratePhysicalDevices(ctx->instance_, &nPhys, nullptr);
-  if (nPhys == 0) {
-    reason = "no Vulkan physical devices";
+  return ctx;
+}
+
+std::vector<ConductionDevice> CgContext::listDevices() {
+  std::string reason;
+  auto instance = createInstance(reason);
+  if (!instance) return {};
+  std::vector<ConductionDevice> out;
+  for (const auto& device : eligibleDevices(instance->fns_, instance->instance_, reason)) {
+    // Two ICDs can expose the same physical board. Its device UUID identifies one choice.
+    if (std::none_of(out.begin(), out.end(), [&](const auto& known) { return known.id == device.uuid; }))
+      out.push_back({device.uuid, device.props.deviceName});
+  }
+  return out;
+}
+
+std::unique_ptr<CgContext> CgContext::create(std::string& reason, const std::string& spvDir,
+                                             const std::string& preferredDeviceId) {
+  return createImpl(reason, spvDir, false, preferredDeviceId);
+}
+std::unique_ptr<CgContext> CgContext::createCsr(std::string& reason, const std::string& spvDir,
+                                                const std::string& preferredDeviceId) {
+  return createImpl(reason, spvDir, true, preferredDeviceId);
+}
+std::unique_ptr<CgContext> CgContext::createImpl(std::string& reason, const std::string& spvDir,
+                                                 bool csr, const std::string& preferredDeviceId) {
+  auto ctx = createInstance(reason);
+  if (!ctx) return nullptr;
+  VkFns& f = ctx->fns_;
+  const auto candidates = eligibleDevices(f, ctx->instance_, reason);
+  if (candidates.empty()) return nullptr;
+  const auto* selected = chooseConductionDevice(candidates, preferredDeviceId);
+  if (!selected) {
+    reason = "requested Vulkan device is missing or no longer eligible";
     return nullptr;
   }
-  std::vector<VkPhysicalDevice> phys(nPhys);
-  f.vkEnumeratePhysicalDevices(ctx->instance_, &nPhys, phys.data());
-
-  std::vector<DeviceCandidate> candidates;
-  for (uint32_t i = 0; i < nPhys; i++) {
-    VkPhysicalDeviceFeatures feats{};
-    f.vkGetPhysicalDeviceFeatures(phys[i], &feats);
-    if (feats.shaderFloat64 != VK_TRUE) continue;  // REQUIRED — hard filter.
-
-    uint32_t nqf = 0;
-    f.vkGetPhysicalDeviceQueueFamilyProperties(phys[i], &nqf, nullptr);
-    std::vector<VkQueueFamilyProperties> qf(nqf);
-    f.vkGetPhysicalDeviceQueueFamilyProperties(phys[i], &nqf, qf.data());
-    // FIRST compute-capable family — the probe pattern, deliberately retained. A dedicated
-    // async-compute family (compute-without-graphics) was tried for the in-app lane and
-    // REVERTED: on the TITAN RTX dev box it TDR'd the display engine (nvlddmkm 4101 →
-    // VK_ERROR_DEVICE_LOST in the render loop) the moment a windowed solve ran, even with
-    // ~5 ms dispatch bursts, while the same solves on the graphics-capable family are clean —
-    // the driver serializes them with presents instead of racing its async-compute engine.
-    int family = -1;
-    bool ts = false;
-    for (uint32_t q = 0; q < nqf; q++) {
-      if (qf[q].queueFlags & VK_QUEUE_COMPUTE_BIT) {
-        family = static_cast<int>(q);
-        ts = qf[q].timestampValidBits > 0;
-        break;
-      }
-    }
-    if (family < 0) continue;
-
-    DeviceCandidate c;
-    c.handle = phys[i];
-    f.vkGetPhysicalDeviceProperties(phys[i], &c.props);
-    c.queueFamily = static_cast<uint32_t>(family);
-    c.timestamps = ts;
-    c.int64 = feats.shaderInt64 == VK_TRUE;  // optional — enabled when present.
-    c.enumIndex = i;
-    candidates.push_back(c);
-  }
-  if (candidates.empty()) {
-    reason = "no Vulkan device with shaderFloat64 + a compute queue";
-    return nullptr;
-  }
-  // Prefer discrete, then any real GPU over a CPU software rasterizer (llvmpipe/lavapipe), then
-  // tie-break by deviceID, vendorID, enumeration index. The CPU tier matters on unified-memory
-  // parts (e.g. NVIDIA GB10) that enumerate as INTEGRATED, not DISCRETE: without it the deviceID
-  // tie-break can pick llvmpipe (deviceID 0x0000) over the real GPU. Still a deterministic function
-  // of the installed hardware (byte-identical reruns).
-  std::stable_sort(candidates.begin(), candidates.end(),
-                   [](const DeviceCandidate& a, const DeviceCandidate& b) {
-                     const bool da = a.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-                     const bool db = b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-                     if (da != db) return da;
-                     const bool ca = a.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
-                     const bool cb = b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
-                     if (ca != cb) return cb;  // prefer non-CPU (a real GPU) over the software device
-                     if (a.props.deviceID != b.props.deviceID) return a.props.deviceID < b.props.deviceID;
-                     if (a.props.vendorID != b.props.vendorID) return a.props.vendorID < b.props.vendorID;
-                     return a.enumIndex < b.enumIndex;
-                   });
-  const DeviceCandidate& pick = candidates.front();
+  const auto& pick = *selected;
+  ctx->deviceUuid_ = pick.uuid;
   ctx->physical_ = pick.handle;
   ctx->queueFamily_ = pick.queueFamily;
   ctx->maxStorageBufferRange_=pick.props.limits.maxStorageBufferRange;
@@ -350,7 +409,7 @@ std::unique_ptr<CgContext> CgContext::createImpl(std::string& reason,const std::
   dci.queueCreateInfoCount = 1;
   dci.pQueueCreateInfos = &qci;
   dci.pEnabledFeatures = &enable;
-  vr = f.vkCreateDevice(ctx->physical_, &dci, nullptr, &ctx->device_);
+  VkResult vr = f.vkCreateDevice(ctx->physical_, &dci, nullptr, &ctx->device_);
   if (vr != VK_SUCCESS) {
     reason = "vkCreateDevice failed (VkResult " + std::to_string(static_cast<int>(vr)) + ")";
     ctx->device_ = VK_NULL_HANDLE;

@@ -206,7 +206,7 @@ class SweepRunner {
   /// Done with a result. `fingerprint` is the ledger entry's (it replaces the admission copy).
   /// Only the point's record is kept; the result itself is not retained.
   void completePlate(std::size_t k, std::shared_ptr<const cryo::PlateSimResult> result,
-                     std::string fingerprint);
+                     std::string fingerprint, std::string backend = {});
   void completeCycle(std::size_t k, std::shared_ptr<const cryo::SystemResult> result,
                      std::string fingerprint);
   /// Finished when no point is Pending or Running (Running state only).

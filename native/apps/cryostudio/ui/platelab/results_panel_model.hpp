@@ -129,6 +129,7 @@ struct PlateResultsFailedView {
 
 struct PlateResultsReadyView {
   std::vector<PlateResultRow> main;
+  std::optional<std::string> resolutionNote;
   /// D-V6-5: critical-severity warnings on a SUCCESSFUL result — rendered as a banner near the
   /// headline so a confident "T max" value never sits above a buried critical caveat. Empty ⇒ no
   /// banner. Mirror of PlateResultsReadyPresentation.criticalBanner (null ⇔ empty here).
