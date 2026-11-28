@@ -204,6 +204,18 @@ if ($LASTEXITCODE -eq 125) { Fail 'packaged exe DEGRADED to CPU - exe-relative S
 if ($LASTEXITCODE -ne 0) { Fail "packaged-exe smoke failed ($LASTEXITCODE)" }
 if ($smoke -notmatch 'matches sync=1') { Fail 'packaged-exe smoke: async result not byte-identical to sync' }
 
+Step 'portability smoke: packaged Plate Lab graphics pipeline from an unrelated working directory'
+$shaderOverride = [Environment]::GetEnvironmentVariable('CRYO_SPV_DIR')
+Push-Location ([System.IO.Path]::GetTempPath())
+try {
+  [Environment]::SetEnvironmentVariable('CRYO_SPV_DIR', $null)
+  & (Join-Path $pkg 'cryostudio.exe') --surface-smoke
+  if ($LASTEXITCODE -ne 0) { Fail "packaged Plate Lab GPU surface smoke failed ($LASTEXITCODE)" }
+} finally {
+  [Environment]::SetEnvironmentVariable('CRYO_SPV_DIR', $shaderOverride)
+  Pop-Location
+}
+
 # ---- 6. optional publish -----------------------------------------------------------------------
 if ($Publish) {
   Step "publishing v$Version-$sha7 via gh (private repo release)"
