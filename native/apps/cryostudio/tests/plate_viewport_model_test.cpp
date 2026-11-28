@@ -33,6 +33,25 @@ int main() {
   // views, in its OWN camera pair.
   check(!state.heightfield && state.hfAz == 35.0 && state.hfEl == 33.0,
         "heightfield defaults off, on the native default orbit");
+  {
+    using namespace cryostudio::ui;
+    PlateViewportState snapped;
+    snapped.navigation.targetOffset = {0.02, -0.01, 0.01};
+    const auto before = snapped.navigation;
+    struct Face { PlateCameraView view; double az, el; };
+    for (const Face face : {Face{PlateCameraView::Top, 0, 90}, {PlateCameraView::Bottom, 0, -90},
+                            {PlateCameraView::Left, -90, 0}, {PlateCameraView::Right, 90, 0},
+                            {PlateCameraView::Front, 0, 0}, {PlateCameraView::Back, 180, 0},
+                            {PlateCameraView::Isometric, 35, 33}}) {
+      snapPlateCamera(snapped, face.view);
+      check(snapped.camAz == face.az && snapped.camEl == face.el && snapped.navigation == before &&
+            snapped.hfAz == 35 && snapped.hfEl == 33,
+            "face snap points at the named side about the current pivot");
+    }
+    snapPlateCamera(snapped, PlateCameraView::Bottom, true);
+    check(snapped.hfAz == 0 && snapped.hfEl == -90 && snapped.camAz == 35 && snapped.camEl == 33,
+          "heightfield face snap leaves the CAD camera intact");
+  }
 
   cryostudio::ui::setPlateViewportCamera(state, -12.5, 61.25);
   check(state.camAz == -12.5 && state.camEl == 61.25,
@@ -433,6 +452,16 @@ int main() {
     beginPlateCanvasDrag(capture, 0, true, false, false, false);
     check(consumePlateCanvasDrag(capture, 0, false, true, false) == PlateCanvasDrag::None,
           "an ordinary flat-section left drag does not rotate");
+    beginPlateCanvasDrag(capture, 0, true, false, true, true, {25, 20}, true);
+    const auto pan = advancePlateCanvasDrag(capture, 0, false, true, true, {45, 32}, 6);
+    check(pan.action == PlateCanvasDrag::Pan && pan.delta == std::array<double, 2>{20, 12},
+          "Pan tool reserves left drag even when a CAD edit tool can capture");
+    beginPlateCanvasDrag(capture, 0, false, false, true, false, {25, 20}, true);
+    check(consumePlateCanvasDrag(capture, 0, false, true, false) == PlateCanvasDrag::None,
+          "a Pan tool press on an overlay cannot acquire a canvas gesture");
+    beginPlateCanvasDrag(capture, 1, true, false, true, true, {25, 20}, true);
+    check(consumePlateCanvasDrag(capture, 1, false, true, true) == PlateCanvasDrag::Orbit,
+          "right drag can still orbit with the Pan tool active");
   }
 
   {

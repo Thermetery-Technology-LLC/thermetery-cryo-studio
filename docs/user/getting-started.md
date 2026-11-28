@@ -20,7 +20,7 @@ This preset uses **Uniform/manual** with a **Voxel size** of 0.25 mm. Halving th
 
 ## 3. Build your own plate
 
-To choose the GPU for plate solves, open **Simulation setup**, enable **GPU (Vulkan f64)** and choose a device under **Compute GPU**. **Automatic** lets Cryo Studio pick. Changing the device applies to the next solve. Cryo Studio remembers the device on this machine.
+In **Simulation setup**, enable **GPU (Vulkan f64)** and select a **Compute GPU** or **Automatic**. Cryo Studio remembers this choice for subsequent solves on this machine.
 
 For an STL, follow [Exporting from SolidWorks](solidworks-export.md). In **Geometry**, set **STL units**, choose **Import STL…** and check **Load face** and **Bounding box**. Under **Channels**, tick **enable** in **Refrigerant channels**, choose **Single-phase (waterblock)** and set the coolant.
 
@@ -28,7 +28,9 @@ Choose **Auto-propose ports** and check that both bands cover the channel ends. 
 
 For a dimensioned plate, choose **Geometry** → **New cold plate** → **Parallel** or **Serpentine**. Edit **Cold plate parameters** and choose **Regenerate**. The generator sets the water and ports. **Detach** enables manual port editing. On an even-pass serpentine, both ports share one end, so skip **Auto-propose ports**.
 
-Choose **Place load** for a surface or **Place region** for a source body. Set power and dimensions in the inspector, then click a face or drag to size the footprint. With **Select**, drag a load or region to move it, or edit its values and choose **Apply**. Right-drag orbits, middle-drag pans and the wheel zooms. **Measure** gives the distance between two surface clicks. Choose **Run plate** when ready.
+Choose **Place load** or **Place region**, set power in the inspector, then drag a face to size the footprint. **Select** lets you move it. **Measure** gives the distance between two surface clicks.
+
+In 3D, click an axis or **Bottom (-Z)** for a face view. Choose **Pan** to left-drag, or use the arrows. Zoom with the slider or wheel. Select a die or port, choose **Frame selection**, then right-drag to orbit it. **Fit plate** restores the full view.
 
 ## 4. Couple the plate to a cycle
 

@@ -61,6 +61,7 @@ std::shared_ptr<const cryo::PlateSimResult> retainedPlateViewportResult(
     std::shared_ptr<const cryo::PlateSimResult> lastCompleted);
 
 enum class PlateCanvasDrag { None, Orbit, Pan };
+enum class PlateCameraView { Isometric, Top, Bottom, Front, Back, Left, Right };
 struct PlateCanvasNavigation {
   /// ImGui button order: left, right, middle. Ownership is fixed by the initial press.
   std::array<PlateCanvasDrag, 3> buttons{};
@@ -69,7 +70,8 @@ struct PlateCanvasNavigation {
   std::array<bool, 3> passedThreshold{};
 };
 void beginPlateCanvasDrag(PlateCanvasNavigation& navigation, int button, bool pressedInside,
-    bool shift, bool canOrbit, bool leftToolCaptures, std::array<double, 2> screenPosition = {});
+    bool shift, bool canOrbit, bool leftToolCaptures, std::array<double, 2> screenPosition = {},
+    bool panTool = false);
 /// Includes release-frame motion. A tool's pre-release capture must be passed even when its
 /// handler has just cleared that capture, so completing an edit never also orbits the camera.
 PlateCanvasDrag consumePlateCanvasDrag(PlateCanvasNavigation& navigation, int button,
@@ -155,6 +157,7 @@ struct PlateViewportState {
   bool selectThroughSurfaces{false};
   std::array<double, 2> placementScreenStart{};
   PlateCanvasNavigation pointerNavigation;
+  bool panTool{false};  // left-drag pan in an orbiting view
   RegionEditorState editor;
 };
 
@@ -239,6 +242,7 @@ struct PlateSliceHover {
 PlateSliceHover plateSliceHover(float u, float v, int cols, int rows);
 
 void setPlateViewportCamera(PlateViewportState& state, double azimuthDeg, double elevationDeg);
+void snapPlateCamera(PlateViewportState& state, PlateCameraView view, bool heightfield = false);
 /// Reset BOTH orbit cameras (the surface-voxel/CAD one and the section heightfield's) to the
 /// native default framing — the "Reset camera" view action should not leave one view askew.
 void resetPlateViewportCamera(PlateViewportState& state);
@@ -314,6 +318,7 @@ struct PlateViewportGeometry {
   /// !generatorActive, where generatorActive is plate.generator.has_value() (E18 2A.4); Detach
   /// clears the block and so gives the port tools back.
   bool channelsAuthorable{true};
+  std::optional<std::size_t> selectedComponent{};
 };
 
 // Selection shared by the model tree, diagnostics and the viewport inspector.

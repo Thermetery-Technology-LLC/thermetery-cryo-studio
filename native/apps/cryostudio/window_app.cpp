@@ -1116,6 +1116,19 @@ ImGuiID drawViewDockspace(cryo::app::AppView view) {
 cryostudio::ui::PlateViewportDeps makePlateViewportDeps(ShellState& st) {
   cryostudio::ui::PlateViewportDeps deps;
   deps.surfaceUnavailableReason = st.plateSurfaceError;
+  deps.selectComponent = [&st](std::optional<std::size_t> index) {
+    using Page = cryostudio::ui::PlateWorkspacePage;
+    auto& workspace = st.platelab.workspace;
+    if (index && st.app.plate.rawImport && *index < st.app.plate.bodies.size()) {
+      workspace.page = Page::Component;
+      workspace.component = *index;
+      workspace.componentSource = st.app.plate.rawImport;
+      workspace.revealSelectionInTree = true;
+    } else {
+      if (workspace.page == Page::Component) workspace.page = Page::Geometry;
+      workspace.componentSource.reset();
+    }
+  };
   // E18 2E.4: the retained result's stale cause follows the history rows' fingerprint rule.
   deps.retainedResultFacts = [&st](const std::shared_ptr<const cryo::PlateSimResult>& result) {
     cryostudio::ui::RetainedResultFacts facts;
@@ -1268,6 +1281,9 @@ cryostudio::ui::PlateViewportGeometry makePlateViewportGeometry(ShellState& st) 
                             st.app.plate.meshImport.center ? 1 : 0};
   geometry.bodies = &st.app.plate.bodies;
   geometry.hiddenBodies = &st.app.plate.meshImport.hiddenBodies;
+  const auto& workspace = st.platelab.workspace;
+  if (st.app.plate.rawImport && workspace.componentSource.lock() == st.app.plate.rawImport)
+    geometry.selectedComponent = workspace.component;
   // E13/P2 (D-E13-18, WP-C): the authored 3-D source bodies, drawn as tinted boxes hung under
   // the plate in the pre-solve CAD preview. Borrowed, valid for the frame like every other
   // reference here; an empty list is byte-identical to the pre-E13 plan.
@@ -2383,6 +2399,13 @@ void selectPlateModelTarget(ShellState& st, const cryostudio::ui::PlateModelTarg
   workspace.page = target.page;
   workspace.compactInspector = true;
   workspace.showInspector = true;
+  if (target.page == PlatePage::Results) {
+    if (st.plateViewport.editor.tool != cryostudio::ui::PlacementTool::Orbit)
+      cryostudio::ui::selectPlateViewportTool(st.plateViewport, cryostudio::ui::PlacementTool::Orbit);
+    st.plateViewport.adaptiveAuthoring = false;
+    return;
+  }
+  workspace.componentSource.reset();
   const auto geometry = makePlateViewportGeometry(st);
   if (target.port)
     cryostudio::ui::selectPlateCadPort(st.plateViewport, geometry, *target.port);
@@ -2396,8 +2419,8 @@ void selectPlateModelTarget(ShellState& st, const cryostudio::ui::PlateModelTarg
   if (target.page == PlatePage::Component) {
     workspace.component = target.component;
     workspace.componentSource = st.app.plate.rawImport;
+    st.plateViewport.adaptiveAuthoring = true;
   }
-  if (target.page == PlatePage::Results) st.plateViewport.adaptiveAuthoring = false;
 }
 
 void drawPlateWorkspaceInspector(ShellState& st, const cryostudio::ui::PlateLabActions& actions,
@@ -2577,11 +2600,13 @@ void drawPlateLabView(ShellState& st) {
   if (target) {
     selectPlateModelTarget(st, *target);
   } else if (vp.selectedPort && vp.selectedPort != previousPort) {
+    workspace.componentSource.reset();
     workspace.page = PlatePage::Port;
     workspace.revealSelectionInTree = true;
   } else if (vp.directEdit.selected != previousObject || vp.selectedBodyId != previousBody ||
              vp.editor.tool != previousTool) {
     if (vp.directEdit.selected || vp.selectedBodyId || vp.editor.tool != PlacementTool::Orbit) {
+      workspace.componentSource.reset();
       workspace.page = PlatePage::Selection;
       workspace.revealSelectionInTree = true;
       if (vp.directEdit.selected && !vp.directEdit.selected->region) {
@@ -2983,6 +3008,7 @@ void buildUi(ShellState& st) {
     cryostudio::ui::TransientController controller = makeTransientController(st);
     cryostudio::ui::TransientLiveData live = takeTransientLiveData(st);
     auto transientGeometry=makePlateViewportGeometry(st);
+    transientGeometry.selectedComponent.reset();
     transientGeometry.preparedGeometry.reset();transientGeometry.preparationRevision.reset();
     transientGeometry.resultInputRevision=st.transientRun.submittedPlateInputRevision;
     transientGeometry.runSequence=st.transientRun.resultGeneration;

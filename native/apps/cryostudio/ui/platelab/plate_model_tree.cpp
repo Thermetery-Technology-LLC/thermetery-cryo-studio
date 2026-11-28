@@ -37,13 +37,16 @@ std::optional<PlateModelTarget> drawPlateModelTree(const cryo::app::PlateLabStat
     return open;
   };
   ImGui::SeparatorText("Model");
+  if (reveal && page == Page::Component) ImGui::SetNextItemOpen(true);
   if (section("Geometry", Page::Geometry, !plate.bodies.empty())) {
     ImGui::Indent();
     for (std::size_t i = 0; i < plate.bodies.size(); ++i) {
       const std::string label = i < plate.geometryComponentNames.size() &&
           !plate.geometryComponentNames[i].empty() ? plate.geometryComponentNames[i] : geometryBodyLabel(i);
       ImGui::PushID(static_cast<int>(i));
-      modelRow("component", label, false, page == Page::Component && ui.workspace.component == i, activate);
+      const bool selected = page == Page::Component && ui.workspace.component == i &&
+          plate.rawImport && ui.workspace.componentSource.lock() == plate.rawImport;
+      modelRow("component", label, false, selected, activate);
       if (activate) target.emplace(Page::Component).component = i;
       ImGui::PopID();
     }

@@ -39,15 +39,38 @@ void setPlateViewportCamera(PlateViewportState& state, double azimuthDeg, double
   state.camEl = elevationDeg;
 }
 
+void snapPlateCamera(PlateViewportState& state, PlateCameraView view, bool heightfield) {
+  double azimuth = 0.0, elevation = 0.0;
+  switch (view) {
+    case PlateCameraView::Isometric:
+      azimuth = kDefaultAzimuthDeg;
+      elevation = kDefaultElevationDeg;
+      break;
+    case PlateCameraView::Top: elevation = 90.0; break;
+    case PlateCameraView::Bottom: elevation = -90.0; break;
+    case PlateCameraView::Front: break;  // looking from -Y
+    case PlateCameraView::Back: azimuth = 180.0; break;
+    case PlateCameraView::Left: azimuth = -90.0; break;
+    case PlateCameraView::Right: azimuth = 90.0; break;
+  }
+  if (heightfield) {
+    state.hfAz = azimuth;
+    state.hfEl = elevation;
+  } else {
+    setPlateViewportCamera(state, azimuth, elevation);
+  }
+}
+
 void beginPlateCanvasDrag(PlateCanvasNavigation& navigation, int button, bool pressedInside,
-    bool shift, bool canOrbit, bool leftToolCaptures, std::array<double, 2> screenPosition) {
+    bool shift, bool canOrbit, bool leftToolCaptures, std::array<double, 2> screenPosition,
+    bool panTool) {
   if (button < 0 || button >= 3) return;
   auto& action = navigation.buttons[button];
   action = PlateCanvasDrag::None;
   navigation.pressedAt[button] = navigation.consumedAt[button] = screenPosition;
   navigation.passedThreshold[button] = false;
   if (!pressedInside) return;
-  if (button == 2 || (button == 0 && shift)) action = PlateCanvasDrag::Pan;
+  if (button == 2 || (button == 0 && (shift || (canOrbit && panTool)))) action = PlateCanvasDrag::Pan;
   else if (canOrbit && (button == 1 || !leftToolCaptures)) action = PlateCanvasDrag::Orbit;
 }
 

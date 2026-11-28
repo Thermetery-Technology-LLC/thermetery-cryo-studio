@@ -89,6 +89,8 @@ add_executable(cryostudio
   ui/platelab/loadmap_editor.cpp
   ui/platelab/plate_viewport_model.cpp
   ui/platelab/plate_viewport.cpp
+  ui/platelab/plate_camera_controls.cpp
+  ui/platelab/plate_frame_selection.cpp
   ui/platelab/viewport_edit_model.cpp
   ui/platelab/ruler_model.cpp
   ui/platelab/ruler_overlay.cpp
@@ -317,6 +319,27 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_plate_viewport_model_test)
   add_test(NAME "cryostudio::plate_viewport_model" COMMAND cryostudio_plate_viewport_model_test)
   set_tests_properties("cryostudio::plate_viewport_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_plate_frame_selection_test
+    tests/plate_frame_selection_test.cpp
+    ui/platelab/plate_frame_selection.cpp
+    ui/platelab/viewport_edit_model.cpp)
+  target_include_directories(cryostudio_plate_frame_selection_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_plate_frame_selection_test PRIVATE cryo_plate cryo_app)
+  cryo_target_warnings(cryostudio_plate_frame_selection_test)
+  cryo_fp_strict(cryostudio_plate_frame_selection_test)
+  add_test(NAME "cryostudio::plate_frame_selection" COMMAND cryostudio_plate_frame_selection_test)
+  set_tests_properties("cryostudio::plate_frame_selection" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_plate_camera_controls_test
+    tests/plate_camera_controls_test.cpp ui/platelab/plate_camera_controls.cpp
+    ui/platelab/plate_viewport_model.cpp render3d.cpp)
+  target_include_directories(cryostudio_plate_camera_controls_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_plate_camera_controls_test PRIVATE cryo_app cryo_plate imgui)
+  cryo_target_warnings(cryostudio_plate_camera_controls_test)
+  cryo_fp_strict(cryostudio_plate_camera_controls_test)
+  add_test(NAME "cryostudio::plate_camera_controls" COMMAND cryostudio_plate_camera_controls_test)
+  set_tests_properties("cryostudio::plate_camera_controls" PROPERTIES LABELS "cpu;app")
 
   # D-V4-9 mechanism guard (0.4.2 review MINOR-1): the nearest-sampler AddCallback pair probed on
   # a real context-free ImDrawList — links imgui core (no device, no window, no backend init).

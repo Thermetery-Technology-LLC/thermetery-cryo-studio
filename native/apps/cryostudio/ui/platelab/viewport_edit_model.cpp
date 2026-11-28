@@ -67,18 +67,25 @@ bool viewportEditPointerMoved(const std::array<double, 2>& start,
          std::max(0.0, pixelThreshold);
 }
 
-bool syncViewportEditSelection(ViewportEditState& s,
+static bool matchesCurrentObject(const ViewportEditState& s,
     const std::vector<cryo::HeatSourceRect>& sources,
-    const std::vector<cryo::SourceBodySpec>& bodies, std::uint64_t revision) {
+    const std::vector<cryo::SourceBodySpec>& bodies) {
   if (!s.selected) return false;
   const auto& pick = *s.selected;
-  const bool valid = validFace(pick.dir) && (pick.region
+  return validFace(pick.dir) && (pick.region
       ? pick.bodyIndex < bodies.size() && pick.index < bodies[pick.bodyIndex].regions.size() &&
         s.identity == bodies[pick.bodyIndex].regions[pick.index].id &&
         s.bodyIdentity == bodies[pick.bodyIndex].id
       : pick.index < sources.size() && s.identity == sources[pick.index].label.value_or("") &&
         static_cast<int>(sources[pick.index].face.value_or(cryo::LoadFaceDir::NegZ)) == pick.dir);
-  if (!valid) { s = {}; return false; }
+}
+
+bool syncViewportEditSelection(ViewportEditState& s,
+    const std::vector<cryo::HeatSourceRect>& sources,
+    const std::vector<cryo::SourceBodySpec>& bodies, std::uint64_t revision) {
+  if (!s.selected) return false;
+  if (!matchesCurrentObject(s, sources, bodies)) { s = {}; return false; }
+  const auto& pick = *s.selected;
   if (revision != s.revision) {
     s.drag.reset();
     s.dirty = false;
@@ -93,9 +100,7 @@ bool syncViewportEditSelection(ViewportEditState& s,
 bool viewportEditContextMatches(const ViewportEditState& state,
     const std::vector<cryo::HeatSourceRect>& sources,const std::vector<cryo::SourceBodySpec>& bodies,
     std::uint64_t captured,std::uint64_t current) {
-  if(captured!=current || state.revision!=captured || !state.selected)return false;
-  auto copy=state;
-  return syncViewportEditSelection(copy,sources,bodies,current);
+  return captured == current && state.revision == captured && matchesCurrentObject(state, sources, bodies);
 }
 
 bool discardViewportEditDraft(ViewportEditState& state,

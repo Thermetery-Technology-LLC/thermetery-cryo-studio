@@ -16,6 +16,7 @@
 
 #include "cryo/types.hpp"  // TriangleMesh
 #include "ui/platelab/plate_viewport_model.hpp"
+#include "ui/platelab/plate_frame_selection.hpp"
 #include "ui/platelab/cad_plan.hpp"
 #include "ui/platelab/port_placement_model.hpp"
 #include "ui/run_history_panel_model.hpp"  // RetainedResultFacts (E18 2E.4)
@@ -67,6 +68,7 @@ struct PlateViewportDeps {
   std::function<void(std::size_t,std::size_t)> removeRegion;
   std::function<void(std::size_t)> removeBody;
   std::function<void(std::size_t,cryo::SourceBodySpec)> updateBody;
+  std::function<void(std::optional<std::size_t>)> selectComponent;
   /// E18 2E.4 (spec 2E "Recording and UI"): the validity facts of a retained plate result (its
   /// ledger fingerprint, the current plate fingerprint, its engine stamp), from which the
   /// viewport prints the stale cause (retainedResultNote) instead of revision numbers. Unset (the
@@ -91,6 +93,7 @@ struct PlateComparisonRasterKey {
   bool operator==(const PlateComparisonRasterKey&) const = default;
 };
 struct PlateViewportCache {
+  PlateFrameSelectionCache frameSelection;
   std::shared_ptr<const cryo::AdaptivePlateField> preparedSectionField;
   SliceAxis preparedSectionAxis{SliceAxis::Z};
   double preparedSectionPlane{0};

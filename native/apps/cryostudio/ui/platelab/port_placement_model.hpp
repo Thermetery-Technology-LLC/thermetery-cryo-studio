@@ -45,6 +45,19 @@ class AppState;
 
 namespace cryostudio::ui {
 
+/// Bounds shared by the port wireframe, picking and selection framing. Port coordinates
+/// are relative to the plate mesh's minimum corner. Spherical ports draw as bounding cubes.
+inline std::array<std::array<double, 3>, 2> portExtent(const cryo::PortRegion& port) {
+  if (const auto* box = std::get_if<cryo::PortBox>(&port)) return {box->min, box->max};
+  const auto& sphere = std::get<cryo::PortSphere>(port);
+  std::array<std::array<double, 3>, 2> bounds{};
+  for (std::size_t axis = 0; axis < 3; ++axis) {
+    bounds[0][axis] = sphere.center[axis] - sphere.radius;
+    bounds[1][axis] = sphere.center[axis] + sphere.radius;
+  }
+  return bounds;
+}
+
 enum class PortEnd : std::uint8_t { Inlet, Outlet };
 
 /// The port end a placement tool writes, or nullopt for the non-port tools.

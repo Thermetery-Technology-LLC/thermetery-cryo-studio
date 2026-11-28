@@ -17,17 +17,6 @@ namespace cryostudio::ui {
 namespace {
 using Vec3 = std::array<double, 3>;
 
-// Box corners of a port region, plate-local. A sphere gives its bounding cube.
-std::pair<Vec3, Vec3> portExtent(const cryo::PortRegion& port) {
-  if (const auto* box = std::get_if<cryo::PortBox>(&port)) return {box->min, box->max};
-  const auto& sphere = std::get<cryo::PortSphere>(port);
-  Vec3 lo{}, hi{};
-  for (int a = 0; a < 3; ++a) {
-    lo[a] = sphere.center[a] - sphere.radius;
-    hi[a] = sphere.center[a] + sphere.radius;
-  }
-  return {lo, hi};
-}
 }  // namespace
 
 std::optional<PortEnd> portEndForTool(PlacementTool tool) {

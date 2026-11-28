@@ -7,6 +7,8 @@
 #include "plate_surface_scene.hpp"
 #include "render3d.hpp"
 #include "ui/platelab/cad_plan.hpp"
+#include "ui/platelab/plate_camera_controls.hpp"
+#include "ui/platelab/plate_frame_selection.hpp"
 #include "ui/platelab/pick3d_model.hpp"       // E14/M5 pre-solve face pick + hover readout
 #include "ui/platelab/placement_preview.hpp"  // E14/M6 engine-built placement preview
 #include "ui/platelab/ruler_overlay.hpp"
@@ -602,6 +604,50 @@ void refreshPlateRegionCells(PlateViewportCache& cache, const PlateViewportGeome
 }
 
 namespace {
+bool currentSelectionMatchesResult(const PlateViewportDeps& deps, const PlateViewportGeometry& geometry,
+    const std::shared_ptr<const cryo::PlateSimResult>& result) {
+  if (geometry.station || geometry.frame) return false;
+  if (deps.retainedResultFacts) {
+    const auto status = retainedResultStatus(deps.retainedResultFacts(result));
+    if (status) return *status == cryo::app::RunStatus::Current;
+  }
+  return geometry.resultInputRevision == geometry.inputRevision;
+}
+
+bool drawViewportCameraControls(PlateViewportState& state, const PlateViewportGeometry& geometry,
+    PlateViewportCache& cache,
+    const OrbitCamera& camera, int width, int height, ImVec2 pos, ImVec2 size,
+    bool canUseAuthoredSelection, bool heightfield = false) {
+  const auto* quads = cache.placement.quadRevision == geometry.inputRevision
+      ? &cache.placementQuadCache : nullptr;
+  const auto bounds = canUseAuthoredSelection
+      ? plateFrameSelectionBounds(state, geometry, cache.frameSelection, quads) : std::nullopt;
+  const auto actions = drawPlateCameraControls(state, camera, width, height, pos, size,
+                                              bounds.has_value(), heightfield);
+  if (actions.togglePan) {
+    endRulerDrag(state.ruler, true);
+    cancelViewportEditDrag(state.directEdit);
+    selectPlacementTool(state.editor, PlacementTool::Orbit);
+    state.panTool = !state.panTool;
+  }
+  if (actions.frameSelection && bounds)
+    frameOrbitSelection(state.navigation, camera, width, height, *bounds);
+  return actions.ownsMouse;
+}
+
+PlateCanvasDragStep advanceViewportNavigation(PlateViewportState& state,
+    const std::array<double, 2>& position, bool leftToolCaptured) {
+  std::array<PlateCanvasDragStep, 3> steps{};
+  for (int button = 0; button < 3; ++button)
+    steps[button] = advancePlateCanvasDrag(state.pointerNavigation, button,
+        ImGui::IsMouseDown(button), ImGui::IsMouseReleased(button), leftToolCaptured,
+        position, ImGui::GetIO().MouseDragThreshold);
+  if (steps[2].action == PlateCanvasDrag::Pan) return steps[2];
+  if (steps[0].action == PlateCanvasDrag::Pan) return steps[0];
+  if (steps[1].action == PlateCanvasDrag::Orbit) return steps[1];
+  return steps[0];
+}
+
 void drawAdaptivePlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result,
     const PlateViewportGeometry& geometry, PlateViewportState& state, PlateViewportCache& cache,
     const PlateViewportDeps& deps) {
@@ -633,7 +679,6 @@ void drawAdaptivePlateViewport(const std::shared_ptr<const cryo::PlateSimResult>
   ImGui::Checkbox("3D surface view",&state.view3d);
   if(state.view3d) {
     if(!cache.cad.surfaces.empty()) { ImGui::SameLine();ImGui::Checkbox("CAD surface",&state.showCad); }
-    if(ImGui::Button("Reset camera")) resetPlateViewportCamera(state);
   } else {
     if(ImGui::RadioButton("X · side",state.sliceAxis==SliceAxis::X)) state.sliceAxis=SliceAxis::X;
     ImGui::SameLine();if(ImGui::RadioButton("Y · front",state.sliceAxis==SliceAxis::Y)) state.sliceAxis=SliceAxis::Y;
@@ -713,16 +758,26 @@ void drawAdaptivePlateViewport(const std::shared_ptr<const cryo::PlateSimResult>
   drawImageWithSampler(draw,state.view3d||!state.showSmooth?ViewportSampler::Nearest:ViewportSampler::Linear,
       texture.setSamplerNearest,[&]{draw->AddImage(texture.textureId,pos,ImVec2(pos.x+size.x,pos.y+size.y));});
   if(cache.legendRange) drawPlateLegend(pos,size,*cache.legendRange);
+  const bool controlsOwnMouse = state.view3d && drawViewportCameraControls(state, geometry, cache, camera,
+      dimensions[0], dimensions[1], pos, size, currentSelectionMatchesResult(deps, geometry, result));
   ImGui::InvisibleButton("##adaptive_field",size,ImGuiButtonFlags_MouseButtonLeft|ImGuiButtonFlags_MouseButtonMiddle|ImGuiButtonFlags_MouseButtonRight);
-  if(ImGui::IsItemHovered()) {
-    const auto mouse=ImGui::GetMousePos();
+  const bool canvasHovered = ImGui::IsItemHovered() && !controlsOwnMouse;
+  const auto mouse = ImGui::GetMousePos();
+  PlateCanvasDragStep step;
+  if (state.view3d) {
+    const std::array<double,2> position{mouse.x, mouse.y};
+    for (int button = 0; button < 3; ++button) if (ImGui::IsMouseClicked(button))
+      beginPlateCanvasDrag(state.pointerNavigation, button, canvasHovered, ImGui::GetIO().KeyShift,
+                           true, false, position, state.panTool);
+    step = advanceViewportNavigation(state, position, false);
+    if (step.action == PlateCanvasDrag::Pan)
+      panOrbitNavigation(state.navigation, camera,
+          step.delta[0] * dimensions[0] / size.x, step.delta[1] * dimensions[1] / size.y);
+    else if (step.action == PlateCanvasDrag::Orbit)
+      orbitPlateViewport(state, step.delta[0], step.delta[1]);
+  }
+  if(canvasHovered && step.action == PlateCanvasDrag::None) {
     if(state.view3d) {
-      const auto delta=ImGui::GetIO().MouseDelta;
-      if(ImGui::IsMouseDragging(ImGuiMouseButton_Middle)||
-         (ImGui::GetIO().KeyShift&&ImGui::IsMouseDragging(ImGuiMouseButton_Left)))
-        cryostudio::panOrbitNavigation(state.navigation,camera,delta.x*dimensions[0]/size.x,delta.y*dimensions[1]/size.y);
-      else if(ImGui::IsMouseDragging(ImGuiMouseButton_Left)||ImGui::IsMouseDragging(ImGuiMouseButton_Right))
-        orbitPlateViewport(state,delta.x,delta.y);
       const double wheel=ImGui::GetIO().MouseWheel;
       if(wheel!=0) cryostudio::zoomOrbitNavigation(state.navigation,camera,dimensions[0],dimensions[1],
           (mouse.x-pos.x)*dimensions[0]/size.x,(mouse.y-pos.y)*dimensions[1]/size.y,std::pow(1.12,wheel));
@@ -780,6 +835,7 @@ void drawAdaptivePlateViewport(const std::shared_ptr<const cryo::PlateSimResult>
 } // namespace
 
 void selectPlateViewportTool(PlateViewportState& state, PlacementTool tool) {
+  state.panTool = false;
   endRulerDrag(state.ruler, true);
   cancelViewportEditDrag(state.directEdit);
   selectPlacementTool(state.editor, tool);
@@ -1017,14 +1073,14 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
   if (!toolAvailable(state.editor.tool)) selectPlateViewportTool(state, PlacementTool::Orbit);
   if (fullSurface) {
     ImGui::SetNextItemWidth(138 * uiScale());
-    if (ImGui::BeginCombo("##cad-tool", cadToolLabel(state.editor.tool))) {
+    if (ImGui::BeginCombo("##cad-tool", state.panTool ? "Pan" : cadToolLabel(state.editor.tool))) {
       for (auto tool : {PlacementTool::Orbit, PlacementTool::Load, PlacementTool::Region,
                         PlacementTool::Inlet, PlacementTool::Outlet, PlacementTool::Measure}) {
         if (!authoringAvailable && tool != PlacementTool::Orbit && tool != PlacementTool::Measure) continue;
         if (portEndForTool(tool) && !deps.placePort) continue;
         const bool available = toolAvailable(tool);
         ImGui::BeginDisabled(!available);
-        if (ImGui::Selectable(cadToolLabel(tool), state.editor.tool == tool))
+        if (ImGui::Selectable(cadToolLabel(tool), !state.panTool && state.editor.tool == tool))
           selectPlateViewportTool(state, tool);
         ImGui::EndDisabled();
         if (!available && portEndForTool(tool) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -1041,21 +1097,8 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
   }
   if (viewCanOrbit) {
     auto& navigation = heightfield3d ? state.hfNavigation : state.navigation;
-    if (ImGui::Button("Fit")) { navigation.zoom = 1.0; navigation.targetOffset = {}; }
-    ImGui::SameLine();
     if (ImGui::Button("View options")) ImGui::OpenPopup("CAD view options");
     if (ImGui::BeginPopup("CAD view options")) {
-      const char* views[] = {"Isometric", "Top", "Bottom", "Front", "Back", "Left", "Right"};
-      ImGui::SetNextItemWidth(145 * uiScale());
-      if (ImGui::BeginCombo("##standardview", "Standard view")) {
-        for (int i = 0; i < 7; ++i) if (ImGui::Selectable(views[i])) {
-          constexpr double az[] = {35, 0, 0, 0, 180, -90, 90};
-          constexpr double el[] = {33, 90, -90, 0, 0, 0, 0};
-          if (heightfield3d) { state.hfAz = az[i]; state.hfEl = el[i]; }
-          else setPlateViewportCamera(state, az[i], el[i]);
-        }
-        ImGui::EndCombo();
-      }
       ImGui::Checkbox("Orthographic", &navigation.orthographic);
       if (fullSurface && authoringAvailable) {
         ImGui::Checkbox("Select through surfaces", &state.selectThroughSurfaces);
@@ -1094,7 +1137,8 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
       case PlacementTool::Inlet:
       case PlacementTool::Outlet: hint = "Pick the plate face over a channel. Drag to size the port. Esc cancels."; break;
     }
-    ImGui::TextWrapped("%s", state.editor.message.empty() ? hint : state.editor.message.c_str());
+    ImGui::TextWrapped("%s", state.panTool ? "Drag to pan. Right-drag to orbit." :
+                       state.editor.message.empty() ? hint : state.editor.message.c_str());
   }
   if (mode >= 2 && !deps.renderSurface && !deps.surfaceUnavailableReason.empty())
     ImGui::TextWrapped("GPU preview unavailable; using CPU: %s", deps.surfaceUnavailableReason.c_str());
@@ -1216,10 +1260,13 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
     // Reserve the ORIGINAL fit footprint as the hoverable/draggable item (so a zoomed section
     // never reflows the rest of the panel, and orbit/hover below keep testing the same rect they
     // always have), then paint the — possibly zoomed/panned — texture clipped to that footprint.
+    const bool controlsOwnMouse = frameCamera && viewCanOrbit && drawViewportCameraControls(
+        state, geometry, cache, *frameCamera, renderWidth, renderHeight, imagePosition, size,
+        fullSurface && (!haveResult || currentSelectionMatchesResult(deps, geometry, result)), heightfield3d);
     ImGui::InvisibleButton("##plate_viewport_image", size,
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
                            ImGuiButtonFlags_MouseButtonMiddle);
-    const bool canvasHovered = ImGui::IsItemHovered();
+    const bool canvasHovered = ImGui::IsItemHovered() && !controlsOwnMouse;
     ImDrawList* imgDl = ImGui::GetWindowDrawList();
     imgDl->PushClipRect(imagePosition, ImVec2(imagePosition.x + size.x, imagePosition.y + size.y),
                         true);
@@ -1312,7 +1359,8 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
     const std::array<double, 2> navigationPosition{navigationMouse.x, navigationMouse.y};
     for (int button = 0; button < 3; ++button) if (ImGui::IsMouseClicked(button))
       beginPlateCanvasDrag(state.pointerNavigation, button, canvasHovered, ImGui::GetIO().KeyShift,
-          viewCanOrbit, armed || rulerArmed || leftToolHadCapture, navigationPosition);
+          viewCanOrbit, armed || rulerArmed || leftToolHadCapture, navigationPosition,
+          viewCanOrbit && state.panTool);
     // Use the same CAD owner and the same stable plate datum before and after a solve. The
     // augmented result origin is deliberately never used as the authored side-face datum.
     if (authoringAvailable && geometry.bounds && pickCutoff < 0 && size.x > 0 && size.y > 0) {
@@ -1356,7 +1404,8 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
           const bool contextClick = canvasHovered && !ImGui::GetIO().KeyShift &&
               ImGui::IsMouseReleased(ImGuiMouseButton_Right) &&
               plateCanvasContextClick(state.pointerNavigation, navigationPosition, ImGui::GetIO().MouseDragThreshold);
-          const bool selectClick = canvasHovered && !ImGui::GetIO().KeyShift && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+          const bool selectClick = canvasHovered && !state.panTool && !ImGui::GetIO().KeyShift &&
+              ImGui::IsMouseClicked(ImGuiMouseButton_Left);
           if (contextClick || selectClick) {
             const auto surface = pickCadSurfaces(cad.surfaces, ray.origin, ray.dir);
             // Authored surfaces and float CAD triangles can differ by floating-point roundoff.
@@ -1369,6 +1418,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
             const auto port = pickPlatePort(geometry.inlet, geometry.outlet, (*geometry.bounds)[0], ray,
                                             visibleDepth, state.selectThroughSurfaces, tolerance);
             const auto owner = surface.hit ? cadPickOwner(cad, surface.surface, bodies) : Pick3dOwner{};
+            std::optional<std::size_t> selectedComponent;
             state.selectedPort.reset();
             if (port && (!hit || port->distance < hit->distance - tolerance)) {
               selectPlateCadPort(state, geometry, port->end);
@@ -1386,8 +1436,13 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
                   static_cast<std::size_t>(owner.index) < bodies.size()) {
                 state.selectedBodyId = bodies[static_cast<std::size_t>(owner.index)].id;
                 state.bodyDraftRevision.reset();
-              } else state.selectedBodyId.reset();
+              } else {
+                state.selectedBodyId.reset();
+                if (owner.kind == PickOwnerKind::ImportedComponent && owner.index >= 0)
+                  selectedComponent = static_cast<std::size_t>(owner.index);
+              }
             }
+            if (deps.selectComponent) deps.selectComponent(selectedComponent);
             if (contextClick && (edit.selected || state.selectedBodyId)) {
               state.contextRevision = geometry.inputRevision;
               ImGui::OpenPopup("CAD object actions");
@@ -1595,25 +1650,15 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
     const bool rulerCapturesPointer = rulerArmed && frameCamera &&
         drawPlateRuler(state.ruler, *frameCamera, imagePosition, size,
                         renderWidth, renderHeight, hovered, cad.surfaces, fieldPicker);
-    std::array<PlateCanvasDragStep, 3> navigationActions{};
     const bool leftToolCaptured = leftToolCapturedThisFrame || armed || rulerCapturesPointer ||
         state.directEdit.drag.has_value() || state.editor.dragStart.has_value();
-    for (int button = 0; button < 3; ++button)
-      navigationActions[button] = advancePlateCanvasDrag(state.pointerNavigation, button,
-          ImGui::IsMouseDown(button), ImGui::IsMouseReleased(button), leftToolCaptured,
-          navigationPosition, ImGui::GetIO().MouseDragThreshold);
-    const int panButton = navigationActions[2].action == PlateCanvasDrag::Pan ? 2
-        : navigationActions[0].action == PlateCanvasDrag::Pan ? 0 : -1;
-    const int orbitButton = navigationActions[1].action == PlateCanvasDrag::Orbit ? 1
-        : navigationActions[0].action == PlateCanvasDrag::Orbit ? 0 : -1;
     // Absolute screen deltas cover motion arriving only with mouse-up. ImGui's maximum
     // drag distance may still be zero then, so its drag threshold/delta helpers cannot be used.
-    const int navigationButton = panButton >= 0 ? panButton : orbitButton;
-    if (navigationButton >= 0 && ImGui::IsMousePosValid(&navigationMouse)) {
-      const auto& step = navigationActions[navigationButton];
+    const auto step = advanceViewportNavigation(state, navigationPosition, leftToolCaptured);
+    if (step.action != PlateCanvasDrag::None && ImGui::IsMousePosValid(&navigationMouse)) {
       const ImVec2 delta(static_cast<float>(step.delta[0]), static_cast<float>(step.delta[1]));
       if (delta.x != 0 || delta.y != 0) {
-        if (panButton >= 0) {
+        if (step.action == PlateCanvasDrag::Pan) {
           if (section2d) {
             state.panPx2dX += delta.x;
             state.panPx2dY += delta.y;
@@ -1654,7 +1699,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
     // Only when NOT dragging, so the tooltip never fights the orbit. Use the exact frame camera,
     // map the cursor into the physical raster, DDA-pick the first solid voxel, and format
     // with the web tooltip. The CAD overlay (mode 3) carries no field — the pick ignores it.
-    if (haveResult && state.view3d && !rulerArmed && navigationButton < 0 && canvasHovered &&
+    if (haveResult && state.view3d && !rulerArmed && step.action == PlateCanvasDrag::None && canvasHovered &&
         !ImGui::IsMouseDragging(ImGuiMouseButton_Left) && size.x > 0 && size.y > 0) {
       const cryo::VoxelGridInfo& g = result->grid;
       const double dx3 = g.dx;
@@ -1699,7 +1744,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
     // above) reuses the same CAD pick and the same plate-bbox datum. The camera is rebuilt
     // through the SAME frameCamera the raster used this frame, so the pick cannot drift
     // from the picture. All the math lives in pick3d_model (ImGui-free, its own ctest).
-    if (cadPreview && !rulerArmed && navigationButton < 0 && canvasHovered &&
+    if (cadPreview && !rulerArmed && step.action == PlateCanvasDrag::None && canvasHovered &&
         !ImGui::IsMouseDragging(ImGuiMouseButton_Left) && size.x > 0 && size.y > 0) {
       if (frameCamera) {
         const cryostudio::OrbitCamera& camCad = *frameCamera;
