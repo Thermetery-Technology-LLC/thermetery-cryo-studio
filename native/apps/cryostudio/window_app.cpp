@@ -2530,9 +2530,8 @@ void drawPlateLabView(ShellState& st) {
   }
   if (displayedResult && displayedResult->ok) {
     const auto facts = makePlateViewportDeps(st).retainedResultFacts(displayedResult);
-    const auto status = retainedResultStatus(facts);
-    if (!status || *status != cryo::app::RunStatus::Current)
-      ImGui::TextWrapped("%s", retainedResultNote(facts).c_str());
+    const auto note = retainedResultNote(facts);
+    if (!note.empty()) ImGui::TextWrapped("%s", note.c_str());
   }
   if (treeVisible) {
     if (ImGui::BeginChild("plate-model", ImVec2(layout.modelWidth, 0), ImGuiChildFlags_Borders))

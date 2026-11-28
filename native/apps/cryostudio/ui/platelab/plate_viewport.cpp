@@ -881,8 +881,6 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
     if (ImGui::RadioButton("Thermal results", !state.adaptiveAuthoring)) state.adaptiveAuthoring = false;
     ImGui::SameLine();
     if (ImGui::RadioButton("CAD authoring", state.adaptiveAuthoring)) state.adaptiveAuthoring = true;
-    if (state.adaptiveAuthoring)
-      ImGui::TextDisabled("Editing authored CAD assignments. The completed thermal result remains retained.");
   }
   const bool editingBase=stationView && state.adaptiveAuthoring;
   auto geometry=stationView && !editingBase?plateViewportThermalGeometry(authoredGeometry):authoredGeometry;
@@ -938,59 +936,56 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
     cache.legendRange = cryo::plate::viz::finiteTempRange(result->solid, result->T);
   }
 
-  // ---- controls (post-solve only; the pre-solve preview has no field to slice) ----
   if (haveResult) {
-    ImGui::Checkbox("3D surface view", &state.view3d);
+    if (ImGui::Button("Field display")) ImGui::OpenPopup("##uniform-field-display");
+    if (ImGui::BeginPopup("##uniform-field-display")) {
+      ImGui::Checkbox("3D surface view", &state.view3d);
+      if (state.view3d) {
+        const int nz = std::max(1, result->grid.nz);
+        int layers = effectivePlateViewportLayers(state, nz);
+        ImGui::SetNextItemWidth(175 * uiScale());
+        if (ImGui::SliderInt("##zcutoff", &layers, 1, nz)) setPlateViewportLayers(state, layers, nz);
+        const double zTop = result->grid.origin[2] + layers * result->grid.dx;
+        ImGui::Text("Z slice ≤ %s", cryo::app::fmtMm(zTop, 1).c_str());
+        if (haveCad) ImGui::Checkbox("CAD surface", &state.showCad);
+      } else {
+        if (ImGui::RadioButton("X · side", state.sliceAxis == SliceAxis::X))
+          setPlateSliceAxis(state, SliceAxis::X, result->grid);
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Y · front", state.sliceAxis == SliceAxis::Y))
+          setPlateSliceAxis(state, SliceAxis::Y, result->grid);
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Z · plan", state.sliceAxis == SliceAxis::Z))
+          setPlateSliceAxis(state, SliceAxis::Z, result->grid);
+        const int count = plateSliceCount(result->grid, state.sliceAxis);
+        int k = state.sliceK;
+        ImGui::SetNextItemWidth(175 * uiScale());
+        if (ImGui::SliderInt("##slicepos", &k, 0, std::max(0, count - 1))) state.sliceK = k;
+        ImGui::Checkbox("Heightfield (3D relief)", &state.heightfield);
+        ImGui::BeginDisabled(state.heightfield);
+        ImGui::Checkbox("Heat flux streamlines", &state.showStreamlines);
+        ImGui::Checkbox("Smooth shading", &state.showSmooth);
+        if (ImGui::Button("Fit section")) {
+          state.zoom2d = 1.0;
+          state.panPx2dX = state.panPx2dY = 0.0;
+        }
+        ImGui::EndDisabled();
+      }
+      ImGui::EndPopup();
+    }
+    if (ImGui::GetWindowWidth() > 330 * uiScale()) ImGui::SameLine();
     if (!state.view3d) {
-      // Section axis selector — labels byte-verbatim with the web SliceView segmented control
-      // (gated in bathStringParity.json; the separator is U+00B7 MIDDLE DOT). Selecting an axis
-      // recenters the scrub to that axis's middle slice (setPlateSliceAxis, mirrors web).
-      if (ImGui::RadioButton("X · side", state.sliceAxis == SliceAxis::X))
-        setPlateSliceAxis(state, SliceAxis::X, result->grid);
-      ImGui::SameLine();
-      if (ImGui::RadioButton("Y · front", state.sliceAxis == SliceAxis::Y))
-        setPlateSliceAxis(state, SliceAxis::Y, result->grid);
-      ImGui::SameLine();
-      if (ImGui::RadioButton("Z · plan", state.sliceAxis == SliceAxis::Z))
-        setPlateSliceAxis(state, SliceAxis::Z, result->grid);
-
-      const int count = plateSliceCount(result->grid, state.sliceAxis);
-      int k = state.sliceK;
-      if (ImGui::SliderInt("##slicepos", &k, 0, std::max(0, count - 1))) state.sliceK = k;
-      ImGui::SameLine();
-      // Position readout — same format as web: "<AXIS> = <mm> · <idx+1>/<count>".
-      const PlateSliceData readout =
-          extractPlateSlice(result->grid, result->solid, result->T, state.sliceAxis, state.sliceK);
-      const char* axisUpper =
-          state.sliceAxis == SliceAxis::X ? "X" : state.sliceAxis == SliceAxis::Y ? "Y" : "Z";
-      ImGui::Text("%s = %s · %d/%d", axisUpper, cryo::app::fmtMm(readout.worldPos, 1).c_str(),
-                  readout.index + 1, count);
-      // Section heightfield toggle (native-only, no web twin — so NOT a gated parity string).
-      // Offered here, alongside the flat section's controls and ONLY while "3D surface view" is
-      // off, because it renders the very same section: the axis radios and the scrub slider above
-      // keep driving it, live. Drawn first so it reads as a peer of the view itself rather than of
-      // the two flat-view overlays below it.
-      ImGui::Checkbox("Heightfield (3D relief)", &state.heightfield);
-      // The two flat-section overlays below only mean anything on the flat paint: the streamline
-      // polylines are laid out in the section's 2D cell space, and "Smooth shading" picks the
-      // texture sampler for a section texture the relief does not upload. Disabled (not hidden)
-      // under the heightfield so the control block never reflows as the toggle flips.
-      ImGui::BeginDisabled(state.heightfield);
-      // Heat-flux streamline overlay toggle (string byte-verbatim with web SliceView; gated).
-      ImGui::Checkbox("Heat flux streamlines", &state.showStreamlines);
-      // Smooth-shading toggle (D-V4-4; string byte-verbatim with web SliceView; gated). Selects the
-      // linear vs nearest slice sampler at draw time — no re-upload, colormap unchanged.
-      ImGui::Checkbox("Smooth shading", &state.showSmooth);
-      ImGui::EndDisabled();
+      const auto axis = static_cast<std::size_t>(state.sliceAxis);
+      const int index = clampPlateSliceIndex(result->grid, state.sliceAxis, state.sliceK);
+      const double position = result->grid.origin[axis] + (index + .5) * result->grid.dx;
+      ImGui::TextWrapped("%s · %c = %s · %d/%d", state.heightfield ? "Temperature relief" : "Temperature section",
+          "XYZ"[axis], cryo::app::fmtMm(position, 1).c_str(), index + 1, plateSliceCount(result->grid, state.sliceAxis));
+    } else if (state.cutoff3d < 0) {
+      ImGui::TextUnformatted("Temperature surface · full solid");
     } else {
-      const int nz = std::max(1, result->grid.nz);
-      int layers = effectivePlateViewportLayers(state, nz);
-      if (ImGui::SliderInt("##zcutoff", &layers, 1, nz)) setPlateViewportLayers(state, layers, nz);
-      ImGui::SameLine();
-      const double zTop = result->grid.origin[2] + layers * result->grid.dx;
-      ImGui::Text("Z slice ≤ %s", cryo::app::fmtMm(zTop, 1).c_str());
-      // Web "CAD surface" overlay toggle (string byte-verbatim). Only meaningful over the 3D field.
-      if (haveCad) ImGui::Checkbox("CAD surface", &state.showCad);
+      const int layers = effectivePlateViewportLayers(state, std::max(1, result->grid.nz));
+      ImGui::TextWrapped("Temperature surface · Z ≤ %s",
+          cryo::app::fmtMm(result->grid.origin[2] + layers * result->grid.dx, 1).c_str());
     }
   }
 
@@ -1075,8 +1070,6 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
       if (ImGui::Button("Reset view")) resetPlateViewportCamera(state);
       ImGui::EndPopup();
     }
-  } else if (section2d && ImGui::Button("Fit section")) {
-    state.zoom2d = 1.0; state.panPx2dX = 0.0; state.panPx2dY = 0.0;
   }
   if (state.editor.tool != PlacementTool::Orbit && placementEscapeCancels(
       ImGui::IsKeyPressed(ImGuiKey_Escape, false),

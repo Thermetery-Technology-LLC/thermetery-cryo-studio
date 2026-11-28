@@ -88,7 +88,7 @@ int main() {
   const auto idle = cryostudio::ui::presentPlateResults(nullptr, false, nullptr);
   const auto solving = cryostudio::ui::presentPlateResults(nullptr, true, nullptr);
   check(std::get<PlateResultsEmptyView>(idle).message ==
-            "No plate result yet. Load a mesh and run the plate sim." &&
+            "No plate result yet. Choose Run plate when the plate geometry is ready." &&
             std::get<PlateResultsEmptyView>(solving).message == "Solving" + kEllipsis,
         "empty states use exact idle/running messages");
 
@@ -111,9 +111,9 @@ int main() {
                  cryostudio::ui::presentPlateResultsCached(reasonCache, none, false, nullptr,
                                                            reason)).message;
     };
-    check(message("") == "No plate result yet. Load a mesh and run the plate sim." &&
+    check(message("") == "No plate result yet. Choose Run plate when the plate geometry is ready." &&
               message(emptyImport) == "No plate result yet. " + emptyImport &&
-              message("") == "No plate result yet. Load a mesh and run the plate sim.",
+              message("") == "No plate result yet. Choose Run plate when the plate geometry is ready.",
           "the cached empty view tracks the import reason in both directions");
   }
 

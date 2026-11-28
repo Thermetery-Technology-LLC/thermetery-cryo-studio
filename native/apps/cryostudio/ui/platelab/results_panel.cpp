@@ -28,6 +28,10 @@ void chipBadge(const char* text, ImVec4 color) {
   const float us = cryostudio::ui::uiScale();
   const ImVec2 pad(8.0f * us, 2.0f * us);
   const ImVec2 textSize = ImGui::CalcTextSize(text);
+  if (textSize.x + 2.0f * pad.x > ImGui::GetContentRegionAvail().x) {
+    panel::styledWrapped(text, color);
+    return;
+  }
   const ImVec2 p0 = ImGui::GetCursorScreenPos();
   const ImVec2 size(textSize.x + pad.x * 2.0f, textSize.y + pad.y * 2.0f);
   ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -49,6 +53,10 @@ ImVec4 resultToneColor(PlateResultTone tone) {
 }
 
 void drawResultRows(const std::vector<PlateResultRow>& rows) {
+  // Auto-proportional sizing lets a single long pressure/flow description crowd out
+  // every label. Give both sides a predictable share; text wraps within each cell.
+  ImGui::TableSetupColumn("Metric", ImGuiTableColumnFlags_WidthStretch, 0.48f);
+  ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.52f);
   for (const PlateResultRow& row : rows) {
     if (!row.chip) {
       panel::resRow(row.label, row.value, resultToneColor(row.tone),
@@ -59,7 +67,7 @@ void drawResultRows(const std::vector<PlateResultRow>& rows) {
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
     ImGui::PushStyleColor(ImGuiCol_Text, panel::kMuted);
-    ImGui::TextUnformatted(row.label.c_str());
+    ImGui::TextWrapped("%s", row.label.c_str());
     ImGui::PopStyleColor();
     ImGui::TableNextColumn();
     chipBadge(row.value.c_str(), resultToneColor(row.tone));
@@ -81,7 +89,7 @@ void warnList(const std::vector<cryo::SimWarning>& warnings) {
 }
 
 void drawChannelsResults(cryo::app::AppState& state, PlateLabUiState& ui,
-                         const PlateChannelsView& channels) {
+                         const PlateChannelsView& channels, bool readOnly) {
   ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
   panel::mutedText("Refrigerant channels");
 
@@ -97,9 +105,12 @@ void drawChannelsResults(cryo::app::AppState& state, PlateLabUiState& ui,
     }
   }
 
-  if (ImGui::BeginTable("##res-ch-table", 7,
-                        ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
-                            ImGuiTableFlags_SizingStretchProp)) {
+  const float tableHeight = ImGui::GetFrameHeightWithSpacing() *
+      static_cast<float>(std::min<std::size_t>(channels.table.size(), 8) + 1) + ImGui::GetStyle().ScrollbarSize;
+  if (!channels.table.empty() && ImGui::BeginTable("##res-ch-table", 7,
+          ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit |
+          ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY, ImVec2(0.0f, tableHeight))) {
+    ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("id", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("ṁ (g/s)", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("ΔP", ImGuiTableColumnFlags_WidthFixed);  // unit in each cell (2D.7)
@@ -142,11 +153,15 @@ void drawChannelsResults(cryo::app::AppState& state, PlateLabUiState& ui,
   }
 
   ImGui::Dummy(ImVec2(0.0f, 6.0f * cryostudio::ui::uiScale()));
+  ImGui::BeginDisabled(readOnly);
   if (ImGui::Button("Apply duty + ΔP to loop",
                     ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
     ui.applyStatus = state.applyPlateToLoop();
   }
-  if (const auto status = presentPlateApplyStatus(ui.applyStatus); status.has_value()) {
+  ImGui::EndDisabled();
+  if (readOnly && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+    panel::wrappedTooltip("Run the current plate before applying its duty and pressure drop.");
+  if (const auto status = presentPlateApplyStatus(ui.applyStatus); !readOnly && status.has_value()) {
     panel::styledWrapped(status->text, resultToneColor(status->tone));
   }
 }
@@ -201,11 +216,16 @@ void drawTecResults(const PlateResultsReadyView& results) {
 
 // The results inspector returns early for the empty and failed states.
 void drawPlateResultsBody(cryo::app::AppState& state, PlateLabUiState& ui) {
-  const std::shared_ptr<const cryo::PlateSimResult> result = state.plate.result;
-  const cryo::app::PlateResultPresentationProvenance* provenance =
-      state.plate.resultPresentationProvenance.has_value()
-          ? &*state.plate.resultPresentationProvenance
-          : nullptr;
+  const auto& plate = state.plate;
+  // A failed current solve owns its diagnostic. An edit/undo can instead release the
+  // current publication while its successful capture and its exact input snapshot survive.
+  const bool retained = !plate.result && plate.lastCompletedResult && plate.lastCompletedResult->ok;
+  const auto& result = retained ? plate.lastCompletedResult : plate.result;
+  const auto& snapshot = retained ? plate.lastCompletedProvenance : plate.resultPresentationProvenance;
+  const auto* provenance = snapshot ? &*snapshot : nullptr;
+  const bool readOnly = retained || !state.plateResultCurrent();
+  if (result && result->ok && readOnly)
+    panel::hintText("Showing the last completed plate run (read-only). Choose Run plate to update these results.");
   const std::string noPlateReason = state.emptyPlateImportReason();
   const PlateResultsView& presentation = presentPlateResultsCached(
       ui.resultsPresentation, result, state.plate.running, provenance, noPlateReason);
@@ -305,7 +325,7 @@ void drawPlateResultsBody(cryo::app::AppState& state, PlateLabUiState& ui) {
       ImGui::EndTable();
     }
   }
-  if (ready->channels.has_value()) drawChannelsResults(state, ui, *ready->channels);
+  if (ready->channels.has_value()) drawChannelsResults(state, ui, *ready->channels, readOnly);
   if (ready->flooded.has_value()) drawFloodedResults(*ready);
   if (ready->jetChf.has_value()) drawJetChfResults(*ready);
   if (ready->bath.has_value()) drawBathResults(*ready);

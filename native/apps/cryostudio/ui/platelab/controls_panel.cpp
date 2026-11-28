@@ -1332,7 +1332,8 @@ bool drawPlatePortPanel(cryo::app::AppState& st, PlateLabUiState& ui, PortEnd en
   }
   const auto& port = inlet ? plate.channels.inlet : plate.channels.outlet;
   if (generated) hintText(kPortGeneratorLockTooltip);
-  if (!port) hintText("No port assigned. Pick a face above a channel to place one.");
+  if (!port) hintText(plate.mesh ? "No port assigned. Pick a face above a channel to place one."
+                                  : "No port assigned. Add plate geometry to place one.");
   ImGui::BeginDisabled(generated || !plate.mesh);
   const bool place = ImGui::Button(inlet ? "Place inlet" : "Place outlet");
   ImGui::EndDisabled();
@@ -1340,7 +1341,7 @@ bool drawPlatePortPanel(cryo::app::AppState& st, PlateLabUiState& ui, PortEnd en
   beginPlateDraftDomain(ui, PlateDraftDomain::Controls);
   PlateControlIntent intent;
   dropStalePortFieldRejection(ui.portFieldRejection, st);
-  drawPortFields(st, ui, intent, end, port, generated || !plate.mesh);
+  drawPortFields(st, ui, intent, end, port, generated);
   if (ui.portFieldRejection) warnText(ui.portFieldRejection->message);
   endPlateDraftDomain(ui, PlateDraftDomain::Controls);
   const auto transition = reducePlateControlIntent(plateControlSnapshot(plate), intent);

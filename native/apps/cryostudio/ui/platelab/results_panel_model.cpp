@@ -291,7 +291,7 @@ PlateForwardLoopView presentForwardLoop(const cryo::CoupledForwardLoop& loop, do
 std::string noResultMessage(bool running, std::string_view noPlateReason) {
   if (running) return kSolving;
   return "No plate result yet. " +
-         (noPlateReason.empty() ? std::string("Load a mesh and run the plate sim.")
+         (noPlateReason.empty() ? std::string("Choose Run plate when the plate geometry is ready.")
                                 : std::string(noPlateReason));
 }
 
