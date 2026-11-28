@@ -57,7 +57,7 @@ void modifiersDoNotSelect() {
   opts.transientDurationS = 5.0;
   opts.transientDtMaxS = 1.0;
   opts.transientGamma = true;
-  opts.plateSolveFor = "die:85";
+  opts.plateSolveFor = cryostudio::PlatePowerTarget{"die", 85.0};
 
   expect(opts, std::nullopt, "modifiers and window-staging fields do not select a command");
 }

@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "cryo/coupled/coupled.hpp"
+#include "cryo/coupled_htc_version.hpp"
 #include "cryo/coupled/transient_pool.hpp"  // E9/β quasi-static cycle evaluation (D-E9β-6)
 #include "cryo/cycle/cycle.hpp"             // solveSystem (the v0.6 steady anchor)
 #include "cryo/plate/sample.hpp"            // generateSamplePlate (the β march rig)
@@ -58,6 +59,7 @@ struct CountingDiscretizationProps final : cryo::PropsAPI {
 void checkDiscretizationBeforeCycle() {
   CountingDiscretizationProps props;
   cryo::coupled::CoupledPlateArgs args;
+  args.input.wettedMode = cryo::WettedMode::Bath;  // no cycle-backed bath closure
   cryo::DiscretizationSpec method;
   method.mode = cryo::DiscretizationMode::Adaptive;
   method.adaptive = cryo::AdaptiveDiscretizationPolicy{};
@@ -367,11 +369,68 @@ cryo::PlateSimInput jetPlateInput(double power, const char* solveForLabel, doubl
   return in;
 }
 
+void checkCycleHtcCapacity(cryo::PropsAPI& props) {
+  cryo::coupled::CoupledPlateArgs args;
+  args.cycleSpec = cascadeSpec();
+  auto& input = args.input;
+  input.mesh = cp::generateSamplePlate();
+  input.voxelSize = 0.001;
+  input.material = {"copper", 390};
+  input.hCoolant = 6000;
+  input.Tcoolant = 0;  // No cached cycle result available.
+  input.load.sources = {{.015, .015, .030, .030, 400, "die", 2},
+                        {.002, .003, .008, .008, 20, "other"}};
+  input.solveFor = cryo::SolveForSpec{"die", 358.15};
+  const auto ceiling = cryo::coupled::runCoupledPlate(args, props);
+  ct::check(ceiling.ok && ceiling.solveForResult && ceiling.solveForResult->loop &&
+            ceiling.solveForResult->loop->capacity && ceiling.solveForResult->allowablePower,
+            "Cycle-backed HTC returns a verified die and cold-stage operating point",
+            ceiling.error.value_or(""));
+  if (!ceiling.ok || !ceiling.solveForResult || !ceiling.solveForResult->loop ||
+      !ceiling.solveForResult->loop->capacity || !ceiling.solveForResult->allowablePower) return;
+  const auto& sf = *ceiling.solveForResult;
+  const double duty = *sf.loop->capacity;
+  ct::check(duty > 329 && duty < 331 && sf.bindingConstraint == "loop" &&
+            sf.loop->cycleConverged && std::abs(*sf.allowablePower + 20 - duty) < 1e-8 &&
+            ceiling.provenance && ceiling.provenance->coupledEngineVersion == cryo::COUPLED_HTC_ENGINE_VERSION,
+            "1 hp cascade caps aggregate watts and budgets the other 20 W", std::to_string(duty));
+  auto independentSpec = args.cycleSpec;
+  const auto baseline = cryo::cycle::solveSystem(independentSpec, props);
+  std::get<cryo::EvaporatorImposedLoad>(*independentSpec.loops[0].evaporator).Q = duty;
+  const auto independent = cryo::cycle::solveSystem(independentSpec, props);
+  ct::check(independent.ok && baseline.ok && !independent.loops.empty() && !baseline.loops.empty() &&
+            std::abs(sf.loop->poolTemp - independent.loops[0].Te) < 1e-6 &&
+            std::abs(sf.loop->poolTemp - baseline.loops[0].Te) > 1,
+            "HTC uses the actual DX cycle at final watts and preserves its superheat");
+  auto independentInput = cp::withDesignatedPower(input, 0, *sf.allowablePower);
+  independentInput.solveFor.reset();
+  independentInput.Tcoolant = sf.loop->poolTemp;
+  const auto forward = cp::simulatePlate(independentInput, std::nullopt);
+  ct::check(forward.ok && std::abs(ceiling.Tmax - forward.Tmax) < 1e-7,
+            "accepted field matches a separate forward solve at the updated Te and die watts");
+
+  input.solveFor->maxJunctionTemp = *sf.achievedJunctionTemp - 8;
+  const auto junction = cryo::coupled::runCoupledPlate(args, props);
+  ct::check(junction.ok && junction.solveForResult && junction.solveForResult->loop &&
+            junction.solveForResult->bindingConstraint == "junction" &&
+            junction.solveForResult->allowablePower < sf.allowablePower &&
+            junction.solveForResult->achievedJunctionTemp <= input.solveFor->maxJunctionTemp &&
+            std::abs(junction.solveForResult->loop->poolTemp - sf.loop->poolTemp) > .1,
+            "junction-bound HTC search updates Te while bisecting die power", junction.error.value_or(""));
+  input.load.sources[1].power = 400;
+  const auto overloaded = cryo::coupled::runCoupledPlate(args, props);
+  ct::check(!overloaded.ok && !overloaded.solveForResult && hasWarning(overloaded, "LOOP_CAPACITY_EXCEEDED"),
+            "infeasible other loads cannot publish an allowable die power");
+  input.hAmbient = 10;
+  const auto ambient = cryo::coupled::runCoupledPlate(args, props);
+  ct::check(!ambient.ok && !ambient.solveForResult, "unsupported ambient exchange cannot fall back to fixed cooling");
+}
 }  // namespace
 
 int main() {
   checkDiscretizationBeforeCycle();
   std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  checkCycleHtcCapacity(*props);
   const cryo::TriangleMesh mesh = loadRigMesh();
   ct::check(!mesh.positions.empty(), "coupled: rig mesh imported");
 

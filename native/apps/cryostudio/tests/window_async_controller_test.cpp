@@ -1554,6 +1554,7 @@ void recordingExcludedRuns() {
     AppState app;
     ready(app);
     sampleMesh(app);
+    app.plate.tcoolantMode = cryo::app::TcoolantMode::Manual;  // plate-only search on a graphless fixture
     app.plate.solveFor.enabled = true;
     app.plate.solveFor.label = "die";
     app.markPlateInputChanged();

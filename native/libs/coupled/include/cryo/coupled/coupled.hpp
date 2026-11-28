@@ -23,7 +23,7 @@ namespace cryo::coupled {
 
 /// Arguments for the coupled solve-for-power run (D-V5-1). Mirror of the web CoupledPlateArgs.
 struct CoupledPlateArgs {
-  cryo::PlateSimInput input;          ///< floodedPool + solveFor + load; `flooded` is a per-candidate seed.
+  cryo::PlateSimInput input;          ///< Flooded pool, or a scalar HTC power search on a DX cold plate.
   cryo::SystemSpec cycleSpec;         ///< loops[COLD_LOOP_INDEX].evaporator overridden per candidate.
   std::optional<double> commandedChargeKg;  ///< compressor refrigerantCharge/1000 (per-candidate chargeInverse).
 };

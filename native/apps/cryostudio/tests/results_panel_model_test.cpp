@@ -11,6 +11,7 @@
 #include <variant>
 #include <vector>
 
+#include "cryo/coupled_htc_version.hpp"
 #include "cryo/plate/channels/singlePhase/duct.hpp"  // kDuctModelTooltip (E18 2D.7)
 #include "ui/platelab/results_panel_model.hpp"
 #include "ui/platelab/plate_warning_codes.hpp"  // UI warning-code constants (ui NOTE 7)
@@ -173,6 +174,15 @@ int main() {
             ready.junctions[0].tooltip ==
                 std::optional<std::string>("mean of 1 loaded voxel columns"),
         "junction projection uses result origin plus solve-time local sources");
+  {
+    auto snapshot = provenance;
+    snapshot.fixedCoolantCycleDutyW = 300.0;
+    const auto held = cryostudio::ui::presentPlateResults(&result, false, &snapshot);
+    const auto& rows = std::get<PlateResultsReadyView>(held).main;
+    check(rows.size() == 9 && rows.back().label == "Fixed coolant temperature" &&
+              rows.back().value == "from 300 W cycle",
+          "the forward result identifies the cycle duty that supplied its fixed temperature");
+  }
 
   result.energyBalance.relError = 0.01;
   readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
@@ -589,11 +599,22 @@ int main() {
               lv.rows[4].value == "-100 " + kDegree + "C" &&
               lv.rows[5].label == "Cycle residual" && lv.rows[5].value == "1.00e-8",
           "coupled loop rows: pool pressure (bar), pool temperature (°C), cycle residual (exponential)");
-    check(lv.advisory ==
-              "Allowable incorporates loop capacity " + kEmDash +
-                  " the cycle was re-solved at each candidate load. Loop capacity binds: the cycle "
-                  "has no sub-critical operating point above this load.",
+    check(lv.advisory == "The refrigeration cycle was solved at each trial heat load. "
+                         "The cycle search found no higher load with a subcritical operating point.",
           "loop-binding coupled: base advisory + loop-binds sentence");
+    for (const bool nested : {false, true}) {
+      auto htc = result;
+      auto& stamp = htc.provenance.emplace();
+      if (nested) stamp.coupledEngineVersion = cryo::COUPLED_HTC_ENGINE_VERSION;
+      else stamp.engineVersion = cryo::COUPLED_HTC_ENGINE_VERSION;
+      const auto htcVariant = cryostudio::ui::presentPlateResults(&htc, false, nullptr);
+      const auto& hv = *std::get<PlateResultsReadyView>(htcVariant).solveFor;
+      check(hv.rows[0].label == "Allowable power" && hv.rows[2].value == "loop capacity" &&
+                hv.rows[3].label == "Evaporating pressure" && hv.rows[3].value == "5 bar" &&
+                hv.rows[4].label == "Evaporating temperature" && hv.rows[4].value == "-100 " + kDegree + "C" &&
+                hv.rows[7].label == "Plate solves",
+            "both HTC engine stamp positions identify the cold-stage refrigerant at the accepted duty");
+    }
     // A junction/chf coupled result (loop block present, binding not 'loop') keeps the loop rows but
     // shows only the BASE advisory.
     sfr.bindingConstraint = std::string("chf");
@@ -602,9 +623,7 @@ int main() {
     const PlateSolveForView& cv = *std::get<PlateResultsReadyView>(chfVariant).solveFor;
     check(cv.rows.size() == 9 && cv.rows[2].value == "critical heat flux" &&
               cv.rows[3].label == "Pool pressure" &&
-              cv.advisory ==
-                  "Allowable incorporates loop capacity " + kEmDash +
-                      " the cycle was re-solved at each candidate load.",
+              cv.advisory == "The refrigeration cycle was solved at each trial heat load.",
           "plate-bound coupled: loop rows present, base advisory only (no loop-binds sentence)");
   }
   {
@@ -672,8 +691,7 @@ int main() {
     check(cv.rows.size() == 11 && cv.rows[6].label == "Loop capacity" && cv.rows[6].value == "329 W" &&
               cv.rows[6].tooltip ==
                   std::optional<std::string>(
-                      "Stage-1 loop capacity ceiling: the maximum imposed load the attached cycle "
-                      "sustains sub-critically."),
+                      "Highest total heat load at which the cycle search found a subcritical operating point."),
           "D-V6-2: coupled loop block renders the Loop capacity row (Q_total ceiling) with tooltip");
     check(cv.rows.size() == 11 && cv.rows[7].label == "Loop turndown floor" &&
               cv.rows[7].value == "2 W" &&

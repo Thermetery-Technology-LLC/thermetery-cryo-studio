@@ -190,6 +190,9 @@ std::optional<std::string> plateSweepRefusal(const AppState& app, SweepField fie
   std::optional<PlateSweepBase> base = plateSweepBase(app);
   if (!base.has_value()) {
     const std::string reason = app.emptyPlateImportReason();
+    if (reason.empty() && app.plate.mesh) {
+      if (auto blocker = app.platePowerSearchBlocker()) return blocker;
+    }
     return reason.empty() ? std::string("Load a plate mesh before sweeping.") : reason;
   }
   const cryo::PlateSimInput& in = base->input;

@@ -711,6 +711,7 @@ void fingerprintRuleChecks() {
   {
     cryo::app::AppState app;
     stageSamplePlate(app);
+    app.plate.tcoolantMode = cryo::app::TcoolantMode::Manual;  // this fixture has no refrigeration graph
     std::vector<cryo::HeatSourceRect> dies = app.plate.load.sources;
     dies.front().label = "die";
     cryo::HeatSourceRect other = dies.front();
@@ -1138,6 +1139,16 @@ int main() {
     check(findRow(rows, "solve_for,solves,") == "solve_for,solves,5,,", "plate: solves");
     check(rows.back() == "warning,LOAD_FOOTPRINT_QUANTIZED,info,,\"landed, \"\"approx\"\"\"",
           "plate: warning row, quoted note: " + rows.back());
+    plate.solveForResult->bindingConstraint = "loop";
+    auto& loop = plate.solveForResult->loop.emplace();
+    loop.capacity = 270;
+    loop.cycleConverged = true;
+    loop.poolTemp = 210.15;
+    const auto coupledRows = body(cryostudio::plateSummaryCsv(plate, stamp));
+    check(findRow(coupledRows, "solve_for,binding_constraint,") == "solve_for,binding_constraint,loop,," &&
+              findRow(coupledRows, "solve_for,total_loop_capacity,") == "solve_for,total_loop_capacity,270,W," &&
+              !findRow(coupledRows, "solve_for,evaporating_T,").empty(),
+          "coupled export distinguishes die power from total refrigeration capacity");
     plate.solveForResult.reset();
     check(body(cryostudio::plateSummaryCsv(plate, stamp)).size() == 1 + 14 + 1,
           "plate: header + 14 plate rows + 1 warning without solve_for or channels");

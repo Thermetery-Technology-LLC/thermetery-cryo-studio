@@ -629,29 +629,31 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   // ---- Coolant temperature ----
   mutedText("Coolant temperature");
   const bool hasCycleTe = st.cycleResult && st.cycleResult->ok && !st.cycleResult->loops.empty();
-  const double effT = st.effectiveTcoolant();
+  const bool cyclePowerSearch = st.platePowerSearchUsesCycle();
   ImGui::PushID("tcool-fromcycle");
   if (ImGui::RadioButton("##r", plate.tcoolantMode == TcoolantMode::FromCycle)) {
     controlIntent.tcoolantMode = TcoolantMode::FromCycle;
   }
   ImGui::SameLine();
   ImGui::TextUnformatted("from cycle result");
-  if (plate.tcoolantMode == TcoolantMode::FromCycle) {
+  if (plate.tcoolantMode == TcoolantMode::FromCycle && !cyclePowerSearch) {
     ImGui::SameLine();
     ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
-    ImGui::TextUnformatted(cryo::app::fmtT(effT).c_str());
+    ImGui::TextUnformatted(cryo::app::fmtT(st.effectiveTcoolant()).c_str());
     ImGui::PopStyleColor();
   }
   ImGui::PopID();
-  if (plate.tcoolantMode == TcoolantMode::FromCycle && !hasCycleTe) {
-    hintText(
-        "No cycle result yet — run the cycle in Builder, or the manual value below is used as "
-        "fallback.");
-  }
-  if (plate.tcoolantMode == TcoolantMode::FromCycle && hasCycleTe && st.cycleStale) {
-    hintText(
-        "Design changed since the last cycle solve — this temperature is stale; re-run the "
-        "cycle in Builder.");
+  if (plate.tcoolantMode == TcoolantMode::FromCycle && !cyclePowerSearch) {
+    if (!hasCycleTe) {
+      hintText("No cycle result yet. Run the cycle in Builder to replace the manual fallback.");
+    } else if (st.cycleStale) {
+      warnText("The cycle design has changed. Run the cycle in Builder to refresh this temperature.");
+    }
+    if (hasCycleTe && !plate.solveFor.enabled && !plate.channels.enabled &&
+        (plate.wettedMode == WettedMode::InternalChannels || plate.wettedMode == WettedMode::AllExceptBase)) {
+      hintText("A fixed-load plate run holds this temperature at the value from the " +
+               cryo::app::fmtQ(st.cycleResult->loops.front().Qevap) + " cycle operating point.");
+    }
   }
   ImGui::PushID("tcool-manual");
   if (ImGui::RadioButton("##r", plate.tcoolantMode == TcoolantMode::Manual)) {
@@ -1296,10 +1298,14 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
         inputChanged = true;
       }
     }
-    hintText("Solve for the allowable power of a designated source under a "
-             "junction-temperature limit.");
-
     if (sf.enabled) {
+      if (auto blocker = st.platePowerSearchBlocker())
+        warnText(*blocker);
+      else if (st.platePowerSearchUsesCycle())
+        hintText("The cycle is solved at each trial heat load. Refrigeration capacity can limit "
+                 "power before the junction reaches its target.");
+      else
+        hintText("Plate-only power uses the supplied cooling conditions.");
       if (!labels.empty()) {
         mutedText("Designated source");
         ImGui::PushID("solvefor-src");
@@ -1328,6 +1334,8 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
       } else {
         warnText("Label a heat source to designate it as the solve-for source.");
       }
+    } else {
+      hintText("Find the power a heat source can dissipate within its junction-temperature limit.");
     }
   }
 

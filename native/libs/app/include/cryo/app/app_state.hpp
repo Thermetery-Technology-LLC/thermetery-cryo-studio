@@ -357,6 +357,8 @@ struct PlateResultPresentationProvenance {
   /// jetChfOverrideCapped / jetChfOverrideFloored split exists to kill. Mirror of
   /// plateMeshState.ts `jetOverride`.
   std::optional<double> jetOverride;
+  /// Cold-loop duty that supplied a fixed coolant temperature for a forward uniform-h field.
+  std::optional<double> fixedCoolantCycleDutyW{};
 };
 
 /// E18 / spec 2A (step 2A.2): the persisted `plate.generator` block, the parametric cold plate the
@@ -563,11 +565,8 @@ struct CycleRunRequest {
 struct PlateRunRequest {
   PlateSimInput input;
   EngineJobToken token;
-  /// v0.5 coupled solve-for-power (D-V5-2): present when the coupled condition holds (wettedMode
-  /// floodedPool ∧ channels.source fromCycle ∧ flooded resolved ∧ solveFor). The submit seam then
-  /// routes to SolverThread::submitPlateCoupled instead of submitPlateAuto; absent ⇒ the
-  /// byte-identical plate path. `coupledCycleSpec` is the compiled graph with ambient attached
-  /// (exactly beginRunCycle's spec); `commandedChargeKg` mirrors effectiveFloodedSpec's source.
+  /// The live Builder spec for a coupled flooded pool or a uniform-h From-cycle power search.
+  /// The worker solves this graph at each trial duty. Commanded charge applies to pools only.
   std::optional<SystemSpec> coupledCycleSpec;
   std::optional<double> commandedChargeKg;
   /// E15/M0 (D-E15-4): the channels card's authored coolant, present IFF the run is single-phase
@@ -907,10 +906,11 @@ class AppState {
   std::string emptyPlateImportReason() const;
   /// Pure plate-input derivation used by beginRunPlate and direct truth-table tests.
   std::optional<PlateSimInput> plateInput() const;
-  /// E18 2E.2 (spec 2E "Validity"): what beginRunPlate would submit, without the token:
-  /// plateInput(), the authored coolant (single-phase channels runs only) and the coupled
-  /// routing (coupledCycleSpec compiled with ambient, commandedChargeKg) of a From-cycle flooded
-  /// pool. nullopt exactly when plateInput() is. CONST: no engine claim, no state change.
+  /// Whether the selected inverse search needs the refrigeration cycle at each trial load.
+  bool platePowerSearchUsesCycle() const;
+  /// The first reason the active inverse search cannot be submitted, shared with its controls.
+  std::optional<std::string> platePowerSearchBlocker() const;
+  /// The inputs and routing beginRunPlate would submit, or nullopt for a refused submission.
   std::optional<PlateRunInputs> plateRunInputs() const;
   /// runPlate phase 1: nullopt when no mesh or another job owns the worker. Sets running +
   /// indeterminate progress and returns plateRunInputs() plus its generation-owned claim.
@@ -1105,6 +1105,8 @@ class AppState {
   mutable uint64_t loopCompileRevision_{~uint64_t{0}};
   mutable std::optional<CompileOutput> loopCompile_;
   const CompileOutput& compiledGraphForLoop() const;
+  std::optional<PlateRunInputs> assemblePlateRunInputs(bool preparing, std::string* refusal) const;
+  std::optional<PlateRunRequest> beginPlateJob(bool preparing);
   std::optional<PlateResultPresentationProvenance> activePlatePresentationProvenance_;
   /// E13/P2: the per-station provenance captured by beginRunPlateLoop, branch-major. Published
   /// into `plate.loopStationProvenance` by finishRunPlateLoop for the accepted revision.

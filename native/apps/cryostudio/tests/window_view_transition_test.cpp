@@ -123,6 +123,14 @@ void workspaceHeaderContract() {
   clickPrimary();
   check(invoked.empty(), "Plate Lab refuses an unsupported discretization policy");
   app.plate.discretization.reset();
+  app.plate.tcoolantMode = cryo::app::TcoolantMode::FromCycle;
+  app.plate.solveFor = {true, "die", 358.15};
+  clickPrimary();
+  check(invoked.empty(), "a cycle-backed power search requires an eligible refrigeration graph");
+  app.plate.tcoolantMode = cryo::app::TcoolantMode::Manual;
+  clickPrimary();
+  check(invoked == "plate", "explicitly manual cooling enables a plate-only power search");
+  app.plate.solveFor.enabled = false;
   actions.documentBusy = true;
   clickPrimary();
   check(invoked.empty(), "a pending document action disables Run");

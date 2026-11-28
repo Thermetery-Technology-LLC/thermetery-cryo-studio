@@ -6,7 +6,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>  // std::atof (--plate-solve-for TJC parse)
 #include <ctime>
 #include <exception>
 #include <filesystem>
@@ -131,6 +130,36 @@ bool checkExportDir(const Options& opts) {
   return false;
 }
 
+#ifdef CRYO_HAVE_COOLPROP
+// A from-cycle flooded pool or secondary loop needs its initial inlet from a solved cycle.
+bool solveCycleForPlate(cryo::app::AppState& app) {
+  std::optional<cryo::app::CycleRunRequest> cycleRun = app.beginRunCycle();
+  if (!cycleRun.has_value()) {
+    std::fprintf(stderr, "plate-e2e: the Builder graph "
+                         "does not compile (%zu error(s))\n",
+                 app.compileErrors.size());
+    for (const std::string& error : app.compileErrors) {
+      std::fprintf(stderr, "  - %s\n", error.c_str());
+    }
+    return false;
+  }
+  std::unique_ptr<cryo::PropsAPI> cycleProps = cryo::makeCoolPropBackend();
+  auto solved = std::make_shared<cryo::SystemResult>(
+      cryo::cycle::solveSystem(cycleRun->spec, *cycleProps));
+  const bool cycleOk = solved->ok;
+  std::printf("plate-e2e: pre-solve cycle ok=%d Te=%.6g K Qevap=%.6g W COP=%.6g\n",
+              cycleOk ? 1 : 0, solved->loops.empty() ? 0.0 : solved->loops[0].Te,
+              solved->loops.empty() ? 0.0 : solved->loops[0].Qevap,
+              solved->loops.empty() ? 0.0 : solved->loops[0].COP);
+  app.finishRunCycle(cycleRun->token, std::move(solved), {}, /*stay=*/true);
+  if (!cycleOk) {
+    std::fprintf(stderr, "plate-e2e: the Builder cycle did not solve\n");
+    return false;
+  }
+  return true;
+}
+#endif
+
 }  // namespace
 
 int runPlateE2eCommand(const Options& opts) {
@@ -227,31 +256,7 @@ int runPlateE2eCommand(const Options& opts) {
     // it once here, exactly as the Builder's Run would, before the loop admission.
     const bool loopSinkFromCycle = app.plate.loop.has_value() && app.plate.loop->sink.has_value() &&
                                    app.plate.loop->sink->kind == cryo::SinkKind::FromCycle;
-    if (loopSinkFromCycle) {
-      std::optional<cryo::app::CycleRunRequest> cycleRun = app.beginRunCycle();
-      if (!cycleRun.has_value()) {
-        std::fprintf(stderr, "plate-e2e: --run-plate-loop: from-cycle sink — the Builder graph "
-                             "does not compile (%zu error(s))\n",
-                     app.compileErrors.size());
-        for (const std::string& error : app.compileErrors) {
-          std::fprintf(stderr, "  - %s\n", error.c_str());
-        }
-        return 1;
-      }
-      std::unique_ptr<cryo::PropsAPI> cycleProps = cryo::makeCoolPropBackend();
-      auto solved = std::make_shared<cryo::SystemResult>(
-          cryo::cycle::solveSystem(cycleRun->spec, *cycleProps));
-      const bool cycleOk = solved->ok;
-      std::printf("plate-e2e: pre-solve cycle ok=%d Te=%.6g K Qevap=%.6g W COP=%.6g\n",
-                  cycleOk ? 1 : 0, solved->loops.empty() ? 0.0 : solved->loops[0].Te,
-                  solved->loops.empty() ? 0.0 : solved->loops[0].Qevap,
-                  solved->loops.empty() ? 0.0 : solved->loops[0].COP);
-      app.finishRunCycle(cycleRun->token, std::move(solved), {}, /*stay=*/true);
-      if (!cycleOk) {
-        std::fprintf(stderr, "plate-e2e: --run-plate-loop: the Builder cycle did not solve\n");
-        return 1;
-      }
-    }
+    if (loopSinkFromCycle && !solveCycleForPlate(app)) return 1;
 #endif
     std::optional<cryo::app::PlateLoopRunRequest> loopRun = app.beginRunPlateLoop();
     if (!loopRun.has_value()) {
@@ -461,8 +466,20 @@ int runPlateE2eCommand(const Options& opts) {
   }
 
   app.engineReady({});
+  if (opts.plateSolveFor) {
+    app.plate.solveFor = {true, opts.plateSolveFor->label, opts.plateSolveFor->junctionC + 273.15};
+#ifdef CRYO_HAVE_COOLPROP
+    if (app.plate.wettedMode == cryo::WettedMode::FloodedPool &&
+        app.plate.channels.source == cryo::app::ChannelsSource::FromCycle &&
+        !solveCycleForPlate(app)) return 1;
+#endif
+  }
   std::optional<cryo::app::PlateRunRequest> plateRun = app.beginRunPlate();
   if (!plateRun) {
+    if (const auto blocker = app.platePowerSearchBlocker()) {
+      std::fprintf(stderr, "plate-e2e: %s\n", blocker->c_str());
+      return 1;
+    }
     // E14 (D-E14-18): an imported mesh whose every visible component is hidden or tagged leaves
     // no plate geometry; name THAT rather than suggest the sample plate.
     const std::string emptyImport = app.emptyPlateImportReason();
@@ -482,7 +499,7 @@ int runPlateE2eCommand(const Options& opts) {
     return 1;
   }
   // E17 1C.3: the input hash is the request's (as the window ledger hashes at admission), never
-  // solvedInput, prepared.input or the --plate-coupled override.
+  // the prepared input or an explicitly forced coupled graph.
   const std::string plateFingerprint =
       opts.exportDir.empty() ? std::string() : submissionFingerprint(*plateRun);
   std::optional<cryo::PlateSimInput> input = plateRun->input;
@@ -573,52 +590,27 @@ int runPlateE2eCommand(const Options& opts) {
         cryo::conduction::BackendPreference::Cpu, opts.cpuThreads);
   }
 
-  if (opts.plateCoupled) {
-    // v0.5 coupled solve-for-power CLI proof (D-V5-6): inject the --plate-solve-for designation,
-    // compile the graph → SystemSpec (+ambient, exactly beginRunCycle), and call runCoupledPlate —
-    // which re-solves the CYCLE at each candidate load, so the reported allowable is loop-limited.
-    // --plate-solve-for LABEL:TJC splits on the LAST ':' (labels may contain spaces, e.g. "GPU
-    // die", passed quoted); TJC is the junction limit in °C, stored SI (K) like the units boundary.
-    // D-V6-3 coupled-FORWARD proof surface: --plate-coupled with NO --plate-solve-for runs the
-    // forward path (runCoupledPlate with solveFor absent → coupledForward: ONE cycle solve at
-    // Q_total, then either the LOOP_CAPACITY_EXCEEDED critical refusal or the floated-pool forward
-    // E4 solve with the merged cycle envelope warnings). A NON-empty but malformed designation is
-    // still a hard error (a typo must not silently fall through to a forward run).
-    const std::string& sfSpec = opts.plateSolveFor;
-    cryo::PlateSimInput coupledInput = *input;
-    if (sfSpec.empty()) {
-      coupledInput.solveFor = std::nullopt;  // forward: no designated-power inverse solve
-    } else {
-      const std::string::size_type sep = sfSpec.find_last_of(':');
-      if (sep == std::string::npos || sep == 0 || sep + 1 >= sfSpec.size()) {
-        std::fprintf(stderr,
-                     "plate-e2e: --plate-solve-for must be LABEL:TJC (TJ in degrees C, e.g. "
-                     "\"GPU die:85\"); omit it entirely for a coupled-forward run\n");
-        return 1;
-      }
-      const std::string sfLabel = sfSpec.substr(0, sep);
-      const double sfTjK = std::atof(sfSpec.substr(sep + 1).c_str()) + 273.15;
-      coupledInput.solveFor = cryo::SolveForSpec{sfLabel, sfTjK};
-    }
-    solvedInput = coupledInput;
-#ifdef CRYO_HAVE_COOLPROP
-    // E18 2E.8: cycleRunInputs is the Run's compile with the one ambient attach.
+  // Follow the same admission as the desktop. The explicit coupled flag also permits the
+  // historical flooded-pool proof command on a manually specified pool.
+  auto cycleSpec = std::move(plateRun->coupledCycleSpec);
+  auto commandedCharge = plateRun->commandedChargeKg;
+  if (opts.plateCoupled && !cycleSpec) {
     cryo::app::CompileOutput compiled = app.cycleRunInputs();
-    if (!compiled.spec.has_value()) {
+    if (!compiled.spec) {
       std::fprintf(stderr, "plate-e2e: --plate-coupled: graph did not compile: %s\n",
                    compiled.errors.empty() ? "(no error)" : compiled.errors.front().c_str());
       return 1;
     }
-    cryo::SystemSpec cycleSpec = std::move(*compiled.spec);
-    // commandedChargeKg: the cold loop's compiled charge (loops[0].refrigerantCharge is already kg
-    // — grams/1000 at compile). Absent ⇒ no per-candidate chargeInverse (mirror of the store path).
-    std::optional<double> commandedCharge;
-    if (!cycleSpec.loops.empty()) commandedCharge = cycleSpec.loops.front().refrigerantCharge;
-
+    cycleSpec = std::move(compiled.spec);
+    if (input->wettedMode == cryo::WettedMode::FloodedPool && !cycleSpec->loops.empty())
+      commandedCharge = cycleSpec->loops.front().refrigerantCharge;
+  }
+  if (cycleSpec) {
+#ifdef CRYO_HAVE_COOLPROP
     std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
     cryo::coupled::CoupledPlateArgs cargs;
-    cargs.input = coupledInput;
-    cargs.cycleSpec = std::move(cycleSpec);
+    cargs.input = *input;
+    cargs.cycleSpec = *cycleSpec;
     cargs.commandedChargeKg = commandedCharge;
     cryo::PlateSimResult result =
         cryo::coupled::runCoupledPlate(cargs, *props, syncBackend.get());
@@ -725,18 +717,18 @@ int runPlateE2eCommand(const Options& opts) {
   }
 
   const std::string syncJson = canonicalPlateResultJson(*sync).dump();
-  // The --plate-async gate compares the plate-auto mailbox to the sync solve; it is not part of the
-  // coupled path (which has its own mailbox, exercised by cryostudio::solver_thread). Skip it there.
-  if (opts.plateAsync && !opts.plateCoupled) {
+  if (opts.plateAsync) {
     SolverThread solver;
     solver.setCpuThreadCount(opts.cpuThreads);
     if (syncBackend != nullptr) solver.setInjectedBackend(syncBackend.get());
-    // Swarm review (2): the authored coolant rides the async mailbox exactly as the sync prep
-    // above reads it (and as the window seam passes it).
-    solver.submitPlateAuto(*input, std::nullopt, plateRun->coolantFluid);
+    if (cycleSpec) {
+      solver.submitPlateCoupled(*input, *cycleSpec, commandedCharge);
+    } else {
+      solver.submitPlateAuto(*input, std::nullopt, plateRun->coolantFluid);
+    }
     std::optional<SolverThread::Done> done;
     for (int i = 0; i < 20000 && !done; ++i) {
-      done = solver.takePlateAutoResult();
+      done = cycleSpec ? solver.takeCoupledResult() : solver.takePlateAutoResult();
       if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     if (!done || !done->result) {

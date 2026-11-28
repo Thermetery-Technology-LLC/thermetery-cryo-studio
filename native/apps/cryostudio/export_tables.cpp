@@ -199,6 +199,14 @@ std::string plateSummaryCsv(const cryo::PlateSimResult& result, const ExportStam
                "C");
     summaryRow(out, "solve_for", "converged", ca::csvBool(sf.converged), "");
     summaryRow(out, "solve_for", "solves", intCell(sf.solves), "");
+    if (sf.loop) {
+      if (sf.bindingConstraint)
+        summaryRow(out, "solve_for", "binding_constraint", *sf.bindingConstraint, "");
+      if (sf.loop->capacity)
+        summaryRow(out, "solve_for", "total_loop_capacity", num(sf.loop->capacity), "W");
+      if (sf.loop->cycleConverged)
+        summaryRow(out, "solve_for", "evaporating_T", num(ca::toC(sf.loop->poolTemp)), "C");
+    }
   }
 
   for (const cryo::SimWarning& w : result.warnings) warningRow(out, w, w.message);

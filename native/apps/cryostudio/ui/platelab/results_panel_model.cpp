@@ -12,6 +12,7 @@
 
 #include "cryo/app/plate_geometry.hpp"
 #include "cryo/app/units.hpp"
+#include "cryo/coupled_htc_version.hpp"
 #include "cryo/plate/adaptive_geometry.hpp"
 #include "cryo/plate/bath_outputs.hpp"  // BATH_CHF_WARN_RATIO / BATH_CHF_CRIT_RATIO (ui F1)
 #include "cryo/plate/channels/jetChf.hpp"  // E12β: kJetChfMultiplierCap (the cap is NEVER retyped)
@@ -49,11 +50,9 @@ const std::string kMultiply = "\xC3\x97";  // U+00D7 × (E8β meshed spread read
 const std::string kAccuracyRange = kPlusMinus + "20" + kEnDash + "25%";
 const std::string kSolving = "Solving" + kEllipsis;
 
-// D-V6-2: loop-capacity / turndown-floor row tooltips. Byte-mirrored with resultsPanelModel.ts
-// (LOOP_CAPACITY_TOOLTIP / TURNDOWN_FLOOR_TOOLTIP); both literals are manifest-pinned. The turndown
-// floor is a NUMERIC solver limit, NOT a validated compressor minimum-capacity.
+// Both bounds describe the modeled cycle's operating envelope.
 const std::string kLoopCapacityTooltip =
-    "Stage-1 loop capacity ceiling: the maximum imposed load the attached cycle sustains sub-critically.";
+    "Highest total heat load at which the cycle search found a subcritical operating point.";
 const std::string kTurndownFloorTooltip = "Numeric solver limit, not a validated compressor minimum.";
 
 PlateResultRow row(std::string label, std::string value,
@@ -346,6 +345,11 @@ PlateResultsView presentPlateResults(
           balanceOk ? PlateResultTone::Ok : PlateResultTone::Warning),
       row("Iterations", fmt(static_cast<double>(result->iterations), 0)),
   };
+  if (provenance && provenance->fixedCoolantCycleDutyW) {
+    view.main.push_back(row("Fixed coolant temperature",
+        "from " + fmtQ(*provenance->fixedCoolantCycleDutyW) + " cycle",
+        PlateResultTone::Default, "This plate run held the coolant temperature from the earlier cycle run."));
+  }
 
   if (result->adaptive) {
     const auto& field = *result->adaptive;
@@ -593,8 +597,12 @@ PlateResultsView presentPlateResults(
   // solver constant. Mirror of resultsPanelModel.ts solveForPresentation.
   if (result->solveForResult.has_value()) {
     const cryo::SolveForResult& sfr = *result->solveForResult;
-    const bool coupled = sfr.loop.has_value() ||
-                         (result->provenance && result->provenance->coupledEngineVersion.has_value());
+    const auto& stamp = result->provenance;
+    const bool coupledHtc = stamp && (stamp->engineVersion == cryo::COUPLED_HTC_ENGINE_VERSION ||
+                                      stamp->coupledEngineVersion == cryo::COUPLED_HTC_ENGINE_VERSION);
+    const bool coupled = sfr.loop.has_value() || coupledHtc ||
+                         (stamp && (stamp->engineVersion == cryo::COUPLED_ENGINE_VERSION ||
+                                    stamp->coupledEngineVersion.has_value()));
     PlateSolveForView sv;
     sv.rows.push_back(row(
         coupled ? "Allowable power" : "Plate-only power",
@@ -603,9 +611,7 @@ PlateResultsView presentPlateResults(
     sv.rows.push_back(row(
         "Achieved junction",
         sfr.achievedJunctionTemp.has_value() ? fmtT(*sfr.achievedJunctionTemp) : kEmDash));
-    // D-V4-8: which constraint bound the allowable power — present-IFF a pool-boiling mode ran the
-    // solve-for. A burnout bound (CHF / film boiling / loop capacity) is toned as a warning (the die
-    // honestly sits below the junction limit). Mirror of resultsPanelModel.ts.
+    // A refrigeration or boiling limit can bind while the die is still below the junction target.
     if (sfr.bindingConstraint.has_value()) {
       sv.rows.push_back(row("Binding constraint", bindingConstraintLabel(*sfr.bindingConstraint),
                             *sfr.bindingConstraint == "junction" ? PlateResultTone::Default
@@ -619,8 +625,10 @@ PlateResultsView presentPlateResults(
     // residual is then the honest non-converged tell. Mirror of resultsPanelModel.ts.
     if (sfr.loop.has_value()) {
       const bool cycleConverged = sfr.loop->cycleConverged;
-      sv.rows.push_back(row("Pool pressure", cycleConverged ? fmtP(sfr.loop->poolPressure) : kEmDash));
-      sv.rows.push_back(row("Pool temperature", cycleConverged ? fmtT(sfr.loop->poolTemp) : kEmDash));
+      sv.rows.push_back(row(coupledHtc ? "Evaporating pressure" : "Pool pressure",
+                            cycleConverged ? fmtP(sfr.loop->poolPressure) : kEmDash));
+      sv.rows.push_back(row(coupledHtc ? "Evaporating temperature" : "Pool temperature",
+                            cycleConverged ? fmtT(sfr.loop->poolTemp) : kEmDash));
       sv.rows.push_back(row("Cycle residual", fmtCycleResidual(sfr.loop->cycleResidual),
                             cycleConverged ? PlateResultTone::Default : PlateResultTone::Warning));
       // D-V6-2: the stage-1 loop capacity ceiling x + the turndown floor — CYCLE-ONLY quantities that
@@ -635,7 +643,7 @@ PlateResultsView presentPlateResults(
     }
     sv.rows.push_back(row(
         "Method", sfr.method == "affine" ? "affine (closed form)" : "bisection"));
-    sv.rows.push_back(row("Solves", fmt(static_cast<double>(sfr.solves), 0)));
+    sv.rows.push_back(row(coupledHtc ? "Plate solves" : "Solves", fmt(static_cast<double>(sfr.solves), 0)));
     sv.rows.push_back(row("Convergence", sfr.converged ? "converged" : "not converged",
                           sfr.converged ? PlateResultTone::Ok : PlateResultTone::Warning,
                           std::nullopt, true));
@@ -645,10 +653,9 @@ PlateResultsView presentPlateResults(
                     : std::string("Not converged: solved at the input powers.");
     }
     if (sfr.loop.has_value()) {
-      sv.advisory =
-          "Allowable incorporates loop capacity — the cycle was re-solved at each candidate load.";
+      sv.advisory = "The refrigeration cycle was solved at each trial heat load.";
       if (sfr.bindingConstraint.has_value() && *sfr.bindingConstraint == "loop")
-        sv.advisory += " Loop capacity binds: the cycle has no sub-critical operating point above this load.";
+        sv.advisory += " The cycle search found no higher load with a subcritical operating point.";
     } else if (coupled) {
       sv.advisory = "The coupled solve reported no refrigeration operating point.";
     } else {

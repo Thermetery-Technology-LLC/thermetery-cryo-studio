@@ -51,6 +51,16 @@ int main() {
     check(o.ws.wsCamera == "default" && !o.ws.anyHeadless(), "default workshop options");
   }
   {
+    const auto target = parse({"cryostudio", "--run-plate", "--plate-solve-for", "module:die:85"});
+    check(target.plateSolveFor && target.plateSolveFor->label == "module:die" &&
+              target.plateSolveFor->junctionC == 85.0, "plain plate run accepts a labeled power target");
+    for (const char* bad : {"die", ":85", "die:", "die:85K", "die:nan", "die:-273.15"}) {
+      check(!parse({"cryostudio", "--plate-solve-for", bad}).parseError.empty(),
+            "invalid inverse temperature is refused");
+    }
+    check(!parse({"cryostudio", "--plate-solve-for"}).parseError.empty(), "missing power target refused");
+  }
+  {
     const char* id = "ABCDEF00000000001234567890abcdef";
     const auto selected = parse({"cryostudio", "--plate-device", id});
     check(selected.parseError.empty() && selected.plateBackend == "gpu" &&

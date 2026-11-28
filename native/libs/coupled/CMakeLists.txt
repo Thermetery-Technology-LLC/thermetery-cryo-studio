@@ -8,7 +8,7 @@
 # that option. The app-dev preset (dev-w64devkit-full) has CoolProp ON.
 
 if(CRYO_BUILD_COOLPROP)
-  add_library(cryo_coupled STATIC src/coupled.cpp src/transient_pool.cpp src/plate_loop.cpp
+  add_library(cryo_coupled STATIC src/coupled.cpp src/cycle_htc.cpp src/transient_pool.cpp src/plate_loop.cpp
     src/adaptive_station.cpp # E16: fixed physical mesh across full station/secondary iteration
     src/secondary_loop.cpp   # E15/M1: the secondary coolant loop closure driver
     src/cycle_sink.cpp)      # E15/M3: withThermalEvaporator + the memoised cycle-sink evaluator

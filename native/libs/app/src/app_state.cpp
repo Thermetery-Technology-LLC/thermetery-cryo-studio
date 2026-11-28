@@ -1435,6 +1435,7 @@ void AppState::setAmbient(std::optional<double> T, std::optional<double> relHumi
   if (relHumidity.has_value()) ambient.relHumidity = *relHumidity;
   cycleStale = (cycleResult != nullptr);
   ++cycleInputRevision;
+  if (platePowerSearchUsesCycle()) ++plateInputRevision;
 }
 
 // beginRunCycle (cycleSlice.ts runCycle admission): compileGraph → compileErrors always set; nullopt on no
@@ -1786,9 +1787,8 @@ bool presetVoidClassificationHolds(const PlateDesignPreset& preset, const Triang
   return voidClassificationHolds(mesh, voxelSize, preset.chInlet, preset.chOutlet, 1, false);
 }
 
-// The failed-result refusal the F10 load-path guard sets: no solve has run and the error says
-// why. Shared by loadPlateDesignPreset and the generated cold plate (E18 2A.3).
-std::shared_ptr<PlateSimResult> voidClassificationRefusal(std::string error) {
+// A refused plate run has no field or operating point. Preserve the reason for the Results pane.
+std::shared_ptr<PlateSimResult> plateRunRefusal(std::string error) {
   constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
   auto r = std::make_shared<PlateSimResult>();
   r->ok = false;
@@ -1960,7 +1960,7 @@ void AppState::loadPlateDesignPreset(const std::string& id,PlateCreationPolicy c
   if ((!plate.discretization || plate.discretization->mode==DiscretizationMode::Uniform) &&
       preset->wettedMode != WettedMode::FloodedPool && plate.mesh &&
       !presetVoidClassificationHolds(*preset, *plate.mesh, plate.voxelSize)) {
-    plate.result = voidClassificationRefusal(
+    plate.result = plateRunRefusal(
         "Design preset \"" + preset->name +
         "\" does not classify exactly one enclosed cavity at the current voxel size; the "
         "wetted set would be wrong. Adjust the voxel size (supported <= 2 mm) before solving.");
@@ -2221,7 +2221,7 @@ static std::optional<std::string> generatedVoidRefusal(const PlateLabState& plat
 
 static void checkGeneratedVoids(AppState& st, const cryo::plate::ColdPlateSpec& spec) {
   if (std::optional<std::string> refusal = generatedVoidRefusal(st.plate, spec))
-    st.plate.result = voidClassificationRefusal(std::move(*refusal));
+    st.plate.result = plateRunRefusal(std::move(*refusal));
 }
 
 AppState::ColdPlateGeneratorStatus AppState::coldPlateGeneratorStatus() const {
@@ -2309,7 +2309,7 @@ static bool refuseGeneratedVoidsAtRun(AppState& st) {
   if (!st.plate.generator) return false;
   std::optional<std::string> refusal = st.coldPlateGeneratorStatus().voidRefusal;
   if (!refusal) return false;
-  st.plate.result = voidClassificationRefusal(std::move(*refusal));
+  st.plate.result = plateRunRefusal(std::move(*refusal));
   st.plate.resultPresentationProvenance.reset();
   return true;
 }
@@ -2823,12 +2823,73 @@ std::optional<PlateSimInput> AppState::plateInput() const {
   return in;
 }
 
-// E18 2E.2 (spec 2E "Validity"): every request field beginRunPlate decides, without the claim.
-// beginRunPlate builds its request from this value, so the coolant and coupled routing rules
-// below exist once, and the current-state fingerprint hashes exactly what a Run would submit.
+bool AppState::platePowerSearchUsesCycle() const {
+  if (!plate.solveFor.enabled || plate.solveFor.label.empty() ||
+      plate.wettedMode == WettedMode::Bath) return false;
+  if (plate.wettedMode == WettedMode::FloodedPool)
+    return plate.channels.source == ChannelsSource::FromCycle;
+  if (plate.channels.enabled && plate.channels.phase == ChannelPhase::TwoPhase &&
+      plate.channels.source == ChannelsSource::FromCycle) return true;
+  // All channel phases use scalar h and T on wetted faces outside the fed channels.
+  return plate.tcoolantMode == TcoolantMode::FromCycle;
+}
+
+std::optional<std::string> AppState::platePowerSearchBlocker() const {
+  if (!plate.solveFor.enabled || plate.solveFor.label.empty()) return std::nullopt;
+  const bool pool = plate.wettedMode == WettedMode::FloodedPool;
+  if (!pool && plate.wettedMode != WettedMode::Bath && plate.channels.enabled) {
+    if (plate.channels.phase == ChannelPhase::TwoPhase &&
+        plate.channels.source == ChannelsSource::FromCycle)
+      return "Power search with cycle-fed two-phase channels requires a per-load refrigerant "
+             "inlet model. Use a From-cycle flooded pool or disable channel flow and select "
+             "From cycle for the coolant temperature.";
+    if (plate.tcoolantMode == TcoolantMode::FromCycle)
+      return "Channel-flow power search needs a manual coolant temperature for wetted faces "
+             "outside the fed channels. Select manual cooling in Simulation setup.";
+    if (!effectiveChannelSpec())
+      return "Complete the channel inlet, outlet and flow settings before searching for power.";
+    return std::nullopt;
+  }
+  if (!platePowerSearchUsesCycle()) return std::nullopt;
+  const auto& compiled = compiledGraphForLoop();
+  if (!compiled.spec || compiled.spec->loops.empty())
+    return "Power search needs a working refrigeration graph in Builder. Correct the cycle "
+           "connections or select manual cooling for an independent plate calculation.";
+  if (pool) {
+    if (cycleStale || !cycleResult || !cycleResult->ok || cycleResult->loops.empty())
+      return "Run the current Builder cycle to establish the flooded-pool refrigerant state "
+             "before searching for power.";
+    return std::nullopt;
+  }
+  const auto& evaporator = compiled.spec->loops.front().evaporator;
+  const auto* load = evaporator ? std::get_if<EvaporatorImposedLoad>(&*evaporator) : nullptr;
+  if (!load)
+    return "Power search with a cycle-derived coolant temperature needs a Cold plate on the "
+           "cold-stage Builder loop.";
+  if (!std::isfinite(load->Q) || load->Q <= 0)
+    return "Set a positive reference heat load on the Builder cold plate before searching for power.";
+  if (!plate.sourceBodies.empty() ||
+      std::any_of(plate.load.sources.begin(), plate.load.sources.end(),
+                  [](const HeatSourceRect& source) { return source.tec.has_value(); }))
+    return "Cycle-backed power search with a specified coolant heat-transfer coefficient "
+           "supports passive surface loads. Source bodies and TEC stages require a separate "
+           "cold-side duty calculation.";
+  return std::nullopt;
+}
+
 std::optional<PlateRunInputs> AppState::plateRunInputs() const {
+  return assemblePlateRunInputs(false, nullptr);
+}
+
+std::optional<PlateRunInputs> AppState::assemblePlateRunInputs(bool preparing, std::string* refusal) const {
   std::optional<PlateSimInput> input = plateInput();
   if (!input.has_value()) return std::nullopt;
+  if (!preparing) {
+    if (auto why = platePowerSearchBlocker()) {
+      if (refusal) *refusal = std::move(*why);
+      return std::nullopt;
+    }
+  }
   PlateRunInputs run{std::move(*input), std::nullopt, std::nullopt, std::nullopt};
   // E15/M0 (D-E15-4): hand the authored coolant to the prep ONLY on a single-phase channels run
   // (the typed value persists across a phase switch but never reaches a two-phase or sc prep).
@@ -2836,41 +2897,54 @@ std::optional<PlateRunInputs> AppState::plateRunInputs() const {
       run.input.channels->phase.value_or(ChannelPhase::TwoPhase) == ChannelPhase::SinglePhase) {
     run.coolantFluid = plate.channels.fluid;
   }
-  // Coupled routing (D-V5-2 / D-V6-3), mirror of plateSlice.ts runPlate: a From-cycle flooded pool is
-  // bound by the attached cycle, so the submit seam re-solves the CYCLE. AUTOMATIC (no toggle) when
-  // wettedMode floodedPool ∧ channels.source fromCycle ∧ the pool spec resolved (fromCycle needs a
-  // solved loops[0]). v0.6 DROPS the `solveFor` requirement so a plain FORWARD run also routes here
-  // (the coupled-forward mode: refuse if the loop cannot absorb the load, else the floated-pool solve
-  // + merged envelope warnings — D-V6-3). Compile the graph exactly as beginRunCycle does
-  // (cycleRunInputs: compileGraph + ambient attach); a graph that no longer compiles leaves
-  // coupledCycleSpec absent ⇒ plate path.
-  if (plate.wettedMode == WettedMode::FloodedPool &&
-      plate.channels.source == ChannelsSource::FromCycle && run.input.flooded.has_value()) {
+  const bool cyclePool = plate.wettedMode == WettedMode::FloodedPool &&
+                         plate.channels.source == ChannelsSource::FromCycle && run.input.flooded;
+  if (!preparing && (cyclePool || platePowerSearchUsesCycle())) {
     CompileOutput compiled = cycleRunInputs();
-    if (compiled.spec.has_value()) {
-      run.coupledCycleSpec = std::move(*compiled.spec);
+    if (!compiled.spec && run.input.solveFor) return std::nullopt;
+    run.coupledCycleSpec = std::move(compiled.spec);
+    if (cyclePool && run.coupledCycleSpec)
       run.commandedChargeKg = commandedChargeKgForColdLoop();
-    }
+    if (!cyclePool) run.input.Tcoolant = 0.0;  // Supplied by each cycle solve, including the final one.
   }
   return run;
 }
 
 std::optional<PlateRunRequest> AppState::beginRunPlate() {
-  std::optional<PlateRunInputs> run = plateRunInputs();
-  if (!run.has_value()) return std::nullopt;
-  PlateSimInput& input = run->input;
+  return beginPlateJob(false);
+}
+
+std::optional<PlateRunRequest> AppState::beginPlateJob(bool preparing) {
   const auto started = startEngineJob(engineCoordinator, EngineJobKind::Plate);
   if (!started.has_value()) return std::nullopt;
+  std::string refusal;
+  auto run = assemblePlateRunInputs(preparing, &refusal);
+  if (!run) {
+    if (!refusal.empty()) {
+      plate.result = plateRunRefusal(std::move(refusal));
+      plate.resultPresentationProvenance.reset();
+      plate.resultInputRevision = plateInputRevision;
+      resetLoopResult();
+    }
+    return std::nullopt;
+  }
+  PlateSimInput& input = run->input;
   if (refuseGeneratedVoidsAtRun(*this)) return std::nullopt;  // E18 2A.4: the claim is not taken
   engineCoordinator = started->coordinator;
   plate.running = true;
-  plate.preparing = false;
-  plate.progress = PlateProgress{std::nullopt, "starting"};
+  plate.preparing = preparing;
+  plate.progress = PlateProgress{std::nullopt, preparing ? "preparing geometry and assignments" : "starting"};
   activePlateInputRevision_ = plateInputRevision;
   activePlateBackendToken_ = PlateBackendJobToken{started->token.generation, std::to_string(plateInputRevision)};
   (void)plateBackendJob.begin(*activePlateBackendToken_);
   PlateResultPresentationProvenance provenance;
   provenance.loadSources = input.load.sources;
+  if (!input.solveFor && !input.channels && input.wettedMode != WettedMode::FloodedPool &&
+      input.wettedMode != WettedMode::Bath && plate.tcoolantMode == TcoolantMode::FromCycle &&
+      cycleResult && cycleResult->ok && !cycleResult->loops.empty() &&
+      std::isfinite(cycleResult->loops.front().Qevap)) {
+    provenance.fixedCoolantCycleDutyW = cycleResult->loops.front().Qevap;
+  }
   if (input.channels.has_value()) {
     provenance.channelsCorrelation = input.channels->correlation.value_or(
         BoilingCorrelation::GungorWinterton);
@@ -2907,9 +2981,7 @@ std::optional<PlateRunRequest> AppState::beginRunPlate() {
 std::optional<PlateRunRequest> AppState::beginPreparePlate() {
   if (!plate.discretization || plate.discretization->mode != DiscretizationMode::Adaptive)
     return std::nullopt;
-  auto request=beginRunPlate();
-  if(request) {plate.preparing=true;plate.progress=PlateProgress{std::nullopt,"preparing geometry and assignments"};}
-  return request;
+  return beginPlateJob(true);
 }
 bool AppState::finishPreparePlate(const EngineJobToken& token, PlatePreparationReport report) {
   if (!plate.preparing || !ownsEngineJob(engineCoordinator,token)) return false;

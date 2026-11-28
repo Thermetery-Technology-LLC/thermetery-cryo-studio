@@ -32,6 +32,7 @@
 #include "cryo/adaptive_field.hpp"
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/demos.hpp"
+#include "cryo/coupled_htc_version.hpp"
 #include "cryo/cycle/constants.hpp"
 #include "cryo/plate/adaptive_plate_transient.hpp"
 #include "cryo/plate/channels/couple.hpp"
@@ -400,7 +401,7 @@ void realStampsAreKnown() {
         std::string(cryo::plate::E7_SP_ENGINE_VERSION_NATIVE),
         std::string(cryo::E7_SC_ENGINE_VERSION), std::string(cryo::E7_TEC_ENGINE_VERSION),
         std::string(cryo::E8_IHS_ENGINE_VERSION), std::string(cryo::COUPLED_ENGINE_VERSION),
-        std::string(cryo::plate::E9_ENGINE_VERSION),
+        std::string(cryo::COUPLED_HTC_ENGINE_VERSION), std::string(cryo::plate::E9_ENGINE_VERSION),
         std::string(cryo::plate::E16_TRANSIENT_ENGINE_VERSION)}) {
     stamps.push_back(cryostudio::engineStamp(plate(base)));
   }

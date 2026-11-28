@@ -24,6 +24,11 @@ struct SweepOption {
   int points{0};      ///< N, a non-negative integer.
 };
 
+struct PlatePowerTarget {
+  std::string label;
+  double junctionC;
+};
+
 struct Options {
   std::string parseError;     ///< Invalid strict option; main reports it and exits 2.
   int cpuThreads{0};          ///< --cpu-threads 0..256; 0 selects automatic CPU solver width.
@@ -55,7 +60,7 @@ struct Options {
   bool checkInputVsLower{false};  ///< --check-input-vs-lower
   bool plateAsync{false};         ///< --plate-async
   bool plateCoupled{false};       ///< --plate-coupled (v0.5 coupled solve-for-power, D-V5-6)
-  std::string plateSolveFor;      ///< --plate-solve-for LABEL:TJC (TJ in °C; coupled designation)
+  std::optional<PlatePowerTarget> plateSolveFor;  ///< --plate-solve-for LABEL:TJC (TJ in °C).
   bool runPlateLoop{false};       ///< --run-plate-loop (E13/P2 loop of plates, D-E13-17)
   /// --apply-loop-to-evaporator (E15/M3, D-E15-10): after --run-plate-loop, apply the secondary
   /// result into the Builder's Evaporator part, re-solve the cycle and check the energy invariant

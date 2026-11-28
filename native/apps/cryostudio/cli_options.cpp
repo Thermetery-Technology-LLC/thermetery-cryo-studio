@@ -135,7 +135,7 @@ const char* sweepConflict(const Options& o) {
       {!o.dumpResultsJson.empty(), "--dump-results-json"},
       {o.plateAsync, "--plate-async"},
       {o.plateCoupled, "--plate-coupled"},
-      {!o.plateSolveFor.empty(), "--plate-solve-for"},
+      {o.plateSolveFor.has_value(), "--plate-solve-for"},
       {o.applyLoopToEvaporator, "--apply-loop-to-evaporator"},
       {o.checkInputVsLower, "--check-input-vs-lower"},
       {!o.checkPlateMesh.empty(), "--check-plate-mesh"},
@@ -316,8 +316,18 @@ Options parseArgs(int argc, char** argv) {
       o.plateAsync = true;
     } else if (std::strcmp(argv[i], "--plate-coupled") == 0) {
       o.plateCoupled = true;
-    } else if (std::strcmp(argv[i], "--plate-solve-for") == 0 && i + 1 < argc) {
-      o.plateSolveFor = argv[++i];
+    } else if (std::strcmp(argv[i], "--plate-solve-for") == 0) {
+      std::string operand;
+      takePathOperand(argc, argv, i, operand);
+      const std::size_t sep = operand.rfind(':');
+      double junctionC = 0.0;
+      if (sep == std::string::npos || sep == 0 ||
+          !parseFiniteReal(std::string_view(operand).substr(sep + 1), junctionC) ||
+          junctionC <= -273.15) {
+        o.parseError = "--plate-solve-for requires LABEL:TJC with a junction temperature in degrees Celsius above absolute zero";
+        return o;
+      }
+      o.plateSolveFor = PlatePowerTarget{operand.substr(0, sep), junctionC};
     } else if (std::strcmp(argv[i], "--apply-loop-to-evaporator") == 0) {
       o.applyLoopToEvaporator = true;
     } else if (std::strcmp(argv[i], "--run-plate-loop") == 0) {
