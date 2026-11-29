@@ -90,6 +90,8 @@ add_executable(cryostudio
   ui/platelab/plate_viewport_model.cpp
   ui/platelab/plate_viewport.cpp
   ui/platelab/plate_camera_controls.cpp
+  ui/platelab/die_handle_model.cpp
+  ui/platelab/die_handle_overlay.cpp
   ui/platelab/plate_frame_selection.cpp
   ui/platelab/viewport_edit_model.cpp
   ui/platelab/ruler_model.cpp
@@ -323,6 +325,7 @@ if(CRYO_BUILD_TESTS)
   add_executable(cryostudio_plate_frame_selection_test
     tests/plate_frame_selection_test.cpp
     ui/platelab/plate_frame_selection.cpp
+    ui/platelab/die_handle_model.cpp
     ui/platelab/viewport_edit_model.cpp)
   target_include_directories(cryostudio_plate_frame_selection_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(cryostudio_plate_frame_selection_test PRIVATE cryo_plate cryo_app)
@@ -444,10 +447,29 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::ruler_model" COMMAND cryostudio_ruler_model_test)
   set_tests_properties("cryostudio::ruler_model" PROPERTIES LABELS "cpu;app")
 
+  add_executable(cryostudio_die_handle_model_test
+    tests/die_handle_model_test.cpp ui/platelab/die_handle_model.cpp)
+  target_include_directories(cryostudio_die_handle_model_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_die_handle_model_test PRIVATE cryo_plate)
+  cryo_target_warnings(cryostudio_die_handle_model_test)
+  cryo_fp_strict(cryostudio_die_handle_model_test)
+  add_test(NAME "cryostudio::die_handle_model" COMMAND cryostudio_die_handle_model_test)
+  set_tests_properties("cryostudio::die_handle_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_die_handle_overlay_test
+    tests/die_handle_overlay_test.cpp ui/platelab/die_handle_overlay.cpp
+    ui/platelab/die_handle_model.cpp render3d.cpp)
+  target_include_directories(cryostudio_die_handle_overlay_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_die_handle_overlay_test PRIVATE cryo_plate cryo_app imgui)
+  cryo_target_warnings(cryostudio_die_handle_overlay_test)
+  cryo_fp_strict(cryostudio_die_handle_overlay_test)
+  add_test(NAME "cryostudio::die_handle_overlay" COMMAND cryostudio_die_handle_overlay_test)
+  set_tests_properties("cryostudio::die_handle_overlay" PROPERTIES LABELS "cpu;app")
+
   add_executable(cryostudio_viewport_edit_model_test
-    tests/viewport_edit_model_test.cpp ui/platelab/viewport_edit_model.cpp)
+    tests/viewport_edit_model_test.cpp ui/platelab/viewport_edit_model.cpp ui/platelab/die_handle_model.cpp)
   target_include_directories(cryostudio_viewport_edit_model_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_viewport_edit_model_test PRIVATE cryo_core)
+  target_link_libraries(cryostudio_viewport_edit_model_test PRIVATE cryo_plate)
   cryo_target_warnings(cryostudio_viewport_edit_model_test)
   cryo_fp_strict(cryostudio_viewport_edit_model_test)
   add_test(NAME "cryostudio::viewport_edit_model" COMMAND cryostudio_viewport_edit_model_test)

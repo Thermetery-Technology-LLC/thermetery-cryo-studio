@@ -28,7 +28,7 @@ Choose **Auto-propose ports** and check that both bands cover the channel ends. 
 
 For a dimensioned plate, choose **Geometry** → **New cold plate** → **Parallel** or **Serpentine**. Edit **Cold plate parameters** and choose **Regenerate**. The generator sets the water and ports. **Detach** enables manual port editing. On an even-pass serpentine, both ports share one end, so skip **Auto-propose ports**.
 
-Choose **Place load** or **Place region**, set power in the inspector, then drag a face to size the footprint. **Select** lets you move it. **Measure** gives the distance between two surface clicks.
+Choose **Place load** or **Place region**, set power, then drag a footprint. With **Select**, drag the die’s center to move it or its edges and corners to resize. Dimensions and offsets update in millimeters. Esc cancels. **Measure** gives the distance between two points.
 
 In 3D, click an axis or **Bottom (-Z)** for a face view. Choose **Pan** to left-drag, or use the arrows. Zoom with the slider or wheel. Select a die or port, choose **Frame selection**, then right-drag to orbit it. **Fit plate** restores the full view.
 

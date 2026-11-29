@@ -7,6 +7,7 @@
 #include "plate_surface_scene.hpp"
 #include "render3d.hpp"
 #include "ui/platelab/cad_plan.hpp"
+#include "ui/platelab/die_handle_overlay.hpp"
 #include "ui/platelab/plate_camera_controls.hpp"
 #include "ui/platelab/plate_frame_selection.hpp"
 #include "ui/platelab/pick3d_model.hpp"       // E14/M5 pre-solve face pick + hover readout
@@ -135,22 +136,26 @@ bool drawViewportEditInspector(PlateViewportState& state, PlateViewportCache& ca
   ImGui::TextWrapped("Selected %s: %s", region ? "region" : "load",
                edit.identity.empty() ? "unnamed" : edit.identity.c_str());
   if (ImGui::SmallButton("Deselect")) { edit = {}; ImGui::PopID(); return false; }
+  const bool liveDie = !region && edit.drag.has_value();
   const auto field = [&](const char* name, double& metres) {
     double mm = metres * 1000;
     ImGui::SetNextItemWidth(105 * uiScale());
-    if (ImGui::InputDouble(name, &mm, 0, 0, "%.17g")) {
+    if (liveDie) {
+      ImGui::InputDouble(name, &mm, 0, 0, "%.7g", ImGuiInputTextFlags_ReadOnly);
+    } else if (ImGui::InputDouble(name, &mm, 0, 0, "%.17g")) {
       metres = mm * 0.001;
       edit.dirty = true;
       edit.message.clear();
     }
   };
-  ImGui::BeginDisabled(edit.drag.has_value());
   if (region) {
+    ImGui::BeginDisabled(edit.drag.has_value());
     ImGui::TextWrapped("Offsets are body-local. Depth follows the downward axis.");
     field("X offset mm", edit.region.x); field("Y offset mm", edit.region.y);
     field("Z depth mm", edit.region.z);
     field("width mm", edit.region.w); field("depth span mm", edit.region.d);
     field("thickness mm", edit.region.h);
+    ImGui::EndDisabled();
   } else {
     const auto axes = loadFaceInPlaneAxes(edit.selected->dir);
     if(geometry.bounds) if(const auto attachment=cryo::plate::describePlateSourceAttachment(edit.load,
@@ -164,6 +169,7 @@ bool drawViewportEditInspector(PlateViewportState& state, PlateViewportCache& ca
     ImGui::TextWrapped("The authored attachment fixes the %c coordinate.",worldAxisChar(edit.selected->dir/2));
     field("width mm", edit.load.w); field("height mm", edit.load.d);
   }
+  ImGui::BeginDisabled(edit.drag.has_value());
   double& watts = region ? edit.region.power : edit.load.power;
   ImGui::SetNextItemWidth(105 * uiScale());
   if (ImGui::InputDouble("Power W", &watts, 0, 0, "%.17g")) edit.dirty = true;
@@ -945,6 +951,8 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
   const std::shared_ptr<const cryo::PlateSimResult> result =
       editingBase || plateViewportUsesCadAuthoring(state, retainedResult.get()) ? nullptr : retainedResult;
   const bool haveResult = result && result->ok;
+  if (haveResult && state.directEdit.drag && state.directEdit.drag->dieHandle)
+    cancelViewportEditDrag(state.directEdit);
   const auto cadKey = makePlateCadGeometryKey(geometry);
   const bool ownerChanged = cache.cadMeshOwner.owner_before(geometry.meshOwner) ||
       geometry.meshOwner.owner_before(cache.cadMeshOwner) ||
@@ -1128,7 +1136,9 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
     const char* hint = nullptr;
     switch (state.editor.tool) {
       case PlacementTool::Orbit:
-        hint = authoringAvailable ? "Select an object. Right-drag to orbit; middle-drag or Shift-drag to pan."
+        hint = cadPreview && state.directEdit.selected && !state.directEdit.selected->region
+            ? "Drag the center to move the die. Drag an edge or corner to resize. Esc cancels."
+            : authoringAvailable ? "Select an object. Right-drag to orbit; middle-drag or Shift-drag to pan."
                                   : "Right-drag to orbit; middle-drag or Shift-drag to pan.";
         break;
       case PlacementTool::Measure: hint = "Pick two surface points. Esc returns to Select."; break;
@@ -1355,6 +1365,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
     const bool leftToolHadCapture = state.directEdit.drag.has_value() || state.editor.dragStart.has_value() ||
                                       state.ruler.drag != RulerHandle::None;
     bool leftToolCapturedThisFrame = leftToolHadCapture;
+    bool dieHandleOwnsPointer = false;
     const auto navigationMouse = ImGui::GetMousePos();
     const std::array<double, 2> navigationPosition{navigationMouse.x, navigationMouse.y};
     for (int button = 0; button < 3; ++button) if (ImGui::IsMouseClicked(button))
@@ -1395,6 +1406,28 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
         }
         auto& edit = state.directEdit;
         const bool canEdit = !armed && !rulerArmed && (deps.updateLoad || deps.updateRegion);
+        const auto selectedDiePlane = [&]() -> std::optional<DieHandlePlane> {
+          if (!canEdit || !cadPreview || !deps.updateLoad || !edit.selected || edit.selected->region ||
+              state.panTool) return std::nullopt;
+          if (edit.drag && edit.drag->dieHandle) return edit.drag->dieHandle->plane;
+          auto plane = dieHandlePlane(edit.load, *geometry.bounds, deps.ihsBlock);
+          if (plane && placementGrid) {
+            // A uniform-grid face can be recessed or stepped. Draw a single rectangular
+            // grip frame on its outermost realized contact plane, then keep it fixed on press.
+            const int normal = plane->dir / 2;
+            if (edit.drag) plane->origin[normal] = edit.drag->anchor[normal];
+            else if (!edit.dirty) {
+              const auto realized = plateFrameSelectionBounds(state, geometry, cache.frameSelection,
+                                                              &cache.placementQuadCache);
+              if (realized) plane->origin[normal] = (*realized)[plane->dir % 2][normal];
+            }
+          }
+          return plane;
+        };
+        const auto dieOverlay = [&](const DieHandlePlane& plane) {
+          return layoutDieHandles(*placementCamera, renderWidth, renderHeight,
+                                  imagePosition, size, plane, edit.load);
+        };
         if (canEdit) {
           (void)syncViewportEditSelection(edit, sources, bodies, geometry.inputRevision);
           const auto mouse = ImGui::GetMousePos();
@@ -1410,7 +1443,20 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
           const bool selectClick = !state.panTool && releasedClick(ImGuiMouseButton_Left);
           const bool selectPress = canvasHovered && !state.panTool && !ImGui::GetIO().KeyShift &&
               ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-          if (contextClick || selectClick || selectPress) {
+          if (selectPress && !edit.drag) {
+            if (const auto plane = selectedDiePlane()) {
+              if (const auto handle = hitDieHandle(dieOverlay(*plane), mouse)) {
+                const auto grab = dieHandlePlaneHit(*plane, ray);
+                if (grab && beginSelectedDieHandleDrag(edit, {*edit.selected, *grab, 0.0},
+                                                      sources, bodies, geometry.inputRevision)) {
+                  edit.drag->dieHandle = DieHandleDrag{handle->handle, *plane};
+                  edit.drag->screenStart = navigationPosition;
+                  leftToolCapturedThisFrame = true;
+                }
+              }
+            }
+          }
+          if (!edit.drag && (contextClick || selectClick || selectPress)) {
             const auto surface = pickCadSurfaces(cad.surfaces, ray.origin, ray.dir);
             // Authored surfaces and float CAD triangles can differ by floating-point roundoff.
             // A numerical tolerance also keeps the far face of a thin region truly occluded.
@@ -1460,7 +1506,8 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
             }
           }
           if (edit.drag) {
-            if (ImGui::GetIO().KeyShift || ImGui::IsMouseDown(ImGuiMouseButton_Middle) ||
+            if ((!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseReleased(ImGuiMouseButton_Left)) ||
+                ImGui::GetIO().KeyShift || ImGui::IsMouseDown(ImGuiMouseButton_Middle) ||
                 ImGui::IsMouseDown(ImGuiMouseButton_Right) ||
                 placementEscapeCancels(ImGui::IsKeyPressed(ImGuiKey_Escape, false),
                   ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) ||
@@ -1580,6 +1627,16 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
               }
             }
           }
+        }
+        if (const auto plane = selectedDiePlane()) {
+          const auto overlay = dieOverlay(*plane);
+          const auto hoveredHandle = canvasHovered && !ImGui::GetIO().KeyShift
+              ? hitDieHandle(overlay, ImGui::GetMousePos()) : std::nullopt;
+          const auto activeHandle = edit.drag ? std::optional{edit.drag->dieHandle
+              ? edit.drag->dieHandle->handle : DieHandle::Move} : std::nullopt;
+          drawDieHandles(overlay, edit.load,
+              hoveredHandle ? std::optional{hoveredHandle->handle} : std::nullopt, activeHandle);
+          dieHandleOwnsPointer = hoveredHandle.has_value() || activeHandle.has_value();
         }
         imgDl->PopClipRect();
         auto& editor = state.editor;
@@ -1755,7 +1812,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
     // above) reuses the same CAD pick and the same plate-bbox datum. The camera is rebuilt
     // through the SAME frameCamera the raster used this frame, so the pick cannot drift
     // from the picture. All the math lives in pick3d_model (ImGui-free, its own ctest).
-    if (cadPreview && !rulerArmed && step.action == PlateCanvasDrag::None && canvasHovered &&
+    if (cadPreview && !rulerArmed && !dieHandleOwnsPointer && step.action == PlateCanvasDrag::None && canvasHovered &&
         !ImGui::IsMouseDragging(ImGuiMouseButton_Left) && size.x > 0 && size.y > 0) {
       if (frameCamera) {
         const cryostudio::OrbitCamera& camCad = *frameCamera;

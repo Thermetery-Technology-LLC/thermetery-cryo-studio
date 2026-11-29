@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 
+#include "ui/platelab/die_handle_model.hpp"
 #include "ui/platelab/region_editor_model.hpp"
 
 namespace cryostudio::ui {
@@ -22,12 +23,19 @@ struct ViewportEditHit {
   double distance{0};
 };
 
+struct DieHandleDrag {
+  DieHandle handle;
+  DieHandlePlane plane;
+};
+
 struct ViewportEditDrag {
   std::array<double, 3> anchor{};
   std::array<double, 2> screenStart{};
   cryo::HeatSourceRect load;
   cryo::HeatRegionSpec region;
   bool moved{false};
+  std::optional<DieHandleDrag> dieHandle{};
+  bool wasDirty{false};
 };
 
 struct ViewportEditState {
@@ -65,6 +73,10 @@ bool selectViewportEditObject(ViewportEditState& state, const ViewportEditSelect
     const std::vector<cryo::HeatSourceRect>& sources,
     const std::vector<cryo::SourceBodySpec>& bodies, std::uint64_t revision);
 bool beginViewportEditDrag(ViewportEditState& state, const ViewportEditHit& hit,
+    const std::vector<cryo::HeatSourceRect>& sources,
+    const std::vector<cryo::SourceBodySpec>& bodies, std::uint64_t revision);
+/// A handle belongs to the already selected die and starts from its current inspector draft.
+bool beginSelectedDieHandleDrag(ViewportEditState& state, const ViewportEditHit& hit,
     const std::vector<cryo::HeatSourceRect>& sources,
     const std::vector<cryo::SourceBodySpec>& bodies, std::uint64_t revision);
 /// Translation is relative to the original grab point, preserving both the grab offset and

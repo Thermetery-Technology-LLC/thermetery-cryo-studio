@@ -94,14 +94,6 @@ CadRayHit pickCadSurfaces(const std::vector<CadSurfaceRef>& surfaces, const Vec3
   return best;
 }
 
-std::array<int, 2> loadFaceInPlaneAxes(std::int32_t dir) {
-  const int axis = (dir >= 0 && dir < 6) ? static_cast<int>(dir) / 2 : 2;
-  // D-E14-7: the two REMAINING world axes, ascending.
-  if (axis == 0) return {1, 2};
-  if (axis == 1) return {0, 2};
-  return {0, 1};
-}
-
 char worldAxisChar(int axis) { return axis == 1 ? 'y' : axis == 2 ? 'z' : 'x'; }
 
 Pick3dOwner cadPickOwner(const CadPlan& plan, std::size_t surfaceIndex,

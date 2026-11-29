@@ -145,10 +145,33 @@ bool beginViewportEditDrag(ViewportEditState& s, const ViewportEditHit& hit,
   return true;
 }
 
+bool beginSelectedDieHandleDrag(ViewportEditState& s, const ViewportEditHit& hit,
+    const std::vector<cryo::HeatSourceRect>& sources,
+    const std::vector<cryo::SourceBodySpec>& bodies, std::uint64_t revision) {
+  if (s.drag || hit.selection.region || s.selected != hit.selection || !finite(hit.point) ||
+      !viewportEditContextMatches(s, sources, bodies, s.revision, revision)) return false;
+  s.drag.emplace();
+  s.drag->anchor = hit.point;
+  s.drag->load = s.load;
+  s.drag->wasDirty = s.dirty;
+  return true;
+}
+
 bool moveViewportEditDrag(ViewportEditState& s, const CursorRay& ray,
     const std::array<std::array<double, 3>, 2>& bounds,
     const std::vector<cryo::SourceBodySpec>& bodies, bool pastDragThreshold) {
   if (!s.selected || !s.drag || !pastDragThreshold) return false;
+  if (s.drag->dieHandle) {
+    const auto& gesture = *s.drag->dieHandle;
+    const auto& start = s.drag->load;
+    const auto draft = dragDieHandle(gesture.plane, start, gesture.handle, s.drag->anchor, ray);
+    if (!draft) return false;
+    s.load = *draft;
+    s.drag->moved = true;
+    s.dirty = s.drag->wasDirty || s.load.x != start.x || s.load.y != start.y ||
+              s.load.w != start.w || s.load.d != start.d;
+    return true;
+  }
   const auto& p = *s.selected;
   const auto point = planeHit(ray, s.drag->anchor, p.dir);
   if (!point) return false;
@@ -179,8 +202,8 @@ void cancelViewportEditDrag(ViewportEditState& s) {
   if (!s.drag) return;
   s.load = s.drag->load;
   s.region = s.drag->region;
+  s.dirty = s.drag->wasDirty;
   s.drag.reset();
-  s.dirty = false;
 }
 
 std::string viewportEditDraftRefusal(const ViewportEditState& s,
@@ -209,7 +232,10 @@ bool finishViewportEditDrag(ViewportEditState& s, bool insideViewport, std::uint
     const std::array<std::array<double, 3>, 2>& bounds,
     const std::vector<cryo::SourceBodySpec>& bodies) {
   if (!s.drag) return false;
-  if (!insideViewport || revision != s.revision || !s.drag->moved) {
+  const bool unchangedDie = s.selected && !s.selected->region &&
+      s.load.x == s.drag->load.x && s.load.y == s.drag->load.y &&
+      s.load.w == s.drag->load.w && s.load.d == s.drag->load.d;
+  if (!insideViewport || revision != s.revision || !s.drag->moved || unchangedDie) {
     cancelViewportEditDrag(s);
     return false;
   }

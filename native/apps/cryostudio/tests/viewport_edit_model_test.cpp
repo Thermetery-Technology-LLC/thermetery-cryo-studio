@@ -50,6 +50,31 @@ int main() {
   check(hit && beginViewportEditDrag(s, *hit, sources, bodies, 10), "press starts selection drag");
   check(!finishViewportEditDrag(s, true, 10, bounds, bodies), "simple click selects without committing");
   check(s.selected.has_value() && !s.drag && !s.dirty, "simple click preserves selection only");
+  s.load.w = 0.012345678912345;
+  s.load.power = 33.7;
+  s.dirty = true;
+  const auto typed = s.load;
+  check(!beginSelectedDieHandleDrag(s, *hit, sources, bodies, 11),
+        "a stale handle cannot start from a replaced draft");
+  check(beginSelectedDieHandleDrag(s, *hit, sources, bodies, 10) && s.drag->load.w == typed.w,
+        "a handle starts from precise typed values");
+  s.load.w += 0.002;
+  s.drag->moved = true;
+  check(syncViewportEditSelection(s, sources, bodies, 10) && s.load.w == typed.w + 0.002 &&
+        sources[0].w == load.w, "the inspector reads the live drag width without a document write");
+  cancelViewportEditDrag(s);
+  check(!s.drag && s.dirty && s.load.w == typed.w && s.load.power == typed.power,
+        "cancelling a handle restores unapplied typed edits");
+  (void)beginSelectedDieHandleDrag(s, *hit, sources, bodies, 10);
+  s.drag->moved = true;
+  check(!finishViewportEditDrag(s, true, 10, bounds, bodies) && s.dirty && s.load.w == typed.w,
+        "a handle returning to its original size leaves the typed draft pending");
+  (void)beginSelectedDieHandleDrag(s, *hit, sources, bodies, 10);
+  s.load.w += 0.002;
+  s.drag->moved = true;
+  check(finishViewportEditDrag(s, true, 10, bounds, bodies) &&
+        !finishViewportEditDrag(s, true, 10, bounds, bodies) && s.load.power == typed.power,
+        "a changed handle returns one commit and preserves unrelated typed fields");
   (void)beginViewportEditDrag(s, *hit, sources, bodies, 10);
   const bool releaseMoved = viewportEditPointerMoved({100, 100}, {120, 100}, 6);
   (void)moveViewportEditDrag(s, {{0.027, 0.024, -1}, {0, 0, 1}}, bounds, bodies, releaseMoved);
