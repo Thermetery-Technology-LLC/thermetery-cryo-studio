@@ -26,6 +26,7 @@ struct ViewportEditHit {
 struct DieHandleDrag {
   DieHandle handle;
   DieHandlePlane plane;
+  std::optional<double> snapSpacing{};  // captured at press, in metres
 };
 
 struct ViewportEditDrag {

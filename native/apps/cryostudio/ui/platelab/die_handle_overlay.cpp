@@ -1,8 +1,10 @@
 #include "ui/platelab/die_handle_overlay.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 #include "ui/ui_scale.hpp"
 
@@ -109,6 +111,44 @@ std::optional<DieHandleHit> hitDieHandle(const DieHandleOverlay& overlay, ImVec2
   return std::nullopt;
 }
 
+void drawDieSnapControls(bool& enabled, double& spacingMetres) {
+  ImGui::PushID("die_snap");
+  const float available = ImGui::GetContentRegionAvail().x;
+  constexpr char toggle[] = "Snap to grid";
+  constexpr char label[] = "Spacing (mm)";
+  const auto& style = ImGui::GetStyle();
+  const float font = ImGui::GetFontSize();
+  const float labelWidth = ImGui::CalcTextSize(label).x + style.ItemInnerSpacing.x;
+  const float inputWidth = 6 * font;
+  const float toggleWidth = ImGui::GetFrameHeight() + style.ItemInnerSpacing.x + ImGui::CalcTextSize(toggle).x;
+  ImGui::Checkbox(toggle, &enabled);
+  ImGui::SetItemTooltip("Snap die offsets and dragged edges to the face grid. Clear for free dragging.");
+  if (toggleWidth + style.ItemSpacing.x + inputWidth + labelWidth <= available)
+    ImGui::SameLine();
+  const bool labelAbove = available < 3 * font + labelWidth;
+  if (labelAbove) ImGui::TextUnformatted(label);
+  ImGui::SetNextItemWidth(std::max(1.0f, std::min(inputWidth, available - (labelAbove ? 0 : labelWidth))));
+
+  // ImGui retains the editing buffer through deactivation. Format from the last committed
+  // spacing each frame so a partial exponent, Escape, or an invalid entry leaves it intact.
+  char text[64]{};
+  const auto display = std::to_chars(text, text + sizeof(text) - 1, spacingMetres * 1000.0);
+  *display.ptr = '\0';
+  const bool entered = ImGui::InputText(labelAbove ? "###spacing" : "Spacing (mm)###spacing", text, sizeof(text),
+      ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_EnterReturnsTrue);
+  const bool finished = ImGui::IsItemDeactivatedAfterEdit();
+  if (entered || finished || ImGui::IsItemActive()) {
+    char* end = nullptr;
+    const double metres = std::strtod(text, &end) / 1000.0;
+    if (end != text && *end == '\0' && std::isfinite(metres) && metres > 0) {
+      if (entered || finished) spacingMetres = metres;
+    } else if (ImGui::IsItemActive()) {
+      ImGui::SetTooltip("Enter a positive, finite spacing in millimeters.");
+    }
+  }
+  ImGui::PopID();
+}
+
 void drawDieHandles(const DieHandleOverlay& overlay, const cryo::HeatSourceRect& load,
     std::optional<DieHandle> hovered, std::optional<DieHandle> active) {
   auto* draw = ImGui::GetWindowDrawList();
@@ -154,4 +194,44 @@ void drawDieHandles(const DieHandleOverlay& overlay, const cryo::HeatSourceRect&
   draw->PopClipRect();
 }
 
+void drawDieSnapGrid(const OrbitCamera& camera, int renderWidth, int renderHeight,
+    ImVec2 imagePosition, ImVec2 imageSize, const DieHandlePlane& plane, double spacing) {
+  if (!(spacing > 0) || !std::isfinite(spacing) || renderWidth <= 0 || renderHeight <= 0) return;
+  const auto project = [&](const std::array<double, 2>& offsets) -> std::optional<ImVec2> {
+    auto world = plane.origin;
+    for (int axis = 0; axis < 2; ++axis) world[plane.axes[axis]] += offsets[axis];
+    const auto p = projectScreenPoint(camera, world, renderWidth, renderHeight);
+    if (!p.ok) return std::nullopt;
+    return ImVec2{imagePosition.x + static_cast<float>(p.sx / renderWidth * imageSize.x),
+                  imagePosition.y + static_cast<float>(p.sy / renderHeight * imageSize.y)};
+  };
+  // At fine pitches draw only integer multiples of the snap spacing. Use screen-space
+  // separation perpendicular to each family of lines so an oblique face stays readable.
+  auto* draw = ImGui::GetWindowDrawList();
+  for (int axis = 0; axis < 2; ++axis) {
+    auto across = plane.minOffset;
+    across[axis] = plane.maxOffset[axis];
+    auto along = plane.minOffset;
+    along[1 - axis] = plane.maxOffset[1 - axis];
+    const auto a = project(plane.minOffset), b = project(across), c = project(along);
+    if (!a || !b || !c) continue;
+    const double dx = c->x - a->x, dy = c->y - a->y;
+    const double separation = std::abs(dx * (b->y - a->y) - dy * (b->x - a->x)) / std::hypot(dx, dy);
+    if (!std::isfinite(separation) || separation < 4 * uiScale()) continue;
+    const double span = plane.maxOffset[axis] - plane.minOffset[axis];
+    const double maxLines = std::min(128.0, separation / (4 * uiScale()));
+    const double stride = std::max(1.0, std::ceil((span / maxLines) / spacing));
+    const double pitch = spacing * stride;
+    if (!std::isfinite(pitch)) continue;
+    const double first = std::ceil(plane.minOffset[axis] / pitch);
+    for (int line = 0; line <= 128; ++line) {
+      const double offset = (first + line) * pitch;
+      if (offset > plane.maxOffset[axis]) break;
+      auto from = plane.minOffset, to = plane.maxOffset;
+      from[axis] = to[axis] = offset;
+      const auto start = project(from), end = project(to);
+      if (start && end) draw->AddLine(*start, *end, IM_COL32(132, 192, 209, 66));
+    }
+  }
+}
 }  // namespace cryostudio::ui

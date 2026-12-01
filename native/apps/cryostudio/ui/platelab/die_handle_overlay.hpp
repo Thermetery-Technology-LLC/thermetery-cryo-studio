@@ -32,6 +32,10 @@ struct DieHandleOverlay {
 DieHandleOverlay layoutDieHandles(const OrbitCamera& camera, int renderWidth, int renderHeight,
     ImVec2 imagePosition, ImVec2 imageSize, const DieHandlePlane& plane, const cryo::HeatSourceRect& load);
 std::optional<DieHandleHit> hitDieHandle(const DieHandleOverlay& overlay, ImVec2 mouse);
+void drawDieSnapGrid(const OrbitCamera& camera, int renderWidth, int renderHeight,
+    ImVec2 imagePosition, ImVec2 imageSize, const DieHandlePlane& plane, double spacing);
+/// Editor controls use millimeters on screen and store grid spacing in metres.
+void drawDieSnapControls(bool& enabled, double& spacingMetres);
 void drawDieHandles(const DieHandleOverlay& overlay, const cryo::HeatSourceRect& load,
     std::optional<DieHandle> hovered, std::optional<DieHandle> active);
 

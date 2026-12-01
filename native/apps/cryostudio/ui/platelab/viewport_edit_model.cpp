@@ -164,7 +164,8 @@ bool moveViewportEditDrag(ViewportEditState& s, const CursorRay& ray,
   if (s.drag->dieHandle) {
     const auto& gesture = *s.drag->dieHandle;
     const auto& start = s.drag->load;
-    const auto draft = dragDieHandle(gesture.plane, start, gesture.handle, s.drag->anchor, ray);
+    const auto draft = dragDieHandle(gesture.plane, start, gesture.handle, s.drag->anchor, ray,
+                                     gesture.snapSpacing);
     if (!draft) return false;
     s.load = *draft;
     s.drag->moved = true;

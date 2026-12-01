@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "cryo/plate/adaptive_plate.hpp"
 #include "ui/platelab/pick3d_model.hpp"
@@ -32,19 +33,48 @@ double remaining(double edge, double used) {
   return used + result > edge ? std::nextafter(result, 0.0) : result;
 }
 
-void dragAxis(bool move, int edge, double delta, double lo, double hi, double& pos, double& size) {
-  if (delta == 0.0 || (!move && edge == 0)) return;
-  if (move) {
-    pos = std::clamp(pos + delta, lo, std::max(lo, remaining(hi, size)));
-    return;
+std::optional<double> nearestGridLine(double requested, double lo, double hi, double spacing) {
+  if (lo > hi) return std::nullopt;
+  const double bounded = std::clamp(requested, lo, hi);
+  // fmod works even when the grid index would overflow a double or an integer.
+  const double remainder = std::fmod(bounded, spacing);
+  const double lower = bounded - remainder;
+  const double upper = lower + spacing;
+  // Projecting the cursor onto the face can place an exact half-step a few ULPs low.
+  // Resolve midpoint ties toward the higher plate-local coordinate.
+  const double tieTolerance = 8.0 * std::numeric_limits<double>::epsilon() * std::abs(bounded);
+  const bool preferUpper = remainder > 0.0 && remainder >= (spacing - remainder) - tieTolerance;
+  const std::array<double, 2> candidates = preferUpper
+      ? std::array{upper, lower} : std::array{lower, upper};
+  for (double line : candidates) {
+    // A legal end such as 0.3 - 0.2 can differ from the grid's 0.1 by a few ULPs.
+    const double tolerance = 8.0 * std::numeric_limits<double>::epsilon() * std::abs(line);
+    if (std::isfinite(line) && line >= lo - tolerance && line <= hi + tolerance)
+      return std::clamp(line, lo, hi);
   }
+  return std::nullopt;
+}
+
+void dragAxis(bool move, int edge, double delta, double lo, double hi, double& pos, double& size,
+              std::optional<double> spacing) {
+  if ((!spacing && delta == 0.0) || (!move && edge == 0)) return;
   // Keep the opposite edge fixed when dragging through it. The mouse affordance stops at
   // one micron; a smaller pre-existing footprint can still be translated or enlarged.
   const double minimumSize = std::min(size, 1e-6);
-  if (edge < 0) {
+  if (move || edge < 0) {
     const double fixed = pos + size;
-    pos = std::clamp(pos + delta, lo, std::max(lo, remaining(fixed, minimumSize)));
-    size = remaining(fixed, pos);
+    const double limit = std::max(lo, move ? remaining(hi, size) : remaining(fixed, minimumSize));
+    const double requested = pos + delta;
+    const double next = spacing
+        ? nearestGridLine(requested, lo, limit, *spacing).value_or(pos)
+        : std::clamp(requested, lo, limit);
+    if (!move && (!spacing || next != pos)) size = remaining(fixed, next);
+    pos = next;
+  } else if (spacing) {
+    const double fixed = pos;
+    const double end = fixed + size;
+    const auto next = nearestGridLine(end + delta, fixed + minimumSize, hi, *spacing);
+    if (next && *next != end) size = std::max(minimumSize, remaining(*next, fixed));
   } else {
     size = std::clamp(size + delta, minimumSize, std::max(minimumSize, remaining(hi, pos)));
   }
@@ -101,16 +131,20 @@ std::optional<std::array<double, 3>> dieHandlePlaneHit(const DieHandlePlane& pla
 
 std::optional<cryo::HeatSourceRect> dragDieHandle(const DieHandlePlane& plane,
     const cryo::HeatSourceRect& start, DieHandle handle, const std::array<double, 3>& grab,
-    const CursorRay& current) {
+    const CursorRay& current, std::optional<double> snapSpacing) {
+  if (snapSpacing && (!std::isfinite(*snapSpacing) || *snapSpacing <= 0.0)) return std::nullopt;
   const auto hit = dieHandlePlaneHit(plane, current);
   if (!hit) return std::nullopt;
   const auto edge = edges(handle);
   const double du = (*hit)[plane.axes[0]] - grab[plane.axes[0]];
   const double dv = (*hit)[plane.axes[1]] - grab[plane.axes[1]];
   if (!std::isfinite(du) || !std::isfinite(dv)) return std::nullopt;
+  const bool move = handle == DieHandle::Move;
+  if ((du == 0.0 || (!move && edge[0] == 0)) && (dv == 0.0 || (!move && edge[1] == 0)))
+    return start;
   auto draft = start;
-  dragAxis(handle == DieHandle::Move, edge[0], du, plane.minOffset[0], plane.maxOffset[0], draft.x, draft.w);
-  dragAxis(handle == DieHandle::Move, edge[1], dv, plane.minOffset[1], plane.maxOffset[1], draft.y, draft.d);
+  dragAxis(move, edge[0], du, plane.minOffset[0], plane.maxOffset[0], draft.x, draft.w, snapSpacing);
+  dragAxis(move, edge[1], dv, plane.minOffset[1], plane.maxOffset[1], draft.y, draft.d, snapSpacing);
   return draft;
 }
 

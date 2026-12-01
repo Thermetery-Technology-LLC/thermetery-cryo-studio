@@ -23,8 +23,10 @@ std::array<double, 3> dieHandlePoint(const DieHandlePlane& plane, const cryo::He
 std::optional<std::array<double, 3>> dieHandlePlaneHit(const DieHandlePlane& plane, const CursorRay& ray);
 /// Compute a new draft from the original load and mouse-down hit, so sampling rate and the
 /// off-center grab inside a handle's screen-space target do not affect its dimensions.
+/// When supplied, snapSpacing is in metres from the plate-local face datum. Move snaps
+/// the footprint's minimum corner; a resize snaps only the edges controlled by its handle.
 std::optional<cryo::HeatSourceRect> dragDieHandle(const DieHandlePlane& plane,
     const cryo::HeatSourceRect& start, DieHandle handle, const std::array<double, 3>& grab,
-    const CursorRay& current);
+    const CursorRay& current, std::optional<double> snapSpacing = std::nullopt);
 
 }  // namespace cryostudio::ui

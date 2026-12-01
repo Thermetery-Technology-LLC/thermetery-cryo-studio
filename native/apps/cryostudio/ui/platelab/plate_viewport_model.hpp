@@ -147,6 +147,8 @@ struct PlateViewportState {
   double renderScale{1.0};
   PlateRulerState ruler;
   ViewportEditState directEdit;
+  bool dieSnapEnabled{false};
+  double dieSnapSpacing{0.001};  // session preference, in metres
   // Body edits remain local to the inspector until Apply.
   std::optional<uint64_t> bodyDraftRevision;
   std::optional<uint64_t> contextRevision;

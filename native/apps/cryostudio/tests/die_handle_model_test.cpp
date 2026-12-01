@@ -59,6 +59,16 @@ int main() {
             "move or resize from original pointer, opposite edge fixed");
       check(next && next->face==die.face && next->label==die.label && next->power==die.power &&
             next->contactResistance==die.contactResistance, "preserve source metadata during preview");
+
+      const auto snapped = dragDieHandle(*plane, die, grip.handle, grab,
+                                         rayAt(*plane, grab, 0.0013, -0.0012), 0.0025);
+      const double left = move || grip.u < 0 ? 0.0075 : die.x;
+      const double bottom = move || grip.v < 0 ? 0.005 : die.y;
+      const double right = move ? left + die.w : grip.u > 0 ? 0.025 : die.x + die.w;
+      const double top = move ? bottom + die.d : grip.v > 0 ? 0.0175 : die.y + die.d;
+      check(snapped && close(snapped->x, left) && close(snapped->y, bottom) &&
+            close(snapped->x + snapped->w, right) && close(snapped->y + snapped->d, top),
+            "each handle snaps its controlled plate-local coordinates on all six faces");
     }
   }
 
@@ -78,7 +88,40 @@ int main() {
   next=dragDieHandle(*plane,die,DieHandle::MinUMaxV,grab,rayAt(*plane,grab,1,-1));
   check(next && next->w>0 && next->d>0 && close(next->x+next->w,die.x+die.w) && next->y==die.y,
         "crossing opposite edges keeps the fixed boundaries and positive sizes");
+
+  const auto drag = [&](DieHandle handle, double du, double dv, double spacing) {
+    return dragDieHandle(*plane, die, handle, grab, rayAt(*plane, grab, du, dv), spacing);
+  };
+  next = drag(DieHandle::Move, 1, -1, 0.0025);
+  check(next && close(next->x, 0.0075) && close(next->y, 0.005) &&
+        next->w == die.w && next->d == die.d,
+        "off-grid IHS limits choose nearest feasible plate-anchored line");
+  next = drag(DieHandle::MaxUMaxV, 1, 1, 0.0025);
+  check(next && close(next->x + next->w, 0.025) && close(next->y + next->d, 0.0225),
+        "off-grid outer boundaries only admit interior grid lines");
+  next = drag(DieHandle::MinUMaxV, 1, -1, 0.0025);
+  check(next && close(next->x, 0.0225) && close(next->x + next->w, die.x + die.w) &&
+        close(next->y + next->d, 0.0075) && next->y == die.y,
+        "crossing opposite sides on a grid keeps positive size and fixed edges");
+  next = drag(DieHandle::Move, 0.00125, 0, 0.0025);
+  check(next && close(next->x, 0.0075) && close(next->y, 0.005),
+        "midpoint ties round upward and a horizontal move aligns both offsets");
+  next = drag(DieHandle::Move, 0, 0, 0.0025);
+  check(next && next->x == die.x && next->y == die.y && next->w == die.w && next->d == die.d,
+        "return to press position restores original off-grid coordinates exactly");
+  next = drag(DieHandle::MinU, 0, 0.003, 0.0025);
+  check(next && next->x == die.x && next->w == die.w && next->y == die.y && next->d == die.d,
+        "perpendicular movement alone cannot resize an edge");
+  next = drag(DieHandle::MaxUMinV, 1, -1, 0.050);
+  check(next && next->x == die.x && next->w == die.w && next->y == die.y && next->d == die.d,
+        "coarse grid with no legal lines preserves the original footprint");
+  next = drag(DieHandle::Move, 1, 1, std::numeric_limits<double>::denorm_min());
+  check(next && close(next->x, 0.008) && close(next->y, 0.012),
+        "very fine grid does not overflow its grid indices");
   const auto invalid=std::numeric_limits<double>::quiet_NaN();
+  check(!drag(DieHandle::Move, 0.001, 0, invalid) &&
+        !drag(DieHandle::Move, 0.001, 0, 0) && !drag(DieHandle::Move, 0.001, 0, -0.001),
+        "invalid enabled spacing is rejected");
   check(!dragDieHandle(*plane,die,DieHandle::Move,grab,{grab,{1,0,0}}), "edge-on ray");
   check(!dragDieHandle(*plane,die,DieHandle::Move,grab,{{0,0,1},{0,0,1}}), "plane behind pointer");
   check(!dragDieHandle(*plane,die,DieHandle::Move,{invalid,0,0},rayAt(*plane,grab,0,0)), "malformed grab");

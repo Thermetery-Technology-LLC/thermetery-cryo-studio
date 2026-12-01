@@ -1149,6 +1149,8 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
     }
     ImGui::TextWrapped("%s", state.panTool ? "Drag to pan. Right-drag to orbit." :
                        state.editor.message.empty() ? hint : state.editor.message.c_str());
+    if (cadPreview && authoringAvailable && deps.updateLoad && state.editor.tool == PlacementTool::Orbit)
+      drawDieSnapControls(state.dieSnapEnabled, state.dieSnapSpacing);
   }
   if (mode >= 2 && !deps.renderSurface && !deps.surfaceUnavailableReason.empty())
     ImGui::TextWrapped("GPU preview unavailable; using CPU: %s", deps.surfaceUnavailableReason.c_str());
@@ -1406,6 +1408,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
         }
         auto& edit = state.directEdit;
         const bool canEdit = !armed && !rulerArmed && (deps.updateLoad || deps.updateRegion);
+        const auto snapSpacing = state.dieSnapEnabled ? std::optional{state.dieSnapSpacing} : std::nullopt;
         const auto selectedDiePlane = [&]() -> std::optional<DieHandlePlane> {
           if (!canEdit || !cadPreview || !deps.updateLoad || !edit.selected || edit.selected->region ||
               state.panTool) return std::nullopt;
@@ -1449,7 +1452,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
                 const auto grab = dieHandlePlaneHit(*plane, ray);
                 if (grab && beginSelectedDieHandleDrag(edit, {*edit.selected, *grab, 0.0},
                                                       sources, bodies, geometry.inputRevision)) {
-                  edit.drag->dieHandle = DieHandleDrag{handle->handle, *plane};
+                  edit.drag->dieHandle = DieHandleDrag{handle->handle, *plane, snapSpacing};
                   edit.drag->screenStart = navigationPosition;
                   leftToolCapturedThisFrame = true;
                 }
@@ -1477,6 +1480,12 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
               state.selectedBodyId.reset();
               if (deps.selectComponent) deps.selectComponent(std::nullopt);
               if (selectPress) {
+                // A direct drag inside the die uses the same grid and the actual picked
+                // surface plane. Free dragging keeps the existing translation behavior.
+                if (snapSpacing && !hit->selection.region) {
+                  if (const auto plane = selectedDiePlane())
+                    edit.drag->dieHandle = DieHandleDrag{DieHandle::Move, *plane, snapSpacing};
+                }
                 edit.drag->screenStart = navigationPosition;
                 leftToolCapturedThisFrame = true;
               } else edit.drag.reset();
@@ -1528,6 +1537,10 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
         }
         imgDl->PushClipRect(imagePosition,
             ImVec2(imagePosition.x + size.x, imagePosition.y + size.y), true);
+        const auto gripPlane = selectedDiePlane();
+        if (gripPlane && snapSpacing)
+          drawDieSnapGrid(*placementCamera, renderWidth, renderHeight, imagePosition, size,
+                          *gripPlane, *snapSpacing);
         const bool drawDraft = edit.dirty &&
             viewportEditDraftRefusal(edit, *geometry.bounds, bodies).empty();
         for (const auto& quad : cache.placementQuadCache) {
@@ -1628,8 +1641,8 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
             }
           }
         }
-        if (const auto plane = selectedDiePlane()) {
-          const auto overlay = dieOverlay(*plane);
+        if (gripPlane) {
+          const auto overlay = dieOverlay(*gripPlane);
           const auto hoveredHandle = canvasHovered && !ImGui::GetIO().KeyShift
               ? hitDieHandle(overlay, ImGui::GetMousePos()) : std::nullopt;
           const auto activeHandle = edit.drag ? std::optional{edit.drag->dieHandle
