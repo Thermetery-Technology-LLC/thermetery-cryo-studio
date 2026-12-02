@@ -26,6 +26,7 @@
 #include <sstream>
 #include "cryo/app/app_state.hpp"  // AppState (the waterblock preset app-path assembly)
 #include "cryo/app/loadmap.hpp"    // applyPreset / PresetApplication (E8β meshed-preset app path)
+#include "cryo/plate/channels/singlePhase/liquidTable.hpp"
 #include "cryo/plate/channels/singlePhase/warnings.hpp"  // spBoilingOnset / spHighExitDt (E15/M0 remap case)
 #include "cryo/plate/channels/supercritical/scTable.hpp"
 #include "cryo/plate/simulate.hpp"
@@ -573,6 +574,74 @@ void checkSinglePhaseAppPath() {
         }
       }
     }
+  }
+}
+
+void checkTransientWaterTecAppPath() {
+  cryo::app::AppState st;
+  st.loadPlateDesignPreset("waterblock");
+  st.plate.voxelSize = 0.001;
+  st.plate.material = cryo::PlateMaterial{"copper", 390, 8960.0, 385.0};
+  auto& die = st.plate.load.sources.front();
+  die.power = 20;
+  die.tec = cryo::TecStageSpec{57, 66, 6.4, 14.4, 300, 3, std::nullopt};
+  auto rig = st.plateInput();
+  check(rig && rig->channels && rig->channels->inletTemperature && rig->load.sources.front().tec,
+        "water TEC: preset assembles the authored module and water inlet");
+  if (!rig || !rig->channels || !rig->channels->inletTemperature) return;
+  cryo::plate::TransientInput input;
+  input.plate = *rig;
+  input.profiles = {{"die", cryo::plate::stepProfile(20, 25, 1.0)}};
+
+  // At low flow the heat load determines the table span. Compare the same 60 W pulse with
+  // the module switched on and removed, then ensure the sizing probe did not change the input.
+  auto sizing = input;
+  sizing.plate.channels->mdotTotal = 0.001;
+  sizing.plate.hAmbient = 50;
+  sizing.plate.Tambient = 295;
+  sizing.profiles.front().profile = cryo::plate::stepProfile(20, 60, 1.0);
+  auto props = cryo::makeCoolPropBackend();
+  auto prep = cryostudio::prepareTransientPlateRun(*props, sizing, nullptr);
+  sizing.plate.load.sources.front().tec.reset();
+  auto passive = cryostudio::prepareTransientPlateRun(*props, sizing, nullptr);
+  check(prep.liquidTable && passive.liquidTable &&
+            prep.liquidTable->T.back() > passive.liquidTable->T.back() + 1.0 &&
+            passive.liquidTable->T.back() > *rig->channels->inletTemperature + 20.0 &&
+            prep.liquidTable->T.front() <= *sizing.plate.Tambient && !prep.liquidTable->saturationByPressure.empty() &&
+            std::abs(cryo::plate::LiquidInterp(*prep.liquidTable).TfromH(prep.input.channels->inletEnthalpy) -
+                     *rig->channels->inletTemperature) < 0.05 &&
+            prep.input.load.sources.front().power == 20 && prep.input.load.sources.front().tec,
+        "water TEC prep sizes liquid properties for the pulse plus electrical input and preserves the seed");
+
+  // Send the original preset inlet and untouched program through the UI's worker mailbox. The
+  // worker owns the actual CoolProp table and must retain it with the job for subsequent steps.
+  cryostudio::SolverThread solver;
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 184};
+  cryo::plate::TransientSpec spec;
+  spec.durationS = 2;
+  spec.step.dtMaxS = 1;
+  solver.submitTransient(input, spec, token);
+  std::optional<cryostudio::SolverThread::TransientDone> done;
+  for (int i = 0; i < 20000 && !done; ++i) {
+    done = solver.takeTransientResult();
+    if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(done && done->token == token && done->result && done->result->ok,
+        "water TEC: worker completed the prescribed-inlet transient on the generated waterblock");
+  if (!done || !done->result || !done->result->ok) {
+    if (done && done->result) std::fprintf(stderr, "water TEC worker: %s\n", done->result->error.value_or("").c_str());
+    return;
+  }
+  const auto& run = *done->result;
+  check(run.timeS.size() == 3 && run.timeS.back() == 2 && run.lastStep.channels &&
+            run.lastStep.channels->converged && run.lastStep.tecStages && run.lastStep.tecStages->size() == 1 &&
+            run.lastStep.tecStages->front().Qc == 25 && run.energyLedger.size() == run.timeS.size(),
+        "water TEC: worker result contains final water, scheduled die and active module quantities");
+  if (run.energyLedger.size() == 3) {
+    const auto& end = run.energyLedger.back();
+    check(end.tecElectricalW && end.waterEnthalpyGainW && *end.waterEnthalpyGainW > 0 &&
+              std::abs(end.qInW - (25 + *end.tecElectricalW)) < 0.01 && end.relError < 0.01,
+          "water TEC: worker's last interval balances payload and electrical input with water and storage");
   }
 }
 
@@ -1563,7 +1632,41 @@ void checkPlatePublicationCancellation() {
 }
 }  // namespace
 
+void checkWorkerDeviceSelection() {
+  using cryo::conduction::BackendPreference;
+  cryostudio::SolverThread worker;
+  const std::string first(32, 'f');
+  const std::string second(32, 'e');
+  const auto take = [&] {
+    for (int attempt = 0; attempt < 2000; ++attempt) {
+      if (auto done = worker.takePlateAutoResult()) return done->result;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return std::shared_ptr<const cryo::PlateSimResult>{};
+  };
+
+  worker.setBackendPreference(BackendPreference::Gpu, first);
+  worker.submitPlateAuto(sampleInput());
+  // Selecting B immediately after submitting A exercises the same race on a queued or active job.
+  worker.setBackendPreference(BackendPreference::Gpu, second);
+  const auto a = take();
+  check(a && a->ok && worker.engineDescription().starts_with("cpu") &&
+        worker.engineDescription().find(first) != std::string::npos,
+        "a queued solve keeps its explicit GPU and reports that device's CPU fallback");
+  worker.submitPlateAuto(sampleInput());
+  worker.setBackendPreference(BackendPreference::Cpu);
+  const auto b = take();
+  check(b && b->ok && worker.engineDescription().find(second) != std::string::npos,
+        "switching device while GPU mode stays on invalidates the worker's cached backend");
+  worker.submitPlateAuto(sampleInput());
+  const auto cpu = take();
+  const auto desc = worker.engineDescription();
+  check(cpu && cpu->ok && desc.starts_with("cpu") && desc.find("gpu unavailable") == std::string::npos,
+        "selecting CPU clears the previous GPU fallback for the next solve");
+}
+
 int main() {
+  checkWorkerDeviceSelection();
   {
     auto input=sampleInput();
     cryo::DiscretizationSpec policy;policy.mode=cryo::DiscretizationMode::Adaptive;
@@ -1695,6 +1798,7 @@ int main() {
   checkDiscretizationBeforeProperties();
   checkSupercriticalAppPath();  // review contracts#1 — the native app phase-dispatch gap
   checkSinglePhaseAppPath();    // the δ-final deferred BLOCKER — native sp app-path wiring
+  checkTransientWaterTecAppPath();
   checkCoolantPrepAndRemap();   // E15/M0 — the authored-fluid prep + the dome-less warning remap
   checkBodyPowerTableSpan();    // E14 — body (component die) watts size the sp/sc tables
   checkBathAppPath();           // cap-review MAJOR 1 — native bath app-path SatTable wiring

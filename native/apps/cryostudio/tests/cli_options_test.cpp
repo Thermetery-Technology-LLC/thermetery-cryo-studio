@@ -45,9 +45,34 @@ int main() {
     check(!o.frameLimited && o.frames == 0, "default frame mode");
     check(o.stateDir.empty(), "default state directory has no override");
     check(o.camAz == 35.0 && o.camEl == 33.0, "default camera");
-    check(o.plateBackend.empty() && o.view3d == 0, "default plate options");
+    check(o.plateBackend.empty() && o.plateDevice.empty() && !o.listPlateDevices && o.view3d == 0,
+          "default plate options");
     check(o.cpuThreads == 0 && o.parseError.empty(), "CPU solver width defaults to auto");
     check(o.ws.wsCamera == "default" && !o.ws.anyHeadless(), "default workshop options");
+  }
+  {
+    const auto target = parse({"cryostudio", "--run-plate", "--plate-solve-for", "module:die:85"});
+    check(target.plateSolveFor && target.plateSolveFor->label == "module:die" &&
+              target.plateSolveFor->junctionC == 85.0, "plain plate run accepts a labeled power target");
+    for (const char* bad : {"die", ":85", "die:", "die:85K", "die:nan", "die:-273.15"}) {
+      check(!parse({"cryostudio", "--plate-solve-for", bad}).parseError.empty(),
+            "invalid inverse temperature is refused");
+    }
+    check(!parse({"cryostudio", "--plate-solve-for"}).parseError.empty(), "missing power target refused");
+  }
+  {
+    const char* id = "ABCDEF00000000001234567890abcdef";
+    const auto selected = parse({"cryostudio", "--plate-device", id});
+    check(selected.parseError.empty() && selected.plateBackend == "gpu" &&
+              selected.plateDevice == "abcdef00000000001234567890abcdef",
+          "a device ID requests GPU and normalizes hex case");
+    check(!parse({"cryostudio", "--plate-backend", "cpu", "--plate-device", id}).parseError.empty() &&
+              !parse({"cryostudio", "--plate-device", id, "--plate-backend", "cpu"}).parseError.empty(),
+          "CPU and a specific GPU conflict in either order");
+    check(!parse({"cryostudio", "--plate-device"}).parseError.empty() &&
+              !parse({"cryostudio", "--plate-device", "wrong"}).parseError.empty(),
+          "a missing or malformed device ID is rejected");
+    check(parse({"cryostudio", "--list-plate-devices"}).listPlateDevices, "device listing parses");
   }
 
   {

@@ -213,12 +213,31 @@ CoolantTableBuild buildIncompTable(PropsAPI& props, const CoolantFluidSpec& spec
 }  // namespace
 
 CoolantTableBuild buildCoolantTable(PropsAPI& props, const CoolantFluidSpec& spec, double pressure,
-                                    double tLo, double tHi) {
+                                    double tLo, double tHi, bool localSaturation) {
   switch (spec.kind) {
     case CoolantFluidKind::CoolProp: {
       CoolantTableBuild out;
       out.domeless = false;
       out.table = buildHeosLiquidTable(props, spec.name, tLo, tHi, pressure);
+      if (out.table && localSaturation) {
+        // The channel refuses pressures below its floor. Cap the sampling range
+        // at the fluid's EOS minimum; a march leaving this band also refuses.
+        try {
+          const double low = std::max(SP_PRESSURE_FLOOR_FRACTION * pressure, props.Pmin(spec.name));
+          if (!(low < pressure)) throw PropsError("no valid pressure interval");
+          constexpr int intervals = 32;
+          for (int i = 0; i <= intervals; ++i) {
+            const double p = i == intervals ? pressure : low + (pressure - low) * i / intervals;
+            const double t = props.TbubbleAtP(spec.name, p);
+            if (!(t > 0 && std::isfinite(t))) throw PropsError("invalid bubble-point temperature");
+            out.table->saturationByPressure.push_back({p, t});
+          }
+        } catch (const std::exception& e) {
+          out.table.reset();
+          out.warnings.push_back(make("SP_PROPS_RANGE", WarningSeverity::Critical,
+            "Could not obtain local saturation temperatures for " + spec.name + ". " + e.what()));
+        }
+      }
       return out;
     }
     case CoolantFluidKind::Incomp: return buildIncompTable(props, spec, pressure, tLo, tHi);

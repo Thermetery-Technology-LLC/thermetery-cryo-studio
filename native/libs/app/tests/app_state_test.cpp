@@ -3385,13 +3385,10 @@ void beginRunPlateChargeInverseAssembly() {
   }
 }
 
-// ---- beginRunPlate coupled-routing decision (v0.5 D-V5-2, MINOR-3 v0.5 review) --------------
-// The native twin of plateSlice.test.ts's coupled-routing test. A From-cycle flooded-pool
-// solve-for is bound by the attached cycle, so beginRunPlate re-solves the CYCLE at each candidate
-// load: it attaches coupledCycleSpec (the compiled graph + ambient, exactly beginRunCycle's spec)
-// and commandedChargeKg (grams/1000 off the loops[0] compressor, via commandedChargeKgForColdLoop).
-// The web mirror was the only automated gate on this routing decision — ctest now covers it
-// directly. Uses the real r290-chiller-1kw demo so compileGraph is genuine (no hand-assembled spec).
+void seedChillerGraph(AppState& s, bool thermalEvaporator);
+
+// From-cycle power searches carry the live compiled graph and ambient. Flooded-pool runs
+// also carry the charge of the cold loop's compressor when it is specified.
 void beginRunPlateCoupledRouting() {
   const auto withMesh = [](AppState& s) {
     auto mesh = std::make_shared<TriangleMesh>();
@@ -3428,8 +3425,8 @@ void beginRunPlateCoupledRouting() {
     s.plate.wettedMode = WettedMode::FloodedPool;
     s.plate.channels.source = ChannelsSource::FromCycle;
     s.plate.solveFor = SolveForUiState{true, "die", 358.15};
-    s.cycleResult = solvedCycle();
     s.setAmbient(300.0, 0.5);
+    s.cycleResult = solvedCycle();
     s.engineReady({});
   };
 
@@ -3477,14 +3474,19 @@ void beginRunPlateCoupledRouting() {
     check(req && req->input.flooded.has_value() && !req->coupledCycleSpec.has_value(),
           "coupled routing: a manual pool source is NOT rerouted to the coupled engine");
   }
-  // Negated conjunct — not a flooded pool (e.g. all-except-base): no pool spec, no coupled routing.
+  // A thermal chiller lacks a direct-expansion cold plate whose load could be searched.
   {
     AppState s;
     configure(s, 500.0);
+    seedChillerGraph(s, true);
     s.plate.wettedMode = WettedMode::AllExceptBase;
+    check(s.platePowerSearchUsesCycle() && !s.beginRunPlate() && s.plate.result &&
+              !s.plate.result->ok && !s.plate.result->solveForResult && !s.plate.running,
+          "coupled routing: a thermal evaporator cannot silently run a fixed-temperature power search");
+    s.plate.tcoolantMode = TcoolantMode::Manual;
     auto req = s.beginRunPlate();
-    check(req && !req->input.flooded.has_value() && !req->coupledCycleSpec.has_value(),
-          "coupled routing: a non-floodedPool wetted mode is not rerouted");
+    check(req && !req->coupledCycleSpec && !s.platePowerSearchUsesCycle(),
+          "coupled routing: explicit manual HTC still admits an independent plate power search");
   }
   // D-V6-3: a from-cycle flooded FORWARD run (solveFor OFF) now ALSO routes to the coupled engine —
   // the coupled-forward mode (one cycle solve at Q_total; refuse if the loop cannot absorb the load,
@@ -3498,14 +3500,81 @@ void beginRunPlateCoupledRouting() {
               req->coupledCycleSpec.has_value(),
           "coupled routing (D-V6-3): a from-cycle flooded run WITHOUT solveFor routes coupled-forward");
   }
-  // Negated conjunct — cycle unsolved: the pool spec cannot resolve fromCycle, so no coupled routing.
+  // An unresolved From-cycle pool cannot fall back to an independent power search.
   {
     AppState s;
     configure(s, 500.0);
     s.cycleResult.reset();
-    auto req = s.beginRunPlate();
-    check(req && !req->input.flooded.has_value() && !req->coupledCycleSpec.has_value(),
-          "coupled routing: an unsolved cycle leaves the from-cycle pool spec (and coupled) absent");
+    check(!s.plateRunInputs() && !s.beginRunPlate() && !s.engineCoordinator.active,
+          "coupled routing: a pool power search requires its solved initial refrigerant state");
+    s.cycleResult = solvedCycle();
+    s.setAmbient(301.0, 0.5);
+    check(!s.beginRunPlate() && s.platePowerSearchBlocker().has_value(),
+          "coupled routing: an old pool state cannot seed a power search after the graph changes");
+  }
+  {
+    AppState s;
+    configure(s, std::nullopt);
+    const DemoDesign* cascade = findDemo("thermetery-cascade-neu2178-neu2183");
+    if (!cascade) { check(false, "coupled routing: cascade demo exists"); return; }
+    s.setGraph(cascade->nodes, cascade->edges);
+    s.plate.wettedMode = WettedMode::InternalChannels;
+    const auto run = s.plateRunInputs();
+    check(!s.cycleResult && run && run->coupledCycleSpec && run->input.solveFor &&
+              run->coupledCycleSpec->loops.size() == 2 && !run->commandedChargeKg,
+          "coupled routing: open the unlinked, 300 W Thermetery cascade and immediately search the live graph");
+    s.cycleResult = solvedCycle();
+    s.cycleStale = true;
+    s.plate.tcoolantManual = 390.0;
+    const auto req = s.beginRunPlate();
+    check(req && run && req->coupledCycleSpec && req->input.Tcoolant == run->input.Tcoolant,
+          "coupled routing: an old result and the manual fallback cannot supply the inverse boundary");
+    s.setAmbient(315.0, 0.45);
+    check(req && !s.finishRunPlate(req->token, std::make_shared<PlateSimResult>()),
+          "coupled routing: an ambient edit invalidates an in-flight coupled search");
+    s.clearGraph();
+    check(!s.beginRunPlate() && s.plate.result && !s.plate.result->ok &&
+              !s.plate.result->solveForResult && !s.engineCoordinator.active,
+          "coupled routing: a missing graph publishes a refusal with no allowable watts");
+    s.plate.discretization = DiscretizationSpec{};
+    s.plate.discretization->mode = DiscretizationMode::Adaptive;
+    const auto prepare = s.beginPreparePlate();
+    check(prepare && s.plate.preparing, "coupled routing: geometry can still be prepared without a cycle");
+  }
+  {
+    AppState s;
+    configure(s, std::nullopt);
+    s.plate.wettedMode = WettedMode::InternalChannels;
+    s.plate.tcoolantMode = TcoolantMode::Manual;
+    s.plate.channels.enabled = true;
+    check(s.platePowerSearchUsesCycle() && !s.beginRunPlate(),
+          "coupled routing: a cycle-fed two-phase inlet cannot be frozen across trial powers");
+    s.plate.channels.phase = ChannelPhase::SinglePhase;
+    check(!s.platePowerSearchUsesCycle() && !s.beginRunPlate(),
+          "coupled routing: incomplete single-phase channels cannot silently become uniform HTC");
+    s.plate.channels.inlet = PortRegion{};
+    s.plate.channels.outlet = PortRegion{};
+    s.plate.tcoolantMode = TcoolantMode::FromCycle;
+    check(s.platePowerSearchUsesCycle() && !s.beginRunPlate(),
+          "coupled routing: single-phase flow cannot reuse cycle temperature on unfed wetted faces");
+    s.plate.tcoolantMode = TcoolantMode::Manual;
+    const auto req = s.beginRunPlate();
+    check(req && req->input.channels && !req->coupledCycleSpec,
+          "coupled routing: single-phase cooling with an explicit manual fallback remains independent");
+  }
+  {
+    AppState s;
+    configure(s, std::nullopt);
+    s.plate.wettedMode = WettedMode::InternalChannels;
+    s.plate.solveFor.enabled = false;
+    auto previous = solvedCycle();
+    previous->loops.front().Qevap = 300.;
+    s.cycleResult = previous;
+    const auto req = s.beginRunPlate();
+    check(req && !req->coupledCycleSpec && s.finishRunPlate(req->token, std::make_shared<PlateSimResult>()) &&
+              s.plate.resultPresentationProvenance &&
+              s.plate.resultPresentationProvenance->fixedCoolantCycleDutyW == 300.,
+          "coupled routing: forward field retains the original 300 W boundary's operating duty");
   }
 }
 

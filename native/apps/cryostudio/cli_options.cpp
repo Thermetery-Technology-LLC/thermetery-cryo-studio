@@ -135,7 +135,7 @@ const char* sweepConflict(const Options& o) {
       {!o.dumpResultsJson.empty(), "--dump-results-json"},
       {o.plateAsync, "--plate-async"},
       {o.plateCoupled, "--plate-coupled"},
-      {!o.plateSolveFor.empty(), "--plate-solve-for"},
+      {o.plateSolveFor.has_value(), "--plate-solve-for"},
       {o.applyLoopToEvaporator, "--apply-loop-to-evaporator"},
       {o.checkInputVsLower, "--check-input-vs-lower"},
       {!o.checkPlateMesh.empty(), "--check-plate-mesh"},
@@ -157,6 +157,7 @@ const char* sweepConflict(const Options& o) {
       {!o.ws.checkRouteSpec.empty(), "--check-route-spec"},
       {o.wsSmoke, "--ws-smoke"},
       {o.surfaceSmoke, "--surface-smoke"},
+      {o.listPlateDevices, "--list-plate-devices"},
       {o.previewBenchmark, "--plate-preview-benchmark"},
       {o.printCredits, "--credits"},
   };
@@ -315,14 +316,35 @@ Options parseArgs(int argc, char** argv) {
       o.plateAsync = true;
     } else if (std::strcmp(argv[i], "--plate-coupled") == 0) {
       o.plateCoupled = true;
-    } else if (std::strcmp(argv[i], "--plate-solve-for") == 0 && i + 1 < argc) {
-      o.plateSolveFor = argv[++i];
+    } else if (std::strcmp(argv[i], "--plate-solve-for") == 0) {
+      std::string operand;
+      takePathOperand(argc, argv, i, operand);
+      const std::size_t sep = operand.rfind(':');
+      double junctionC = 0.0;
+      if (sep == std::string::npos || sep == 0 ||
+          !parseFiniteReal(std::string_view(operand).substr(sep + 1), junctionC) ||
+          junctionC <= -273.15) {
+        o.parseError = "--plate-solve-for requires LABEL:TJC with a junction temperature in degrees Celsius above absolute zero";
+        return o;
+      }
+      o.plateSolveFor = PlatePowerTarget{operand.substr(0, sep), junctionC};
     } else if (std::strcmp(argv[i], "--apply-loop-to-evaporator") == 0) {
       o.applyLoopToEvaporator = true;
     } else if (std::strcmp(argv[i], "--run-plate-loop") == 0) {
       o.runPlateLoop = true;
     } else if (std::strcmp(argv[i], "--dump-plate-loop-json") == 0 && i + 1 < argc) {
       o.dumpPlateLoopJson = argv[++i];
+    } else if (std::strcmp(argv[i], "--list-plate-devices") == 0) {
+      o.listPlateDevices = true;
+    } else if (std::strcmp(argv[i], "--plate-device") == 0) {
+      if (!takePathOperand(argc, argv, i, o.plateDevice) || o.plateDevice.size() != 32 ||
+          o.plateDevice.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
+        o.parseError = "--plate-device: expected a 32-digit hex ID from --list-plate-devices";
+        return o;
+      }
+      for (char& digit : o.plateDevice) {
+        if (digit >= 'A' && digit <= 'F') digit = static_cast<char>(digit - 'A' + 'a');
+      }
     } else if (std::strcmp(argv[i], "--plate-backend") == 0 && i + 1 < argc) {
       o.plateBackend = argv[++i];
       if (o.plateBackend != "cpu" && o.plateBackend != "gpu") {
@@ -456,6 +478,13 @@ Options parseArgs(int argc, char** argv) {
         return o;
       }
     }
+  }
+  if (!o.plateDevice.empty()) {
+    if (o.plateBackend == "cpu") {
+      o.parseError = "--plate-device requires a GPU backend";
+      return o;
+    }
+    o.plateBackend = "gpu";
   }
   if (o.simulateCloseAt.has_value() && !o.frameLimited) {
     o.parseError = "--simulate-close-at requires --frames";

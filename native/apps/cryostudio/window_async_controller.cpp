@@ -172,7 +172,7 @@ WindowAsyncEffects WindowAsyncController::advance(
           app.finishRunPlate(done.token, std::move(done.result));
       // E18 2E.3: plate acceptance is finishRunPlate's bool.
       if (effects.plateResultAccepted && app.plate.result) {
-        recordPlate(done.token, *app.plate.result, effects);
+        recordPlate(done.token, *app.plate.result, effects, done.backend);
       }
       settle(done.token, effects.plateResultAccepted ? std::shared_ptr<const void>(app.plate.result)
                                                      : nullptr);
@@ -477,7 +477,7 @@ void WindowAsyncController::settleSweepPlate(cryo::app::AppState& app,
   const std::optional<RunLedgerEntry> entry = runLedgerEntry(done.token);
   std::string fingerprint = entry.has_value() ? entry->fingerprint : sweep.points()[k].fingerprint;
   if (done.result) {
-    sweep.completePlate(k, std::move(done.result), std::move(fingerprint));
+    sweep.completePlate(k, std::move(done.result), std::move(fingerprint), std::move(done.backend));
   } else {
     sweep.markFailed(k, "plate solve produced no result");
   }
@@ -536,7 +536,7 @@ void WindowAsyncController::retireSweepToken(const cryo::app::EngineJobToken& to
 
 void WindowAsyncController::recordPlate(const cryo::app::EngineJobToken& token,
                                         const cryo::PlateSimResult& result,
-                                        WindowAsyncEffects& effects) const {
+                                        WindowAsyncEffects& effects, const std::string& backend) const {
   // The record is built from the token's ledger entry. A run with no Plate entry (a loop run, or
   // the collision admitUserRun refuses to record) has no fingerprint to validate a row by.
   const std::optional<RunLedgerEntry> entry = runLedgerEntry(token);
@@ -549,6 +549,7 @@ void WindowAsyncController::recordPlate(const cryo::app::EngineJobToken& token,
   cryo::app::RunRecordMeta meta;
   meta.inputFp = entry->fingerprint;
   meta.engineStamp = engineStamp(result);
+  meta.backend = backend;
   effects.recordedRuns.push_back(cryo::app::recordFromPlate(result, meta));
 }
 

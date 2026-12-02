@@ -13,6 +13,7 @@
 namespace cryostudio {
 
 enum class HeadlessCommand {
+  ListPlateDevices,
   WorkshopSmoke,
   SurfaceSmoke,
   PreviewBenchmark,

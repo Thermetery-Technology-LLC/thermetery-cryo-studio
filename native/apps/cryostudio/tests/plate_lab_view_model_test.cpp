@@ -264,6 +264,30 @@ int main() {
   using cryostudio::ui::PlateDraftDomain;
   using cryostudio::ui::PlateLabUiState;
 
+  // Scaled native workspaces keep the model usable without summing fixed rail widths
+  // past the window edge. The same plan drives the actual ImGui child sizes.
+  cryostudio::ui::PlateWorkspaceState workspace;
+  const auto wide = cryostudio::ui::plateWorkspaceLayout(1280, 1, workspace);
+  check(wide.modelWidth > 0 && wide.inspectorWidth > 0 && wide.canvasWidth > 700 &&
+            wide.modelWidth + wide.inspectorWidth + wide.canvasWidth + wide.gap * 2 <= 1280.01f,
+        "wide model, canvas and inspector fit and leave most of the work area to CAD");
+  for (float dpi : {1.25f, 1.5f}) {
+    const auto scaled = cryostudio::ui::plateWorkspaceLayout(1240, dpi, workspace);
+    check(scaled.modelWidth == 0 && scaled.canvasWidth > 440 * dpi && scaled.inspectorWidth > 0,
+          "125 and 150 percent layouts collapse the model rail before squeezing CAD");
+  }
+  const auto compact = cryostudio::ui::plateWorkspaceLayout(700, 1.5f, workspace);
+  check(compact.compact && compact.canvasWidth == 700 && compact.inspectorWidth == 0,
+        "compact workspace starts on a full-width canvas");
+  workspace.compactInspector = true;
+  const auto inspect = cryostudio::ui::plateWorkspaceLayout(700, 1.5f, workspace);
+  check(inspect.inspectorWidth == 700 && inspect.canvasWidth == 0,
+        "compact inspector replaces the canvas without reserving its width");
+  workspace.showModel = workspace.showInspector = false;
+  const auto focused = cryostudio::ui::plateWorkspaceLayout(1280, 1, workspace);
+  check(focused.canvasWidth == 1280 && focused.modelWidth == 0 && focused.inspectorWidth == 0,
+        "hiding both rails gives the canvas the full workspace");
+
   PlateLabUiState first;
   PlateLabUiState second;
   check(first.stlUnit == MeshUnit::Mm && !first.geoError.has_value() &&
@@ -407,7 +431,16 @@ int main() {
   first.bodyPresentation.generation = 7;
   first.resultsPresentation.view =
       cryostudio::ui::PlateResultsEmptyView{"cached result presentation"};
+  first.workspace.page = cryostudio::ui::PlateWorkspacePage::Component;
+  first.workspace.component = 13;
+  first.workspace.showModel = false;
+  first.workspace.showInspector = false;
+  first.workspace.compactInspector = true;
   cryostudio::ui::plateLabViewUnmounted(first);
+  check(first.workspace.page == cryostudio::ui::PlateWorkspacePage::Geometry &&
+            first.workspace.component == 0 && !first.workspace.showModel &&
+            !first.workspace.showInspector && first.workspace.compactInspector,
+        "changing documents drops the old object without reopening the user's panes");
   check(first.stlUnit == MeshUnit::Mm && !first.geoError.has_value(),
         "Plate Lab unmount resets MeshPanel locals");
   check(!first.loadmap.drag.has_value() && !first.loadmap.marquee.has_value() &&

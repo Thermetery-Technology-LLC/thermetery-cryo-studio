@@ -819,6 +819,27 @@ double millisecondsSince(std::chrono::steady_clock::time_point start) {
 
 }  // namespace
 
+std::string loadComputeDeviceId(const std::filesystem::path& stateDirectory) {
+  if (stateDirectory.empty()) return {};
+  std::string id, error;
+  if (!readSmallFile(stateDirectory / "plate-device.txt", 32, id, error) || id.size() != 32 ||
+      id.find_first_not_of("0123456789abcdef") != std::string::npos) return {};
+  return id;
+}
+
+bool saveComputeDeviceId(const std::filesystem::path& stateDirectory, const std::string& id,
+                         std::string& error) {
+  error.clear();
+  if (stateDirectory.empty()) return true;
+  std::error_code ec;
+  std::filesystem::create_directories(stateDirectory, ec);
+  if (ec) {
+    error = ec.message();
+    return false;
+  }
+  return cryo::app::writeProjectFileAtomic(pathToUtf8(stateDirectory / "plate-device.txt"), id, error);
+}
+
 std::string autosaveFileName(const std::string& sessionId) {
   return std::string(kSessionPrefix) + sessionId + std::string(kAutosaveSuffix);
 }

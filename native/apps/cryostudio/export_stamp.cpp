@@ -9,6 +9,7 @@
 
 #include "build_info.hpp"
 #include "cryo/adaptive_field.hpp"
+#include "cryo/coupled_htc_version.hpp"
 #include "cryo/cycle/constants.hpp"                     // CYCLE_ENGINE_VERSION
 #include "cryo/plate/adaptive_plate_transient.hpp"      // E16_TRANSIENT_ENGINE_VERSION
 #include "cryo/plate/channels/couple.hpp"               // E1_ENGINE_VERSION
@@ -112,11 +113,14 @@ std::vector<std::string> knownEngineVersions() {
       cryo::plate::E1_ENGINE_VERSION,
       cryo::E7_BATH_ENGINE_VERSION,
       cryo::plate::E7_SP_ENGINE_VERSION_NATIVE,
+      cryo::E7_SP_TEC_ENGINE_VERSION,
       cryo::E7_SC_ENGINE_VERSION,
       cryo::E7_TEC_ENGINE_VERSION,
       cryo::E8_IHS_ENGINE_VERSION,
       cryo::COUPLED_ENGINE_VERSION,
+        cryo::COUPLED_HTC_ENGINE_VERSION,
       cryo::plate::E9_ENGINE_VERSION,
+      cryo::plate::E9_WATER_ENGINE_VERSION,
       cryo::plate::E16_TRANSIENT_ENGINE_VERSION,
       cryo::AdaptivePlateField{}.algorithmVersion,
       cryo::PLATE_LOOP_ENGINE_VERSION,

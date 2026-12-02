@@ -45,6 +45,7 @@ struct Arena {
 };
 class Executor final:public DiffusionExecutionBackend {
  public:
+  explicit Executor(const std::string& preferredDeviceId) : preferredDeviceId_(preferredDeviceId) {}
   ~Executor() override {clearArena();}
   DiffusionLinearResult solve(const DiffusionCsr& matrix,const DiffusionLimits& limits,double target,
       const std::function<bool()>& cancelled) override {
@@ -93,8 +94,12 @@ class Executor final:public DiffusionExecutionBackend {
       }
       if(!context_ && !unavailable_.empty())return fail(DiffusionStatus::NotConverged,unavailable_);
       if(!context_) {
-        context_=CgContext::createCsr(unavailable_);
-        if(!context_)return fail(DiffusionStatus::NotConverged,"Adaptive CSR GPU unavailable: "+unavailable_);
+        context_ = CgContext::createCsr(unavailable_, {}, preferredDeviceId_);
+        if (!context_) {
+          const std::string requested = preferredDeviceId_.empty() ? "" : " (requested device " + preferredDeviceId_ + ")";
+          unavailable_ = "Adaptive CSR GPU unavailable" + requested + ": " + unavailable_;
+          return fail(DiffusionStatus::NotConverged, unavailable_);
+        }
         VkDescriptorSetAllocateInfo info{};info.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
         const auto layout=context_->descriptorSetLayout();info.descriptorPool=context_->descriptorPool();
         info.descriptorSetCount=1;info.pSetLayouts=&layout;
@@ -160,6 +165,7 @@ class Executor final:public DiffusionExecutionBackend {
  private:
   std::mutex mutex_;
   std::unique_ptr<CgContext> context_;
+  std::string preferredDeviceId_;
   std::string unavailable_;
   VkDescriptorSet set_{VK_NULL_HANDLE};
   Arena arena_;
@@ -245,5 +251,7 @@ class Executor final:public DiffusionExecutionBackend {
   }
 };
 }
-std::shared_ptr<adaptive::DiffusionExecutionBackend> makeCsrGpuExecutionBackend(){return std::make_shared<Executor>();}
+std::shared_ptr<adaptive::DiffusionExecutionBackend> makeCsrGpuExecutionBackend(const std::string& preferredDeviceId) {
+  return std::make_shared<Executor>(preferredDeviceId);
+}
 }

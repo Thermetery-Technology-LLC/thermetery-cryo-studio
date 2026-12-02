@@ -681,6 +681,17 @@ int main() {
           "transient void: without a generator block the submit input is plateInput()");
   }
 
+  {
+    cryo::app::AppState app;
+    app.loadPlateDesignPreset("waterblock");
+    app.plate.channels.outlet.reset();
+    app.plate.load.sources.front().tec = cryo::TecStageSpec{57, 66, 6.4, 14.4, 300, 3, std::nullopt};
+    const auto transient = transientSubmitInput(app);
+    check(!app.plateRunInputs() && !transient.input && transient.refusal &&
+              transient.refusal->find("outlet") != std::string::npos,
+          "a missing water port blocks both TEC runs before lowering can substitute uniform convection");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
     return 1;

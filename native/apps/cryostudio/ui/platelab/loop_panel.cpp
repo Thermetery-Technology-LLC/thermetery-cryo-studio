@@ -49,6 +49,10 @@ void chipBadge(const char* text, ImVec4 color) {
   const float us = cryostudio::ui::uiScale();
   const ImVec2 pad(8.0f * us, 2.0f * us);
   const ImVec2 textSize = ImGui::CalcTextSize(text);
+  if (textSize.x + 2.0f * pad.x > ImGui::GetContentRegionAvail().x) {
+    panel::styledWrapped(text, color);
+    return;
+  }
   const ImVec2 p0 = ImGui::GetCursorScreenPos();
   const ImVec2 size(textSize.x + pad.x * 2.0f, textSize.y + pad.y * 2.0f);
   ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -70,6 +74,10 @@ ImVec4 resultToneColor(PlateResultTone tone) {
 }
 
 void drawResultRows(const std::vector<PlateResultRow>& rows) {
+  // Auto-proportional sizing lets a single long pressure/flow description crowd out
+  // every label. Give both sides a predictable share; text wraps within each cell.
+  ImGui::TableSetupColumn("Metric", ImGuiTableColumnFlags_WidthStretch, 0.48f);
+  ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.52f);
   for (const PlateResultRow& row : rows) {
     if (!row.chip) {
       panel::resRow(row.label, row.value, resultToneColor(row.tone),
@@ -79,7 +87,7 @@ void drawResultRows(const std::vector<PlateResultRow>& rows) {
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
     ImGui::PushStyleColor(ImGuiCol_Text, panel::kMuted);
-    ImGui::TextUnformatted(row.label.c_str());
+    ImGui::TextWrapped("%s", row.label.c_str());
     ImGui::PopStyleColor();
     if (row.tooltip.has_value() && ImGui::IsItemHovered())
       ImGui::SetTooltip("%s", row.tooltip->c_str());
@@ -712,15 +720,16 @@ void drawLoopPanel(cryo::app::AppState& st, PlateLabUiState& ui, const PlateLabA
 
   // ---- Run loop + progress ----
   {
-    const bool canRun = st.plate.mesh != nullptr &&
+    const std::string geometryReason = st.emptyPlateImportReason();
+    const bool canRun = st.plate.mesh != nullptr && geometryReason.empty() &&
                         st.workerStatus() == cryo::app::WorkerStatus::Ready && !st.plate.running;
     if (!canRun) ImGui::BeginDisabled();
     if (ImGui::Button(st.plate.running ? "Solving\xE2\x80\xA6" : "Run loop",
                       ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
       if (actions.runPlateLoop) actions.runPlateLoop();
     }
-    if (!st.plate.mesh && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-      panel::wrappedTooltip(noPlateTooltip(st));
+    if ((!geometryReason.empty() || !st.plate.mesh) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+      panel::wrappedTooltip(geometryReason.empty() ? noPlateTooltip(st) : geometryReason);
     if (!canRun) ImGui::EndDisabled();
 
     if (st.plate.running) {
@@ -861,10 +870,12 @@ void drawLoopResultsPanel(cryo::app::AppState& st, PlateLabUiState& ui) {
     ImGui::EndTable();
   }
 
-  if (!view.table.empty() &&
-      ImGui::BeginTable("##res-loop", 7,
-                        ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
-                            ImGuiTableFlags_SizingStretchProp)) {
+  const float tableHeight = ImGui::GetFrameHeightWithSpacing() *
+      static_cast<float>(std::min<std::size_t>(view.table.size(), 8) + 1) + ImGui::GetStyle().ScrollbarSize;
+  if (!view.table.empty() && ImGui::BeginTable("##res-loop", 7,
+          ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit |
+          ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY, ImVec2(0.0f, tableHeight))) {
+    ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("station", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("\xE1\xB9\x81 (g/s)", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("T in", ImGuiTableColumnFlags_WidthFixed);
@@ -929,12 +940,16 @@ void drawLoopResultsPanel(cryo::app::AppState& st, PlateLabUiState& ui) {
   // by the shell (window_app.cpp takes the request after every column has drawn).
   const LoopApplyButtonsView buttons = presentLoopApplyButtons(st.plate.loop);
   ImGui::Dummy(ImVec2(0.0f, 6.0f * cryostudio::ui::uiScale()));
+  const bool loopReadOnly = !st.plateLoopResultCurrent();
+  if (loopReadOnly && (buttons.showDxApply || buttons.showEvaporatorApply))
+    panel::hintText("Run the current loop before applying these results.");
+  ImGui::BeginDisabled(loopReadOnly);
   if (buttons.showDxApply) {
     if (ImGui::Button(buttons.dxApplyLabel.c_str(),
                       ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
       ui.loopApplyStatus = st.applyPlateLoopToLoop();
     }
-    if (const auto status = presentPlateApplyStatus(ui.loopApplyStatus); status.has_value())
+    if (const auto status = presentPlateApplyStatus(ui.loopApplyStatus); !loopReadOnly && status.has_value())
       panel::styledWrapped(status->text, resultToneColor(status->tone));
   }
   if (buttons.showEvaporatorApply) {
@@ -944,9 +959,11 @@ void drawLoopResultsPanel(cryo::app::AppState& st, PlateLabUiState& ui) {
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", buttons.evaporatorApplyTooltip.c_str());
     if (const auto status = presentEvaporatorApplyStatus(ui.evaporatorApplyStatus);
-        status.has_value())
+        !loopReadOnly && status.has_value())
       panel::styledWrapped(status->text, resultToneColor(status->tone));
   }
+
+  ImGui::EndDisabled();
 
   if (!view.warnings.empty()) warnList(view.warnings);
 }

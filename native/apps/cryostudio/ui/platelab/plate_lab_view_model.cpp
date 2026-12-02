@@ -3,6 +3,7 @@
 // ============================================================================================
 #include "ui/platelab/plate_lab_view_model.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <utility>
 
@@ -122,7 +123,30 @@ bool takePlateLoopRunRequest(PlateLabFrameCommands& commands) {
   return requested;
 }
 
-void plateLabViewUnmounted(PlateLabUiState& state) { state = PlateLabUiState{}; }
+PlateWorkspaceLayout plateWorkspaceLayout(float width, float scale, const PlateWorkspaceState& state) {
+  width = std::max(1.0f, width);
+  const float gap = 6.0f * scale;
+  const bool modelFits = width >= 1040.0f * scale;
+  const bool compact = width < 790.0f * scale;
+  if (compact)
+    return {false, true, 0.0f, state.compactInspector ? 0.0f : width,
+            state.compactInspector ? width : 0.0f, gap};
+
+  const float model = modelFits && state.showModel ?
+      std::clamp(width * 0.15f, 168.0f * scale, 228.0f * scale) : 0.0f;
+  const float inspector = state.showInspector ?
+      std::clamp(width * 0.27f, 296.0f * scale, 420.0f * scale) : 0.0f;
+  const float canvas = width - model - inspector - (model > 0 ? gap : 0) - (inspector > 0 ? gap : 0);
+  return {modelFits, false, model, canvas, inspector, gap};
+}
+
+void plateLabViewUnmounted(PlateLabUiState& state) {
+  const auto panes = state.workspace;
+  state = PlateLabUiState{};
+  state.workspace.showModel = panes.showModel;
+  state.workspace.showInspector = panes.showInspector;
+  state.workspace.compactInspector = panes.compactInspector;
+}
 
 void resetLoopUiOnDocumentReplace(PlateLabUiState& state) {
   state.chillerSinkStash.reset();

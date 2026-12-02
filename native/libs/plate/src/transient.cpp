@@ -77,6 +77,8 @@ struct MarchContext {
   std::optional<cryo::FloodedChargeResult> seedCharge;
   cc::ConductionSolution seedSol;
   double seedAppliedW{0};  ///< Σ per-source seed power (pre excluded-island drop).
+  std::optional<SinglePhaseCoupleArgs> waterArgs;
+  std::optional<SinglePhaseCoupleOutcome> seedWater;
   // Frozen-pool CHF diagnostic: chfRatio(t) = peakRobinFlux(t) / qCHF with qCHF derived ONCE
   // from the seed (frozen pool ⇒ frozen qCHF). Evaluable iff the seed reported an evaluable
   // ratio > 0 and a positive seed peak flux.
@@ -125,7 +127,8 @@ double peakRobinFlux(const MarchContext& ctx, const std::vector<double>& T) {
 /// frozen Robin + CHF setup. Everything runTransient AND remarchFieldAtStep share.
 MarchContext buildMarchContext(const TransientInput& input, const TransientSpec& spec,
                                const std::optional<cryo::SatTable>& table,
-                               cc::ConductionBackend* be, int threadCount) {
+                               cc::ConductionBackend* be, int threadCount,
+                               const std::function<bool()>& cancelled) {
   MarchContext ctx;
   const cryo::PlateSimInput& pin = input.plate;
   if (auto refusal = simprep::discretizationRefusal(pin)) {
@@ -157,18 +160,22 @@ MarchContext buildMarchContext(const TransientInput& input, const TransientSpec&
                 "posture or switch the wetted mode.");
     return ctx;
   }
-  if (pin.channels.has_value()) {
+  const bool detailedWater = pin.channels && pin.channels->phase == cryo::ChannelPhase::SinglePhase;
+  if (pin.channels && !detailedWater) {
     refuseEmpty(ctx, "TRANSIENT_UNSUPPORTED_MODE",
-                "transient: channel modes (E1 two-phase / single-phase / supercritical) are not "
-                "supported in α — the per-face channel closure cannot be honestly frozen; "
-                "deferred past α.");
+                "Transient channel cooling requires a single-phase liquid with a prescribed inlet and flow.");
+    return ctx;
+  }
+  if (detailedWater && (!input.liquidTable || pin.wettedMode != cryo::WettedMode::InternalChannels)) {
+    refuseEmpty(ctx, "TRANSIENT_UNSUPPORTED_MODE",
+                "Transient single-phase cooling requires internal channels and a prepared liquid-property table.");
     return ctx;
   }
   for (const cryo::HeatSourceRect& rect : pin.load.sources) {
-    if (rect.tec.has_value() && tecSpecUsable(*rect.tec)) {
+    // preparePlate validates and places every authored TEC on the detailed-water path.
+    if (!detailedWater && rect.tec && tecSpecUsable(*rect.tec)) {
       refuseEmpty(ctx, "TRANSIENT_UNSUPPORTED_MODE",
-                  "transient: TEC-bearing sources are not supported in α (TEC-transient nests "
-                  "in a per-step re-solve; deferred past α — D-E9-5).");
+                  "Transient TEC operation requires detailed single-phase liquid channels.");
       return ctx;
     }
   }
@@ -298,7 +305,32 @@ MarchContext buildMarchContext(const TransientInput& input, const TransientSpec&
 
   double seedChfRatio = 0;
   bool seedChfEvaluable = false;
-  if (pin.wettedMode == cryo::WettedMode::FloodedPool) {
+  if (detailedWater) {
+    auto& args = ctx.waterArgs.emplace();
+    args.input = std::move(seedInput);
+    args.grid = grid;
+    args.table = *input.liquidTable;
+    args.backend = be;
+    args.threadCount = threadCount;
+    args.solidMask = ctx.solidMask;
+    args.requireConvergence = true;
+    args.cancelled = cancelled;
+    auto seed = transient_detail::solveWaterStep(args, ctx.prep, ctx.trackProfile, 0, 0, nullptr);
+    for (const auto& w : seed.water->warnings) ctx.warnings.push_back(w);
+    if (!seed.sol.ok) {
+      refuseGrid(ctx, grid, "TRANSIENT_STEP_FAILED", "Transient single-phase seed failed. " + seed.sol.error);
+      return ctx;
+    }
+    args.rhoCp = ctx.rhoCp;
+    ctx.seedWater = std::move(seed.water);
+    ctx.frozenRobin = std::move(ctx.seedWater->robin);
+    ctx.seedAppliedW = seed.appliedW;
+    ctx.seedSol = std::move(seed.sol);
+    ctx.TfluidRef = pin.channels->inletTemperature;
+    ctx.warnings.push_back(W("TRANSIENT_WATER_QUASISTEADY", WarningSeverity::Info,
+        "Single-phase liquid and any TEC equilibrate at each solid time step. Inlet and flow are "
+        "prescribed. Fluid residence time and module thermal mass are omitted."));
+  } else if (pin.wettedMode == cryo::WettedMode::FloodedPool) {
     ctx.poolMode = true;
     FloodedArgs fargs;
     fargs.input = seedInput;
@@ -429,7 +461,7 @@ MarchContext buildMarchContext(const TransientInput& input, const TransientSpec&
 // anchor): contact-bearing sources use the finalizeResult junctionTempPeak stack arithmetic
 // with power(t); plain sources read their peak finite base T.
 double trackTj(const LoadTrack& tr, const ContactTrack* ct, double powerW,
-               const std::vector<double>& T) {
+               const std::vector<double>& T, const SinglePhaseCoupleOutcome* water) {
   double maxT = -std::numeric_limits<double>::infinity();
   int64_t n = 0;
   for (int64_t cell : tr.cells) {
@@ -440,6 +472,10 @@ double trackTj(const LoadTrack& tr, const ContactTrack* ct, double powerW,
     }
   }
   if (n == 0) return qnan();
+  if (water) {
+    const auto cold = water->coldByRect.find(tr.rect);
+    if (cold != water->coldByRect.end()) maxT = cold->second;
+  }
   if (ct == nullptr) return maxT;
   if (ct->meshed.has_value()) {
     const double qFlux = powerW / (tr.rect->w * tr.rect->d);
@@ -458,9 +494,9 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
                              const TransientStepCallback& perStep,
                              const std::optional<cryo::SatTable>& table,
                              cryo::conduction::ConductionBackend* backend, int threadCount,
-                             const PoolDynamics* poolDyn) {
+                             const PoolDynamics* poolDyn, const std::function<bool()>& cancelled) {
   if (input.plate.discretization && input.plate.discretization->mode==DiscretizationMode::Adaptive)
-    return runAdaptivePlateTransient(input,spec,perStep,{},table,backend);
+    return runAdaptivePlateTransient(input,spec,perStep,cancelled,table,backend);
   TransientResult R;
   R.peakTjK = qnan();
   if (auto refusal = simprep::discretizationRefusal(input.plate)) {
@@ -479,8 +515,13 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     be = owned.get();
   }
 
-  MarchContext ctx = buildMarchContext(input, spec, table, be, threadCount);
+  MarchContext ctx = buildMarchContext(input, spec, table, be, threadCount, cancelled);
   if (ctx.refused) {
+    if (cancelled && cancelled()) {
+      R.ok = true;
+      R.cancelled = true;
+      return R;
+    }
     R.ok = false;
     R.error = ctx.error;
     R.lastStep = std::move(ctx.refusal);
@@ -519,7 +560,7 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
 
   // Scalar extraction shared by the seed row and every step row.
   const auto pushRow = [&](double tS, const std::vector<double>& T, double residual,
-                           double qInW, const TransientLedgerStep& ledger) -> double {
+                           const TransientLedgerStep& ledger, const SinglePhaseCoupleOutcome* water) -> double {
     // PARALLEL (byte-neutral): a per-block max + finiteness flag over a fixed partition, folded
     // in ASCENDING block order with the same strict `>` the serial scan used. Max over a fixed
     // partition is exact in any association (no rounding), and `anyFinite` is a boolean OR, so
@@ -568,7 +609,7 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
       const PowerProfile* prof = ctx.trackProfile[i];
       const double p = prof != nullptr ? evalProfileLeft(*prof, tS) : tr.rect->power;
       const auto it = contactByRect.find(tr.rect);
-      const double tj = trackTj(tr, it == contactByRect.end() ? nullptr : it->second, p, T);
+      const double tj = trackTj(tr, it == contactByRect.end() ? nullptr : it->second, p, T, water);
       if (std::isfinite(tj) && (!std::isfinite(tjPeak) || tj > tjPeak)) tjPeak = tj;
     }
     for (std::size_t j = 0; j < labeledTracks.size(); ++j) {
@@ -577,7 +618,7 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
       const double p = prof != nullptr ? evalProfileLeft(*prof, tS) : tr.rect->power;
       const auto it = contactByRect.find(tr.rect);
       R.TjBySource[j].TjK.push_back(
-          trackTj(tr, it == contactByRect.end() ? nullptr : it->second, p, T));
+          trackTj(tr, it == contactByRect.end() ? nullptr : it->second, p, T, water));
     }
     double chf = qnan();
     if (ctx.chfEvaluable) {
@@ -590,7 +631,6 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     R.residual.push_back(residual);
     R.chfRatio.push_back(chf);
     R.energyLedger.push_back(ledger);
-    (void)qInW;
     tjPeakSeries.push_back(tjPeak);
     return tjPeak;
   };
@@ -635,12 +675,44 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     transient_detail::initializePoolRuntime(dp, *poolBindings);
   }
 
+  // The same endpoint feeds the cold-side series, independently marched water energy,
+  // and final decoration. Keep the most recent accepted endpoint across failures/cancellation.
+  auto lastWater = std::move(ctx.seedWater);
+  auto* waterArgs = ctx.waterArgs ? &*ctx.waterArgs : nullptr;
+  const auto robinHeat = [&](const std::vector<cc::RobinFace>& robin, const std::vector<double>& T) {
+    double q = 0;
+    for (const auto& face : robin) {
+      const double temp = T[static_cast<std::size_t>(face.cell)];
+      if (std::isfinite(temp)) q += face.h * ctx.prep.faceArea * (temp - face.Tf);
+    }
+    return q;
+  };
+  const auto waterLedger = [&](TransientLedgerStep& ledger, const SinglePhaseCoupleOutcome& water) {
+    ledger.waterEnthalpyGainW = pin.channels->mdotTotal *
+        (water.channels.mixedExitEnthalpy - pin.channels->inletEnthalpy);
+    // Replace only fed-channel wall flux with energy transported through the liquid ports.
+    // Exterior and unfed-face flux remain independently evaluated from the solid field.
+    ledger.qOutW += *ledger.waterEnthalpyGainW - water.channels.duty;
+    if (!water.tecStages.empty()) {
+      double electricalW = 0;
+      for (const auto& stage : water.tecStages) electricalW += stage.powerElec;
+      ledger.tecElectricalW = electricalW;
+    }
+  };
   // --- seed row (t = 0) ----------------------------------------------------------------------
   const double seedQIn = ctx.seedAppliedW - ctx.seedSol.excludedPower;
   {
     TransientLedgerStep zero{};
     zero.qInW = seedQIn;
-    const double tj0 = pushRow(0.0, ctx.seedSol.T, ctx.seedSol.residual, seedQIn, zero);
+    if (lastWater) {
+      zero.qOutW = robinHeat(ctx.frozenRobin, ctx.seedSol.T);
+      waterLedger(zero, *lastWater);
+      // Steady seed: both instantaneous powers exist, but no interval has elapsed.
+      zero.relError = std::abs(zero.qInW - zero.qOutW) /
+                      std::max({std::abs(zero.qInW), std::abs(zero.qOutW), 1e-9});
+    }
+    const double tj0 = pushRow(0.0, ctx.seedSol.T, ctx.seedSol.residual, zero,
+                               lastWater ? &*lastWater : nullptr);
     R.peakTjK = tj0;
     R.peakTjStepIndex = 0;
     if (poolDynamic) {
@@ -686,8 +758,22 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
   solver.setRobin(ctx.frozenRobin);
 
   for (int64_t s = 1; s <= N; ++s) {
+    if (cancelled && cancelled()) {
+      R.cancelled = true;
+      break;
+    }
     transient_detail::StepOutcome o =
-        solver.step(ctx.schedule, ctx.prep, ctx.trackProfile, s, prevTShared);
+        solver.step(ctx.schedule, ctx.prep, ctx.trackProfile, s, prevTShared, waterArgs);
+    if (cancelled && cancelled()) {
+      R.cancelled = true;
+      break;
+    }
+    if (o.water) {
+      for (const auto& w : o.water->warnings) {
+        const auto matches = [&](const SimWarning& seen) { return seen.code == w.code; };
+        if (std::none_of(ctx.warnings.begin(), ctx.warnings.end(), matches)) ctx.warnings.push_back(w);
+      }
+    }
     if (!o.sol.ok) {
       const std::string msg =
           "transient: step " + std::to_string(s) + " (t = " + std::to_string(o.tS) +
@@ -703,12 +789,10 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     // up to the CG residual; report it over the step interval.
     TransientLedgerStep led{};
     led.qInW = qIn;
-    double qOut = 0;
-    for (const cc::RobinFace& f : ctx.frozenRobin) {
-      const double v = o.sol.T[static_cast<std::size_t>(f.cell)];
-      if (std::isfinite(v)) qOut += f.h * ctx.prep.faceArea * (v - f.Tf);
-    }
-    led.qOutW = qOut;
+    const auto& stepRobin = o.water ? o.water->robin : ctx.frozenRobin;
+    led.qOutW = robinHeat(stepRobin, o.sol.T);
+    if (o.water) waterLedger(led, *o.water);
+    const double qOut = led.qOutW;
     double dStored = 0;
     // Tⁿ for this step — still the PREVIOUS step's field: prevTShared is not advanced until
     // after every reader below. (Deliberately serial: one running FP sum in index order.)
@@ -724,8 +808,20 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     const double den = std::max(
         std::max(std::abs(qInJ), std::abs(qOutJ)), std::max(std::abs(dStored), 1e-9));
     led.relError = std::abs(qInJ - qOutJ - dStored) / den;
+    if (o.water) {
+      // One milliwatt per liquid branch plus 1% of the largest step energy accommodates
+      // near-zero duties and the separately bounded channel and solid residuals.
+      const double absoluteJ = .001 * static_cast<double>(o.water->channels.channels.size()) * o.dtS;
+      if (!(std::abs(qInJ - qOutJ - dStored) <= absoluteJ + .01 * den)) {
+        R.error = "Heat input, liquid enthalpy gain, other losses and solid storage did not "
+                  "balance at transient step " + std::to_string(s) + ".";
+        ctx.warnings.push_back(W("TRANSIENT_STEP_FAILED", WarningSeverity::Critical, *R.error));
+        failed = true;
+        break;
+      }
+    }
 
-    const double tjPeak = pushRow(o.tS, o.sol.T, o.sol.residual, qIn, led);
+    const double tjPeak = pushRow(o.tS, o.sol.T, o.sol.residual, led, o.water ? &*o.water : nullptr);
     if (poolDynamic) {
       // The wall solve consumed the state/Robin set at t[s-1]. Advance every physical pool
       // variable over this one schedule interval (dt <= dtMax), then store the synchronized
@@ -773,6 +869,10 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     lastCompletedT = o.tS;
     lastCompletedStep = s;
     lastAppliedW = o.appliedW;
+    if (o.water) {
+      ctx.frozenRobin = std::move(o.water->robin);
+      lastWater = std::move(o.water);
+    }
     lastSol = std::move(o.sol);
     // Re-establish the invariant: prevTShared takes ownership of the field lastSol just
     // received, leaving lastSol.T moved-from until the post-loop restore. Everything after this
@@ -925,6 +1025,20 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     const std::size_t idx = static_cast<std::size_t>(ct.rect - srcBase);
     finalTracks.push_back({&finalInput.load.sources[idx], ct.cells, ct.meshed});
   }
+  std::map<const cryo::HeatSourceRect*, double> finalCold;
+  if (lastWater) {
+    for (const auto& [rect, temp] : lastWater->coldByRect)
+      finalCold.emplace(&finalInput.load.sources[static_cast<std::size_t>(rect - srcBase)], temp);
+    // Face-placement rows follow load-track order. The placement reports watts applied to
+    // the solid, while contact rows below use the scheduled die watts.
+    for (std::size_t i = 0, stage = 0; i < ctx.prep.loadPlacements.size(); ++i) {
+      const auto* rect = ctx.prep.loadTracks[i].rect;
+      auto& placement = ctx.prep.loadPlacements[i];
+      placement.appliedPower = rect->tec ? lastWater->depositedStageWatts[stage++]
+          : finalInput.load.sources[static_cast<std::size_t>(rect - srcBase)].power;
+      placement.fluxDensity = placement.appliedPower / placement.landedArea;
+    }
+  }
   double appliedFinal = lastAppliedW;
   double droppedFinal = ctx.prep.droppedPower;
   if (lastSol.excludedSolidCells > 0) {
@@ -935,10 +1049,15 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
   const std::size_t preCount = finWarnings.size();
   cryo::PlateSimResult last = finalizeResult(
       finalInput, grid, lastSol, ctx.frozenRobin, ctx.prep.loadedCellPower, finalTracks,
-      appliedFinal, droppedFinal, ctx.prep.wettedArea, ctx.prep.faceArea, finWarnings,
-      ctx.TfluidRef, nullptr, nullptr,
+      appliedFinal, droppedFinal, lastWater ? lastWater->wettedArea : ctx.prep.wettedArea,
+      ctx.prep.faceArea, finWarnings, ctx.TfluidRef, lastWater ? &finalCold : nullptr, nullptr,
       // E14 (D-E14-11): present-IFF-placed; empty on every pre-E14 march.
       ctx.prep.loadPlacements.empty() ? nullptr : &ctx.prep.loadPlacements);
+  if (lastWater) {
+    last.channels = std::move(lastWater->channels);
+    if (!lastWater->tecStages.empty()) last.tecStages = std::move(lastWater->tecStages);
+    last.provenance = std::move(lastWater->provenance);
+  }
   // Mid-transient the STEADY energy-imbalance check is not meaningful (stored energy is the
   // point) — strip only the entries this finalize call appended with that code; the per-step
   // ledger series is the transient truth. lastStep.energyBalance stays as the honest
@@ -958,7 +1077,7 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
   prov.backend = cryo::Backend::Native;
   prov.precisionF64 = true;
   prov.deterministicByte = true;
-  prov.engineVersion = E9_ENGINE_VERSION;
+  prov.engineVersion = lastWater ? E9_WATER_ENGINE_VERSION : E9_ENGINE_VERSION;
   prov.audits = {{cryo::AuditLevel::Cg, static_cast<int>(lastSol.iterations),
                   static_cast<int>(ctx.maxIterations),
                   std::isfinite(lastSol.residual) ? lastSol.residual : 0.0, lastSol.ok}};
@@ -978,7 +1097,8 @@ std::vector<double> remarchFieldAtStep(const TransientInput& input, const Transi
                                        const TransientResult& result, int64_t k,
                                        const std::optional<cryo::SatTable>& table,
                                        cryo::conduction::ConductionBackend* backend,
-                                       int threadCount) {
+                                       int threadCount, const std::function<bool()>& cancelled) {
+  if (cancelled && cancelled()) return {};
   if (result.adaptiveRun) return {}; // use replayAdaptivePlateTransient: no uniform-grid surrogate
   if (k < 0 || result.timeS.empty() ||
       k > static_cast<int64_t>(result.timeS.size()) - 1)
@@ -998,7 +1118,7 @@ std::vector<double> remarchFieldAtStep(const TransientInput& input, const Transi
   // Rebuild the frozen context (prep + seed BC + schedule) — deterministic, so the frozen
   // Robin set is identical to the original march's. Pool rigs re-run their seed and therefore
   // need the SAME `table` the march used (absent ⇒ the prep/seed refuses ⇒ empty).
-  MarchContext ctx = buildMarchContext(input, spec, table, be, threadCount);
+  MarchContext ctx = buildMarchContext(input, spec, table, be, threadCount, cancelled);
   if (ctx.refused) return {};
   if (k > ctx.schedule.totalSteps) return {};
 
@@ -1065,9 +1185,11 @@ std::vector<double> remarchFieldAtStep(const TransientInput& input, const Transi
                                       ctx.maxIterations, ctx.rhoCp, be, threadCount);
   solver.setRobin(ctx.frozenRobin);
   for (int64_t s = base->stepIndex + 1; s <= k; ++s) {
+    if (cancelled && cancelled()) return {};
     transient_detail::StepOutcome o =
-        solver.step(ctx.schedule, ctx.prep, ctx.trackProfile, s, prevTShared);
-    if (!o.sol.ok) return {};
+        solver.step(ctx.schedule, ctx.prep, ctx.trackProfile, s, prevTShared,
+                    ctx.waterArgs ? &*ctx.waterArgs : nullptr);
+    if (!o.sol.ok || (cancelled && cancelled())) return {};
     if (s == k) return std::move(o.sol.T);  // the answer — no chain link needed
     prevTShared = cc::freezeField(std::move(o.sol.T));
     if (poolDynamic) {

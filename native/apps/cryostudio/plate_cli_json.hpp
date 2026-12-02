@@ -4,10 +4,12 @@
 #pragma once
 
 #include <nlohmann/json.hpp>
+#include <vector>
 
 namespace cryo {
 struct PlateSimInput;
 struct PlateSimResult;
+struct TecStageResult;
 struct PlateLoopSpec;
 struct PlateLoopResult;
 }
@@ -23,6 +25,7 @@ enum class MeshEncoding { Full, Omit };
 nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input,
                                        MeshEncoding meshes = MeshEncoding::Full);
 nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result);
+nlohmann::json tecStagesJson(const std::vector<cryo::TecStageResult>& stages);
 
 // E13/P2 (D-E13-17): the loop-of-plates dump. The spec side carries the resolved manifold inlet
 // and every station's canonical plate input; the result side carries the split bookkeeping, the

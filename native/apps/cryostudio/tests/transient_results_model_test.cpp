@@ -421,6 +421,14 @@ int main() {
     // Pool and film columns: present IFF the result carries them, SI names unchanged.
     cryo::plate::TransientResult r;
     check(transientCsvColumns(series, &r).size() == 2, "cols: an empty result adds no columns");
+    r.energyLedger = {{39.0, 38.5, 0.5, 0.0, 38.5, 19.0}};
+    const auto water = transientCsvColumns({}, &r);
+    check(water.size() == 4 && water[0].header == "heat_to_plate_W" && water[0].values[0] == 39.0 &&
+          water[1].header == "water_enthalpy_gain_W" && water[1].values[0] == 38.5 &&
+          water[2].header == "solid_storage_change_J" && water[2].values[0] == 0.5 &&
+          water[3].header == "tec_electrical_W" && water[3].values[0] == 19.0,
+          "detailed water ledger exports applied watts, fluid enthalpy, solid storage and module draw");
+    r.energyLedger.clear();
     r.poolPressurePa = {1.0e5, 1.1e5};
     r.poolLevelFraction = {0.9, 0.8};
     r.poolQevapPumpedW = {100.0, 90.0};

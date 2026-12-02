@@ -29,6 +29,7 @@
 #include "cryo/plate/sample.hpp"        // generateSamplePlate
 #include "cryo/plate/transient.hpp"   // TransientInput/TransientSpec/runTransient/remarch
 #include "plate_import.hpp"           // importStlIntoApp
+#include "plate_cli_json.hpp"
 #include "solver_thread.hpp"          // preparePlateRun (CoolProp-gated pool seed table)
 
 #ifdef CRYO_HAVE_COOLPROP
@@ -106,6 +107,8 @@ nlohmann::json canonicalTransientResultJson(const cryo::plate::TransientResult& 
     e["qOutW"] = s.qOutW;
     e["dStoredJ"] = s.dStoredJ;
     e["relError"] = s.relError;
+    if (s.waterEnthalpyGainW) e["waterEnthalpyGainW"] = *s.waterEnthalpyGainW;
+    if (s.tecElectricalW) e["tecElectricalW"] = *s.tecElectricalW;
     ledger.push_back(std::move(e));
   }
   j["energyLedger"] = std::move(ledger);
@@ -136,6 +139,13 @@ nlohmann::json canonicalTransientResultJson(const cryo::plate::TransientResult& 
   last["Tmax"] = r.lastStep.Tmax;
   last["TbaseAvg"] = r.lastStep.TbaseAvg;
   last["Rjc"] = r.lastStep.Rjc;
+  if (r.lastStep.channels) {
+    last["waterDutyW"] = r.lastStep.channels->duty;
+    if (r.lastStep.channels->mixedExitTemperature)
+      last["mixedOutletK"] = *r.lastStep.channels->mixedExitTemperature;
+    if (r.lastStep.tecStages)
+      last["tecStages"] = tecStagesJson(*r.lastStep.tecStages);
+  }
   j["lastStep"] = std::move(last);
   // E9/β (D-E9β-7): the pool block, PRESENT-IFF the march ran a dynamic pool (frozen-posture
   // dumps stay BYTE-IDENTICAL to α — no key).
@@ -780,6 +790,10 @@ int runTransientCommand(const Options& opts) {
   }
 
   app.engineReady({});
+  if (auto reason = app.singlePhaseChannelSetupBlocker(true)) {
+    std::fprintf(stderr, "transient: %s\n", reason->c_str());
+    return 1;
+  }
   std::optional<cryo::app::PlateRunRequest> plateRun = app.beginRunPlate();
   if (!plateRun) {
     // E14 (D-E14-18): name an import that left no plate geometry instead of "no mesh".
@@ -824,7 +838,7 @@ int runTransientCommand(const Options& opts) {
   if (wantGpu) {
     gpuBackend =
         cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu,
-                                                opts.cpuThreads);
+                                                opts.cpuThreads, opts.plateDevice);
     if (!gpuBackend->fallbackReason().empty()) {
       std::fprintf(stderr, "transient: SKIP GPU compare — %s\n",
                    gpuBackend->fallbackReason().c_str());
@@ -832,9 +846,7 @@ int runTransientCommand(const Options& opts) {
     }
   }
 
-  // Pool seeds (floodedPool / nucleatePool bath) need the SatTable built here (the CLI owns props,
-  // the plate_e2e sync-path discipline). E0 rigs need none; channels/TEC rigs are refused by
-  // runTransient itself.
+  // Use the worker's property preparation for the seed and the entire load schedule.
   std::optional<cryo::SatTable> seedTable;
   const bool poolDynamic = spec.pool.posture == cryo::plate::PoolPosture::Dynamic;
   const bool needsBathPrep = tin.plate.wettedMode == cryo::WettedMode::Bath &&
@@ -843,16 +855,19 @@ int runTransientCommand(const Options& opts) {
                              !cryo::plate::bathFluidUsesTable(tin.plate.bath->fluid);
   const bool needsPrep = (tin.plate.wettedMode == cryo::WettedMode::FloodedPool &&
                           tin.plate.flooded.has_value()) ||
-                         needsBathPrep;
+                         needsBathPrep || (tin.plate.channels &&
+                             tin.plate.channels->phase == cryo::ChannelPhase::SinglePhase);
   cryo::plate::PoolDynamics poolDynStorage;
   const cryo::plate::PoolDynamics* poolDyn = nullptr;
 #ifdef CRYO_HAVE_COOLPROP
   std::unique_ptr<cryo::PropsAPI> props;
+  PlatePrepResult prep;
   if (needsPrep || poolDynamic) props = cryo::makeCoolPropBackend();
   if (needsPrep) {
-    PlatePrepResult prep = preparePlateRun(*props, tin.plate);
+    prep = prepareTransientPlateRun(*props, tin, plateRun->coolantFluid ? &*plateRun->coolantFluid : nullptr);
     tin.plate = std::move(prep.input);
     seedTable = std::move(prep.table);
+    tin.liquidTable = prep.liquidTable;
   }
   // E9/β (D-E9β-2/6): the SHARED dynamic-pool run context (wider table + capacity + hook) —
   // one builder for the CLI and the worker, so UI-Run and --run-transient agree. The cycle
@@ -877,8 +892,7 @@ int runTransientCommand(const Options& opts) {
 #else
   if (needsPrep || poolDynamic) {
     std::fprintf(stderr,
-                 "transient: pool-mode seed needs CoolProp — rebuild with CRYO_BUILD_COOLPROP=ON, "
-                 "or use an E0 (internalChannels/allExceptBase) rig\n");
+                 "transient: the selected coolant requires a build with CoolProp\n");
     return 1;
   }
 #endif
@@ -886,14 +900,23 @@ int runTransientCommand(const Options& opts) {
   // ---- CPU byte-replay across thread counts (D-N5): two marches must be byte-identical --------
   // A DYNAMIC march replays through the REAL cycle hook both times (D-E9β-10c: the hook is part
   // of the determinism surface).
-  const cryo::plate::TransientResult r1 =
-      cryo::plate::runTransient(tin, spec, {}, seedTable, nullptr, 1, poolDyn);
+  const auto run = [&](cryo::conduction::ConductionBackend* backend, int threads) {
+    auto r = cryo::plate::runTransient(tin, spec, {}, seedTable, backend, threads, poolDyn);
+#ifdef CRYO_HAVE_COOLPROP
+    if (tin.plate.channels) {
+      remapCoolantWarnings(prep, r.warnings);
+      remapCoolantWarnings(prep, r.lastStep.warnings);
+      r.warnings.insert(r.warnings.end(), prep.warnings.begin(), prep.warnings.end());
+    }
+#endif
+    return r;
+  };
+  const auto r1 = run(nullptr, 1);
   // Keep the established 1-vs-4 validation when no explicit width was requested.
   const int replayThreads = opts.cpuThreads > 0 ? opts.cpuThreads : 4;
   auto cpuBackend = cryo::conduction::makeConductionBackend(
       cryo::conduction::BackendPreference::Cpu, replayThreads);
-  const cryo::plate::TransientResult r4 =
-      cryo::plate::runTransient(tin, spec, {}, seedTable, cpuBackend.get(), 0, poolDyn);
+  const auto r4 = run(cpuBackend.get(), 0);
   const std::string d1 = canonicalTransientResultJson(r1).dump();
   const std::string d4 = canonicalTransientResultJson(r4).dump();
   const bool replayOk = d1 == d4;
@@ -923,8 +946,7 @@ int runTransientCommand(const Options& opts) {
   // ---- optional CPU-vs-GPU tolerance comparison (NATIVE_GATES precedent) ----------------------
   bool gpuOk = true;
   if (wantGpu && gpuBackend != nullptr) {
-    const cryo::plate::TransientResult rGpu =
-        cryo::plate::runTransient(tin, spec, {}, seedTable, gpuBackend.get(), 0, poolDyn);
+    const auto rGpu = run(gpuBackend.get(), 0);
     const double dTmax = seriesMaxAbsDiff(r1.TmaxK, rGpu.TmaxK);
     const double dTbase = seriesMaxAbsDiff(r1.TbaseAvgK, rGpu.TbaseAvgK);
     constexpr double kTolK = 1e-3;  // the conduction CPU-vs-GPU |ΔT|∞ gate

@@ -299,7 +299,7 @@ void testRefusals() {
   cp::TransientResult r = cp::runTransient(in, lumpedSpec());
   ct::check(!r.ok && hasCode(r.warnings, "TRANSIENT_MATERIAL_INCAPABLE"),
             "refusal: steady-only material");
-  // Channels are deferred past α.
+  // Two-phase channel transients are unsupported.
   in = lumpedRig();
   cryo::ChannelFlowSpec ch;
   ch.refrigerant = "R134a";
@@ -309,7 +309,7 @@ void testRefusals() {
   in.plate.channels = ch;
   r = cp::runTransient(in, lumpedSpec());
   ct::check(!r.ok && hasCode(r.warnings, "TRANSIENT_UNSUPPORTED_MODE"), "refusal: channel modes");
-  // TEC rigs are deferred past α.
+  // TEC transients require the detailed single-phase boundary.
   in = lumpedRig();
   cryo::TecStageSpec tec;
   tec.qMax = 60;
@@ -334,6 +334,148 @@ void testRefusals() {
   r = cp::runTransient(in, spec);
   ct::check(!r.ok && hasCode(r.warnings, "TRANSIENT_STEP_LIMIT"),
             "refusal: maxStepCellProduct ceiling");
+}
+
+// A small, fully enclosed single-bore waterblock with a prescribed inlet and synthetic
+// constant-cp liquid. Its size keeps the time-refinement and full-field replay tests cheap.
+cp::TransientInput waterRig(bool tec) {
+  cp::TransientInput in;
+  auto& plate = in.plate;
+  plate.mesh = cp::generateWaterblockMesh(.020, .012, .006, .004, .002, .018, .002, .004);
+  plate.voxelSize = .001;
+  plate.material = {"copper", 390, 8960.0, 385.0};
+  plate.hCoolant = 1;
+  plate.Tcoolant = 300;
+  plate.wettedMode = cryo::WettedMode::InternalChannels;
+  plate.tolerance = 1e-10;
+  cryo::HeatSourceRect source;
+  source.label = "die";
+  source.x = .004; source.y = .002; source.w = .012; source.d = .008;
+  source.power = 8;
+  source.contactResistance = 12;
+  if (tec) source.tec = cryo::TecStageSpec{57, 66, 6.4, 14.4, 300, 3, {}};
+  plate.load.sources.push_back(source);
+  auto& ch = plate.channels.emplace();
+  ch.refrigerant = "Water";
+  ch.phase = cryo::ChannelPhase::SinglePhase;
+  ch.mdotTotal = .008;
+  ch.inletPressure = 200000;
+  ch.inletTemperature = 300;
+  ch.inletEnthalpy = 41800;
+  ch.inlet = cryo::PortBox{{.0015, 0, 0}, {.004, .012, .006}};
+  ch.outlet = cryo::PortBox{{.016, 0, 0}, {.0185, .012, .006}};
+  auto& liquid = in.liquidTable.emplace();
+  liquid.fluid = "Water"; liquid.pressure = ch.inletPressure; liquid.Tsat = 393;
+  for (int t = 290; t <= 380; t += 10) {
+    liquid.T.push_back(t); liquid.h.push_back(4180.0 * (t - 290));
+    liquid.rho.push_back(1000); liquid.mu.push_back(.001);
+    liquid.k.push_back(.6); liquid.cp.push_back(4180);
+  }
+  return in;
+}
+
+void testWaterTransient() {
+  for (const bool tec : {false, true}) {
+    const std::string tag = tec ? "water + TEC" : "water";
+    auto in = waterRig(tec);
+    in.plate.hAmbient = 20;
+    in.plate.Tambient = 295;
+    const auto steady = cp::simulatePlate(in.plate, {}, nullptr, {}, in.liquidTable);
+    auto spec = lumpedSpec(2, .5);
+    spec.frames.keyframeStride = 1;
+    const auto hold = cp::runTransient(in, spec);
+    ct::check(steady.ok && hold.ok && hold.lastStep.channels && hold.timeS.size() == 5,
+              tag + ": detailed steady seed and constant-load march", hold.error.value_or(""));
+    if (!steady.ok || !hold.ok || !hold.lastStep.channels || hold.timeS.size() != 5) continue;
+    const auto& seed = hold.energyLedger.front();
+    ct::check(seed.waterEnthalpyGainW && seed.qOutW > *seed.waterEnthalpyGainW &&
+                  seed.dStoredJ == 0 && std::abs(seed.qOutW - seed.qInW) < .05 &&
+                  seed.relError == std::abs(seed.qInW - seed.qOutW) / std::max(seed.qInW, seed.qOutW),
+              tag + ": steady seed reports nonzero water and ambient rejection, zero storage and measured imbalance");
+    ct::check(hasCode(hold.warnings, "TRANSIENT_WATER_QUASISTEADY") &&
+                  hold.provenance && hold.provenance->engineVersion == cp::E9_WATER_ENGINE_VERSION,
+              tag + ": quasi-steady boundary is identified");
+    ct::check(std::abs(hold.TmaxK.front() - steady.Tmax) < .01 &&
+                  std::abs(hold.TmaxK.front() - hold.TmaxK.back()) < .01,
+              tag + ": constant loads hold the steady solution");
+    in.profiles.push_back({"die", cp::stepProfile(8, 16, .5)});
+    const auto pulse = cp::runTransient(in, spec);
+    ct::check(pulse.ok && pulse.timeS.size() == 5 && pulse.lastStep.channels &&
+                  pulse.lastStep.tecStages.has_value() == tec,
+              tag + ": load step runs and reports the physical endpoint", pulse.error.value_or(""));
+    if (!pulse.ok || !pulse.lastStep.channels || pulse.timeS.size() != 5) continue;
+    ct::check(pulse.energyLedger[2].dStoredJ > 0, tag + ": copper stores energy after load increase");
+    for (std::size_t i = 1; i < pulse.energyLedger.size(); ++i) {
+      const auto& led = pulse.energyLedger[i];
+      const double coldW = cp::evalProfileLeft(in.profiles.front().profile, pulse.timeS[i]);
+      ct::check(led.waterEnthalpyGainW && led.tecElectricalW.has_value() == tec &&
+                    std::abs(led.qInW - coldW - led.tecElectricalW.value_or(0)) < .005 &&
+                    led.relError < .01,
+                tag + ": endpoint electrical + payload heat balances water enthalpy and storage");
+    }
+    const auto& ch = *pulse.lastStep.channels;
+    ct::check(ch.mixedExitTemperature &&
+                 std::abs(*pulse.energyLedger.back().waterEnthalpyGainW -
+                    .008 * 4180 * (*ch.mixedExitTemperature - 300)) < 1e-6,
+              tag + ": mixed outlet temperature agrees with independent water calorimetry");
+    if (tec && pulse.lastStep.tecStages && !pulse.lastStep.tecStages->empty()) {
+      const double tj = pulse.lastStep.tecStages->front().Tc + 16 * 12e-6 / (.012 * .008);
+      ct::check(pulse.lastStep.contactSources &&
+                    std::abs(tj - pulse.TjBySource.front().TjK.back()) < 1e-8 &&
+                    std::abs(tj - pulse.lastStep.contactSources->front().junctionTemp) < 1e-8,
+                tag + ": both junction readouts use the scheduled cold load and cold-face temperature");
+    }
+    cp::TransientResult sparse = pulse;
+    sparse.keyframes.resize(1);
+    const auto replay = cp::remarchFieldAtStep(in, spec, sparse, 3);
+    ct::check(sameDoubles(replay, pulse.keyframes[3].T), tag + ": exact replay from an earlier field");
+    auto refined = spec;
+    refined.step.dtMaxS = .25;
+    const auto half = cp::runTransient(in, refined);
+    refined.step.dtMaxS = .125;
+    const auto quarter = cp::runTransient(in, refined);
+    ct::check(half.ok && quarter.ok &&
+                  std::abs(quarter.TmaxK.back() - half.TmaxK.back()) <
+                      std::abs(half.TmaxK.back() - pulse.TmaxK.back()),
+              tag + ": endpoint temperature converges upon time-step halving");
+    in.plate.load.sources.front().power = 16;
+    const auto target = cp::simulatePlate(in.plate, {}, nullptr, {}, in.liquidTable);
+    auto longTime = lumpedSpec(300, 15);
+    const auto limit = cp::runTransient(in, longTime);
+    ct::check(target.ok && limit.ok && !limit.TmaxK.empty() &&
+                  std::abs(limit.TmaxK.back() - target.Tmax) < .02,
+              tag + ": long-time limit reaches coupled steady result", limit.error.value_or(""));
+    if (tec) {
+      bool stop = false;
+      const auto cancelled = cp::runTransient(in, spec,
+          [&](int64_t step, int64_t, double, const cp::TransientStepScalars&) {
+            stop = step == 1;
+            return true;
+          }, {}, nullptr, 0, nullptr, [&] { return stop; });
+      ct::check(cancelled.ok && cancelled.cancelled && cancelled.timeS.size() == 2 &&
+                    cancelled.lastStep.channels && cancelled.lastStep.tecStages &&
+                    cancelled.lastStep.tecStages->front().Qc == 8,
+                tag + ": cancellation preserves the last completed coupled state");
+      in.profiles[0].profile = cp::stepProfile(8, 10000, .5);
+      const auto refused = cp::runTransient(in, spec);
+      ct::check(!refused.ok && refused.timeS.size() == 2 && refused.lastStep.channels &&
+                    refused.lastStep.tecStages && refused.lastStep.tecStages->front().Qc == 8 &&
+                    hasCode(refused.warnings, "TRANSIENT_STEP_FAILED"),
+                tag + ": invalid operating point retains the previous complete water/TEC state",
+                refused.error.value_or(""));
+      if (refused.timeS.size() == 2 && cancelled.timeS.size() == 2 &&
+          refused.lastStep.channels && cancelled.lastStep.channels &&
+          refused.lastStep.tecStages && cancelled.lastStep.tecStages) {
+        ct::check(refused.energyLedger.size() == refused.timeS.size() &&
+                      refused.energyLedger.back().relError == cancelled.energyLedger.back().relError &&
+                      refused.lastStep.Tmax == cancelled.lastStep.Tmax &&
+                      refused.lastStep.totalPower == cancelled.lastStep.totalPower &&
+                      refused.lastStep.channels->mixedExitEnthalpy == cancelled.lastStep.channels->mixedExitEnthalpy &&
+                      refused.lastStep.tecStages->front().Th == cancelled.lastStep.tecStages->front().Th,
+                  tag + ": failure adds no ledger row and finalizes the same accepted state as cancellation");
+      }
+    }
+  }
 }
 
 // --------------------------------------------------------------------------------------------
@@ -1628,6 +1770,7 @@ int main() {
   testSchedule();
   testCsv();
   testRefusals();
+  testWaterTransient();
   testLumpedDecay();
   testSemiInfiniteSlab();
   testSteadyTieBack();

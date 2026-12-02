@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "cryo/plate/transient.hpp"
+#include "cryo/plate/channels/singlePhase/couple.hpp"
 #include "cryo/plate/voxelize.hpp"
 #include "simulate_prep.hpp"
 
@@ -18,7 +19,13 @@ struct StepOutcome {
   double appliedW{0};
   double dtS{0};
   double tS{0};
+  std::optional<SinglePhaseCoupleOutcome> water;
 };
+
+/// One detailed water solve at the scheduled cold loads. Empty prevT selects the steady seed.
+StepOutcome solveWaterStep(SinglePhaseCoupleArgs& args, const simprep::PreparedPlate& prep,
+                          const std::vector<const PowerProfile*>& profiles, double tS, double dtS,
+                          const std::shared_ptr<const std::vector<double>>& prevT);
 
 /// Rebuild the step's Neumann loads IN PLACE — cleared, then refilled track by track, cell by
 /// cell, in the same order — and report the total applied power. Reusing a caller's buffer
@@ -60,7 +67,8 @@ class StepSolver {
   /// Solve step `stepIndex` (1-based) from Tⁿ = `*prevT`.
   StepOutcome step(const TransientSchedule& schedule, const simprep::PreparedPlate& prep,
                    const std::vector<const PowerProfile*>& trackProfile, int64_t stepIndex,
-                   const std::shared_ptr<const std::vector<double>>& prevT);
+                   const std::shared_ptr<const std::vector<double>>& prevT,
+                   SinglePhaseCoupleArgs* water = nullptr);
 
  private:
   cc::ConductionBackend* backend_{nullptr};

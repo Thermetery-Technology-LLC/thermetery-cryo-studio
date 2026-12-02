@@ -488,6 +488,7 @@ std::string regionAdvisory(const cryo::SourceBodySpec& body, double voxelSize,
 }
 
 const char* placementToolHint(PlacementTool tool) {
+  if (tool == PlacementTool::Measure) return "Click two surface points to measure their distance.";
   if (tool == PlacementTool::Region)
     return "Drag an axis-aligned body face to place a hot spot. Right-drag rotates. Escape cancels.";
   if (tool == PlacementTool::Load)

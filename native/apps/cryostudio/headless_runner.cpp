@@ -4,6 +4,7 @@
 #include "headless_runner.hpp"
 
 #include <cstdio>
+#include <cryo/conduction.hpp>
 
 #include "builder_layout_cli.hpp"
 #include "coolant_table_cli.hpp"
@@ -27,6 +28,13 @@ std::optional<int> runHeadlessCommand(const Options& opts) {
   if (!command.has_value()) return std::nullopt;
 
   switch (*command) {
+    case HeadlessCommand::ListPlateDevices: {
+      const auto devices = cryo::conduction::listConductionDevices();
+      if (devices.empty()) std::puts("No compatible Vulkan compute GPU found.");
+      for (const auto& device : devices)
+        std::printf("%s\t%s\n", device.id.c_str(), device.name.c_str());
+      return 0;
+    }
     case HeadlessCommand::WorkshopSmoke:
       return smokeWorkshopRenderer();
     case HeadlessCommand::SurfaceSmoke:

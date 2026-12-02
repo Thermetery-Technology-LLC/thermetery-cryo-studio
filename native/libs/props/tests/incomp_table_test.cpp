@@ -111,6 +111,7 @@ void absentIsVerbatim(cryo::PropsAPI& props) {
   if (old && b.table) {
     check(sameColumns(*old, *b.table), "absent: table == the pre-E15 builder on every column");
     check(!b.table->freezeT.has_value(), "absent: freezeT absent on the HEOS kind");
+    check(b.table->saturationByPressure.empty(), "absent: no pressure-dependent saturation knots");
     check(static_cast<int>(b.table->T.size()) == 64, "absent: 64 knots");
     std::printf("  [incomp_table] Water 2e5 Pa: Tsat %.17g K, %zu knots, h[0] %.17g J/kg\n",
                 b.table->Tsat, b.table->T.size(), b.table->h.front());
@@ -123,6 +124,24 @@ void absentIsVerbatim(cryo::PropsAPI& props) {
   const cryo::CoolantTableBuild bE = cryo::buildCoolantTable(props, ethanol, 1.5e5, 280.0, 330.0);
   check(oldE.has_value() && bE.table.has_value() && sameColumns(*oldE, *bE.table),
         "absent: Ethanol HEOS arm == the pre-E15 builder");
+}
+
+void waterSaturationByPressure(cryo::PropsAPI& props) {
+  const auto build = cryo::buildCoolantTable(props, cryo::CoolantFluidSpec{}, 2e5, 300.0, 310.0, true);
+  check(build.table && build.table->saturationByPressure.size() >= 2,
+        "water: pressure-resolved table carries a bubble-point curve");
+  if (!build.table || build.table->saturationByPressure.size() < 2) return;
+  const auto& curve = build.table->saturationByPressure;
+  check(curve.front()[0] == 1e5 && curve.back()[0] == 2e5 && curve.back()[1] - curve.front()[1] > 15,
+        "water: the half-inlet pressure has a materially lower boiling temperature");
+  bool monotone = true;
+  double largestError = 0;
+  for (std::size_t i = 0; i < curve.size(); ++i) {
+    if (i) monotone = monotone && curve[i][0] > curve[i - 1][0] && curve[i][1] > curve[i - 1][1];
+    const double direct = props.props("T", "P", curve[i][0], "Q", 0, "Water");
+    largestError = std::max(largestError, std::abs(curve[i][1] - direct));
+  }
+  check(monotone && largestError < 1e-6, "water: every saturation knot agrees with the direct liquid bubble point");
 }
 
 void megThirtyPercent(cryo::PropsAPI& props) {
@@ -231,6 +250,7 @@ void refusals(cryo::PropsAPI& props) {
 int main() {
   std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
   absentIsVerbatim(*props);
+  waterSaturationByPressure(*props);
   megThirtyPercent(*props);
   incompVsHeosWater(*props);
   refusals(*props);

@@ -1,72 +1,46 @@
 # Getting started with Cryo Studio
 
-This guide takes you from download to a solved liquid cold plate in about 15 minutes. Text in bold is the exact label you will see in the app.
+Solve a liquid cold plate in about 15 minutes. Bold text matches app labels.
 
-## 1. Get and start the app
+## 1. Start Cryo Studio
 
-1. Download the newest `cryostudio-<version>-<commit>.zip` from the Cryo Studio GitHub Releases page.
-2. Right-click the zip: *Properties*, tick *Unblock* if shown, *OK*.
-3. Unzip to a writable folder. Keep `shaders`, `docs` and `RELEASE.json` beside `cryostudio.exe`.
-4. Double-click `cryostudio.exe`. If *Windows protected your PC* appears, click *More info*, then *Run anyway*.
-5. A console window opens beside the app. Leave it open.
+Download the Windows ZIP from GitHub Releases. In its Properties, tick *Unblock* if shown. Extract the entire ZIP to a writable folder, keeping `shaders`, `docs` and `RELEASE.json` beside `cryostudio.exe`. Double-click the EXE and leave its console open. If Windows displays *Windows protected your PC*, choose *More info*, then *Run anyway*. If the window never opens, check your Vulkan driver and read the console's `fatal:` line.
 
-The window needs a Vulkan graphics driver. If it never appears, run `cryostudio.exe` from Command Prompt and read the line starting `fatal:`.
+Choose a workspace in the header. **Builder** edits the cycle, **Workshop** shows its 3-D layout, **Plate Lab** edits the cold plate and **Cycle results** shows the solved cycle. In narrow windows, click the current workspace name to switch. An asterisk marks unsaved edits.
 
-The tabs: **Builder** (refrigeration cycle), **Workshop** (3-D layout), **Plate Lab** (cold plate), **Results** (cycle results). The top-bar **▶ Run** solves the cycle only.
+## 2. Solve the Waterblock example
 
-## 2. Worked example: a liquid cold plate
+1. In **Plate Lab**, open **Geometry** → **Load design preset** → **Waterblock**. The 60 × 20 × 8 mm copper block has one straight channel, a 200 W die and water entering at 300 K and 20 g/s.
+2. Choose **Run plate** in the header. Watch the status bar or choose **Cancel plate**. In narrow windows, **Model** opens the tree. Switch between **Canvas** and **Inspector** at the smallest widths.
+3. Open **Plate results**. **Total power** should read 200 W, **Plate duty** should be within 0.4 W of 200 W, and **Convergence** should read **converged**. **Mixed exit T** should be about 29.2 °C. **T max** is the hottest solid temperature. “Total ΔP” is the channel pressure drop.
+4. Under **Channels**, set **Mass flow ṁ** to 40 g/s, press Enter and rerun. The water's temperature rise halves from about 2.4 K to 1.2 K. Check **Mixed exit T** for about 28.0 °C. Ctrl+Z restores 20 g/s.
+5. Save with Ctrl+S. Under **File** → **Export**, choose **Plate summary (CSV)** or **Temperature field for ParaView (VTK)**.
 
-Goal: a 200 W die on a 60 × 20 × 8 mm copper block with one straight water channel.
+This **Uniform/manual** preset uses a 0.25 mm **Voxel size**. Halving it raised **T max** by about 0.2 K. Check accuracy at finer resolution. **Field display** controls sections, shading and 3-D views. See [Water-cooled TECs](water-cooled-tec.md) for active modules.
 
-1. Click the **Plate Lab** tab. In the **Geometry** card, open **Load design preset** and choose **Waterblock**.
-2. Click **Run plate sim**. **Cancel plate job** stops a run.
-3. Read the **Results** card of **Plate Lab**:
-   - **T max** is the hottest solid temperature.
-   - **Total power** should read 200 W.
-   - **Plate duty** is the heat the water removes: 200 W, within 0.4 W.
-   - **Convergence** should read **converged**.
-   - **Mixed exit T** is the outlet water temperature: about 29.2 °C.
-   - "Total ΔP" is the channel pressure drop.
-4. Set **Mass flow ṁ** to 40 g/s, press Enter and click **Run plate sim** again. **Mixed exit T** reads about 28.0 °C. Ctrl+Z, or Undo in the **Edit** menu, goes back to 20 g/s.
-5. Save with **File** > **Save** (Ctrl+S).
-6. **File** > **Export** writes the result you are looking at, for example **Plate summary (CSV)** or **Temperature field for ParaView (VTK)**. A greyed-out item has no result yet; hover it for the reason.
+## 3. Build your own plate
 
-What the template set: a copper block, water at about 26.9 °C (300 K) and 20 g/s, and one 200 W load. The channel card is titled **Refrigerant channels**, but the coolant here is water.
+In **Simulation setup**, enable **GPU (Vulkan f64)** and select a **Compute GPU** or **Automatic**. Cryo Studio remembers this choice for subsequent solves on this machine.
 
-Hand check: all 200 W leave in the water, so it warms by 200 W ÷ (0.020 kg/s × 4180 J/(kg·K)), about 2.4 K. At 40 g/s the rise halves to about 1.2 K. If **Mixed exit T** or **Plate duty** is far off, report it (section 5).
+For an STL, follow [Exporting from SolidWorks](solidworks-export.md). In **Geometry**, set **STL units**, choose **Import STL…** and check **Load face** and **Bounding box**. Under **Channels**, tick **enable** in **Refrigerant channels**, choose **Single-phase (waterblock)** and set the coolant.
 
-Accuracy: the template solves on **Uniform/manual** at a **Voxel size** of 0.25 mm. A Uniform run has no **Resolution check**, so it does not check its own accuracy. **T max** was measured about 0.2 K below a run at half the voxel size, and that finer run is not the limit either.
+Choose **Auto-propose ports** and check that both bands cover the channel ends. For manual placement, choose **Place inlet** or **Place outlet** and click the plate face over a channel. Select an existing port under **Channels** or click its outline with **Select**. For buried ports, use **View options** → **Select through surfaces**.
 
-## 3. Your own plate
+For a dimensioned plate, choose **Geometry** → **New cold plate** → **Parallel** or **Serpentine**. Edit **Cold plate parameters** and choose **Regenerate**. The generator sets the water and ports. **Detach** enables manual port editing. On an even-pass serpentine, both ports share one end, so skip **Auto-propose ports**.
 
-From CAD:
+Choose **Place load** or **Place region**, set power, then drag a footprint. With **Select**, drag the die’s center to move it or an edge or corner to resize. **Snap to grid** aligns offsets and dragged edges to **Spacing (mm)**. Clear it for free dragging. Esc cancels. **Measure** gives point-to-point distance.
 
-1. Export as in [Exporting from SolidWorks](solidworks-export.md).
-2. In **Plate Lab**, set **STL units**, click **Import STL…**, then check **Load face** and **Bounding box**.
-3. Edit the loads in the **Loads** card.
-4. In **Refrigerant channels**, tick **enable**, choose **Single-phase (waterblock)** and set the coolant.
-5. Click **Auto-propose ports**, which bands the two ends of the longest horizontal axis; check they cover your channel ends. Or choose **Place inlet** or **Place outlet** in the centre view toolbar and click a plate face over a channel.
-6. Click **Run plate sim**.
+In 3D, click an axis or **Bottom (-Z)** for a face view. Choose **Pan** to left-drag, or use the arrows. Zoom with the slider or wheel. Select a die or port, choose **Frame selection**, then right-drag to orbit it. **Fit plate** restores the full view.
 
-From dimensions:
+## 4. Couple the plate to a cycle
 
-1. Click **New cold plate**, then **Parallel** or **Serpentine**, and set the dimensions in the **Cold plate parameters** card. **Regenerate** rebuilds the plate from the card.
-2. Edit the loads, then click **Run plate sim**.
+For a uniform coolant heat-transfer coefficient, select **from cycle result** and enable **Solve for power**. Cryo Studio solves the cycle at each trial load. **Binding constraint** shows whether refrigeration capacity or junction temperature limited the die. A cycle-fed flooded pool also checks boiling limits. With manual cooling, **Plate-only power** applies to the specified conditions. For a fixed-load run with uniform cooling, **from cycle result** holds the temperature from the previous cycle run.
 
-The generator sets the water and the ports, so **Auto-propose ports**, **Place inlet** and **Place outlet** stay disabled until you click **Detach**. Skip **Auto-propose ports** on an even-pass serpentine: both ports share one end.
+1. Choose **File** → **Examples** → **R290 chiller, 1 kW cold plate**. In **Builder**, choose **Run cycle**.
+2. In **Plate Lab** → **Geometry**, choose **Use sample plate**. In **Channels**, tick **enable**, select **Two-phase (boiling refrigerant)** and set **Inlet state source** to **From cycle**. Choose **Auto-propose ports**.
+3. Choose **Run plate**. In **Plate results**, compare **vs loop Q_evap** and **Mixed exit SH** with the cycle.
+4. Choose **Apply duty + ΔP to loop**, then **Simulate** → **Run cycle**. Inspect **Cycle results**. Leave **Link to Plate Lab** unchecked to keep the applied duty.
 
-## 4. Cycle plus cold plate
+## 5. Send feedback
 
-1. Top bar **Demos**: choose **R290 chiller, 1 kW cold plate**, then **▶ Run**.
-2. In **Plate Lab**, click **Use sample plate**. In **Refrigerant channels**, tick **enable**, choose **Two-phase (boiling refrigerant)**, set **Inlet state source** to **From cycle**, click **Auto-propose ports**.
-3. Click **Run plate sim**; compare **vs loop Q_evap** and **Mixed exit SH** with the cycle.
-4. Click **Apply duty + ΔP to loop**, then **▶ Run** again. Do not tick **Link to Plate Lab** afterwards: it overwrites the applied duty.
-
-## 5. Help and feedback
-
-The **Help** menu opens this guide, the SolidWorks export guide and two feedback forms:
-
-- **Report a usability problem…** for anything slow, confusing or blocking.
-- **I went back to SolidWorks or ANSYS…** whenever you had to finish a job in another tool.
-
-For the version field: **Help** > **About / Credits**, **Copy release line**, paste.
+Under **Help**, choose **Report a usability problem…** or **I went back to SolidWorks or ANSYS…**. For the version field, choose **About / Credits** → **Copy release line** and paste.

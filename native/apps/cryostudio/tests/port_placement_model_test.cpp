@@ -697,6 +697,21 @@ int main() {
   testCommit();
   testOnePickOneUndoStep();
   testWireframe();
+  {
+    const cryo::PortRegion inlet = cryo::PortBox{{0,0,0},{.004,.020,.008}};
+    const cryo::PortRegion outlet = cryo::PortBox{{.050,0,0},{.054,.020,.008}};
+    const Vec3 datum{.100, .200, .300};
+    const cryostudio::CursorRay fromLeft{{0,.210,.304},{1,0,0}};
+    const auto visible = pickPlatePort(inlet, outlet, datum, fromLeft, .100, false, 1e-9);
+    check(visible && visible->end == PortEnd::Inlet && near(visible->distance, .100),
+          "selects the closest exposed port in translated plate coordinates");
+    check(!pickPlatePort(inlet, outlet, datum, fromLeft, .09, false, 1e-9),
+          "foreground solid shields both ports");
+    const auto through = pickPlatePort(std::nullopt, outlet, datum, fromLeft, .09, true, 1e-9);
+    check(through && through->end == PortEnd::Outlet, "explicit through-selection reaches a buried port");
+    check(!pickPlatePort(inlet, outlet, datum, {{0,.24,.304},{1,0,0}}, std::nullopt, true, 0),
+          "ray parallel to and outside port envelopes misses");
+  }
   testUniformCheck();
   testPortCheckCache();
   testAdaptiveStatus();

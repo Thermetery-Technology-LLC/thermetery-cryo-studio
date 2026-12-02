@@ -14,7 +14,6 @@ bool near(double a, double b) { return std::abs(a - b) < 1e-12; }
 int main() {
   using namespace cryostudio::ui;
   PlateRulerState state;
-  state.enabled = true;
   placeRulerPoint(state, {0.0012, 0, 0});
   placeRulerPoint(state, {0.0042, 0.004, 0});
   check(state.points == 2 && near(rulerLength(state), 0.005), "3-4-5 measurement is in world metres");
@@ -40,7 +39,7 @@ int main() {
   check(state.first == beforeParallel, "parallel ray never corrupts measurement");
   check(!rulerPlaneHit({0, 0, 1}, {0, 0, 1}, {0, 0, 0}, {0, 0, 1}), "behind-camera plane is refused");
   clearRuler(state);
-  check(state.enabled && state.points == 0 && state.drag == RulerHandle::None, "clear keeps measurement tool armed");
+  check(state.points == 0 && state.drag == RulerHandle::None, "clear drops both endpoints and the live drag");
   placeRulerPoint(state, {std::numeric_limits<double>::quiet_NaN(), 0, 0});
   check(state.points == 0, "non-finite picks are ignored");
   return failures == 0 ? 0 : 1;

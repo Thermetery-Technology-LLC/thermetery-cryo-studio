@@ -82,12 +82,17 @@ add_executable(cryostudio
   ui/platelab/results_panel_model.cpp
   ui/platelab/plate_lab_view_model.cpp
   ui/platelab/plate_panel_widgets.cpp
+  ui/platelab/plate_model_tree.cpp
   ui/platelab/geometry_panel.cpp
   ui/platelab/controls_panel.cpp
   ui/platelab/results_panel.cpp
   ui/platelab/loadmap_editor.cpp
   ui/platelab/plate_viewport_model.cpp
   ui/platelab/plate_viewport.cpp
+  ui/platelab/plate_camera_controls.cpp
+  ui/platelab/die_handle_model.cpp
+  ui/platelab/die_handle_overlay.cpp
+  ui/platelab/plate_frame_selection.cpp
   ui/platelab/viewport_edit_model.cpp
   ui/platelab/ruler_model.cpp
   ui/platelab/ruler_overlay.cpp
@@ -317,6 +322,28 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::plate_viewport_model" COMMAND cryostudio_plate_viewport_model_test)
   set_tests_properties("cryostudio::plate_viewport_model" PROPERTIES LABELS "cpu;app")
 
+  add_executable(cryostudio_plate_frame_selection_test
+    tests/plate_frame_selection_test.cpp
+    ui/platelab/plate_frame_selection.cpp
+    ui/platelab/die_handle_model.cpp
+    ui/platelab/viewport_edit_model.cpp)
+  target_include_directories(cryostudio_plate_frame_selection_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_plate_frame_selection_test PRIVATE cryo_plate cryo_app)
+  cryo_target_warnings(cryostudio_plate_frame_selection_test)
+  cryo_fp_strict(cryostudio_plate_frame_selection_test)
+  add_test(NAME "cryostudio::plate_frame_selection" COMMAND cryostudio_plate_frame_selection_test)
+  set_tests_properties("cryostudio::plate_frame_selection" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_plate_camera_controls_test
+    tests/plate_camera_controls_test.cpp ui/platelab/plate_camera_controls.cpp
+    ui/platelab/plate_viewport_model.cpp render3d.cpp)
+  target_include_directories(cryostudio_plate_camera_controls_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_plate_camera_controls_test PRIVATE cryo_app cryo_plate imgui)
+  cryo_target_warnings(cryostudio_plate_camera_controls_test)
+  cryo_fp_strict(cryostudio_plate_camera_controls_test)
+  add_test(NAME "cryostudio::plate_camera_controls" COMMAND cryostudio_plate_camera_controls_test)
+  set_tests_properties("cryostudio::plate_camera_controls" PROPERTIES LABELS "cpu;app")
+
   # D-V4-9 mechanism guard (0.4.2 review MINOR-1): the nearest-sampler AddCallback pair probed on
   # a real context-free ImDrawList — links imgui core (no device, no window, no backend init).
   add_executable(cryostudio_viewport_image_draw_test
@@ -420,10 +447,29 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::ruler_model" COMMAND cryostudio_ruler_model_test)
   set_tests_properties("cryostudio::ruler_model" PROPERTIES LABELS "cpu;app")
 
+  add_executable(cryostudio_die_handle_model_test
+    tests/die_handle_model_test.cpp ui/platelab/die_handle_model.cpp)
+  target_include_directories(cryostudio_die_handle_model_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_die_handle_model_test PRIVATE cryo_plate)
+  cryo_target_warnings(cryostudio_die_handle_model_test)
+  cryo_fp_strict(cryostudio_die_handle_model_test)
+  add_test(NAME "cryostudio::die_handle_model" COMMAND cryostudio_die_handle_model_test)
+  set_tests_properties("cryostudio::die_handle_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_die_handle_overlay_test
+    tests/die_handle_overlay_test.cpp ui/platelab/die_handle_overlay.cpp
+    ui/platelab/die_handle_model.cpp render3d.cpp)
+  target_include_directories(cryostudio_die_handle_overlay_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_die_handle_overlay_test PRIVATE cryo_plate cryo_app imgui)
+  cryo_target_warnings(cryostudio_die_handle_overlay_test)
+  cryo_fp_strict(cryostudio_die_handle_overlay_test)
+  add_test(NAME "cryostudio::die_handle_overlay" COMMAND cryostudio_die_handle_overlay_test)
+  set_tests_properties("cryostudio::die_handle_overlay" PROPERTIES LABELS "cpu;app")
+
   add_executable(cryostudio_viewport_edit_model_test
-    tests/viewport_edit_model_test.cpp ui/platelab/viewport_edit_model.cpp)
+    tests/viewport_edit_model_test.cpp ui/platelab/viewport_edit_model.cpp ui/platelab/die_handle_model.cpp)
   target_include_directories(cryostudio_viewport_edit_model_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_viewport_edit_model_test PRIVATE cryo_core)
+  target_link_libraries(cryostudio_viewport_edit_model_test PRIVATE cryo_plate)
   cryo_target_warnings(cryostudio_viewport_edit_model_test)
   cryo_fp_strict(cryostudio_viewport_edit_model_test)
   add_test(NAME "cryostudio::viewport_edit_model" COMMAND cryostudio_viewport_edit_model_test)
@@ -727,11 +773,12 @@ if(CRYO_BUILD_TESTS)
 
   add_executable(cryostudio_window_view_transition_test
     tests/window_view_transition_test.cpp
+    ui/top_bar.cpp
     ui/view_registry.cpp
     window_view_transition.cpp)
   target_include_directories(cryostudio_window_view_transition_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_window_view_transition_test PRIVATE cryo_app)
+  target_link_libraries(cryostudio_window_view_transition_test PRIVATE cryo_app imgui)
   cryo_target_warnings(cryostudio_window_view_transition_test)
   cryo_fp_strict(cryostudio_window_view_transition_test)
   add_test(NAME "cryostudio::window_view_transition"
@@ -1578,6 +1625,14 @@ if(CRYO_BUILD_TESTS)
     set_tests_properties("cryostudio::plate_e2e_ui" PROPERTIES
       LABELS "app;coolprop"
       ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+    add_test(NAME "cryostudio::plate_e2e_cycle_power"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/demo2-cascade.json"
+                     "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_cycle_power"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_cycle_power.cmake")
+    set_tests_properties("cryostudio::plate_e2e_cycle_power" PROPERTIES LABELS "app;coolprop")
 
     # E17 1C.3 (spec 1C tests 10 and 11): the headless twin of File > Export. One driver
     # (export_e2e.cmake, CMake commands only) for both; each test has its own output root because

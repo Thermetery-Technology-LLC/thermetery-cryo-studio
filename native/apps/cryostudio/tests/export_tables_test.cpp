@@ -711,6 +711,7 @@ void fingerprintRuleChecks() {
   {
     cryo::app::AppState app;
     stageSamplePlate(app);
+    app.plate.tcoolantMode = cryo::app::TcoolantMode::Manual;  // this fixture has no refrigeration graph
     std::vector<cryo::HeatSourceRect> dies = app.plate.load.sources;
     dies.front().label = "die";
     cryo::HeatSourceRect other = dies.front();
@@ -1138,9 +1139,35 @@ int main() {
     check(findRow(rows, "solve_for,solves,") == "solve_for,solves,5,,", "plate: solves");
     check(rows.back() == "warning,LOAD_FOOTPRINT_QUANTIZED,info,,\"landed, \"\"approx\"\"\"",
           "plate: warning row, quoted note: " + rows.back());
+    plate.solveForResult->bindingConstraint = "loop";
+    auto& loop = plate.solveForResult->loop.emplace();
+    loop.capacity = 270;
+    loop.cycleConverged = true;
+    loop.poolTemp = 210.15;
+    const auto coupledRows = body(cryostudio::plateSummaryCsv(plate, stamp));
+    check(findRow(coupledRows, "solve_for,binding_constraint,") == "solve_for,binding_constraint,loop,," &&
+              findRow(coupledRows, "solve_for,total_loop_capacity,") == "solve_for,total_loop_capacity,270,W," &&
+              !findRow(coupledRows, "solve_for,evaporating_T,").empty(),
+          "coupled export distinguishes die power from total refrigeration capacity");
     plate.solveForResult.reset();
     check(body(cryostudio::plateSummaryCsv(plate, stamp)).size() == 1 + 14 + 1,
           "plate: header + 14 plate rows + 1 warning without solve_for or channels");
+    cryo::TecStageResult stage;
+    stage.label = "die";
+    stage.Qc = 20;
+    stage.powerElec = 19;
+    stage.Qh = 39;
+    stage.Tc = 293.15;
+    stage.Th = 313.15;
+    plate.tecStages = {stage};
+    const auto tecRows = body(cryostudio::plateSummaryCsv(plate, stamp));
+    check(findRow(tecRows, "tec0,cold_load,") == "tec0,cold_load,20,W,die" &&
+          findRow(tecRows, "tec0,electrical_input,") == "tec0,electrical_input,19,W,die" &&
+          findRow(tecRows, "tec0,heat_to_plate,") == "tec0,heat_to_plate,39,W,die" &&
+          findRow(tecRows, "tec0,cold_face_T,") == "tec0,cold_face_T,20,C,die" &&
+          findRow(tecRows, "tec0,hot_face_T,") == "tec0,hot_face_T,40,C,die",
+          "TEC summary keeps payload, electrical input, hot load and both face temperatures distinct");
+    plate.tecStages.reset();
   }
 
   // ---- plate_sources ----------------------------------------------------------------------
@@ -1207,6 +1234,12 @@ int main() {
     plate.loadPlacements = std::vector<cryo::LoadPlacementResult>{lp};
 
     const std::string csv = cryostudio::plateSourcesCsv(plate, &prov, stamp);
+    auto withTec = prov;
+    for (auto& src : withTec.loadSources) src.tec.emplace();
+    const auto tecSources = body(cryostudio::plateSourcesCsv(plate, &withTec, stamp));
+    check(findRow(tecSources, "estimate,").starts_with("<missing") &&
+              findRow(tecSources, "contact,").starts_with("contact,"),
+          "a TEC exports the cold-side contact junction without a copper-derived junction estimate");
     check(startsWithEnvelope(csv, "plate_sources"), "sources: envelope");
     const std::vector<std::string> rows = body(csv);
     check(at(rows, 0) == "kind,key,applied_power_W,cell_count,T_base_avg_C,T_junction_avg_C,"

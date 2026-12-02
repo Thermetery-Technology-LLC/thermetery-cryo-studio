@@ -257,6 +257,15 @@ class ConductionBackend {
   virtual std::shared_ptr<adaptive::DiffusionExecutionBackend> adaptiveExecution() { return {}; }
 };
 
+struct ConductionDevice {
+  std::string id;   ///< Physical device UUID, 32 lowercase hex digits.
+  std::string name; ///< Vulkan driver display name; two boards can share one name.
+};
+
+/// Eligible Vulkan compute devices in automatic-selection order. Only an instance is created;
+/// no shaders, logical device or graphics context are required. Empty on CPU-only builds.
+std::vector<ConductionDevice> listConductionDevices();
+
 /// Build a backend per `preference` (D-N6 degradation ladder):
 ///   Gpu → attempt the Vulkan context (loader-private dispatch, shaderFloat64 device,
 ///         committed SPIR-V); safe to create WHILE an app render context is alive;
@@ -269,8 +278,11 @@ class ConductionBackend {
 /// small pool of at most four workers with ceil(activeCells/32768) for wider pools. The wider
 /// budget rounds down to powers of two below the CPU cap; the full min(logical CPUs, 32) cap
 /// is retained when reached.
-/// This is an execution setting, independent of the physical problem and serialized design.
+/// Empty preferredDeviceId chooses automatically. A specific ID must match an eligible device;
+/// otherwise GPU preference returns CPU with a fallback reason identifying the requested ID.
+/// These are execution settings, independent of the physical problem and serialized design.
 std::unique_ptr<ConductionBackend> makeConductionBackend(BackendPreference preference,
-                                                       int cpuThreadCount = 0);
+                                                       int cpuThreadCount = 0,
+                                                       const std::string& preferredDeviceId = {});
 
 }  // namespace cryo::conduction

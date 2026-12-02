@@ -57,13 +57,16 @@ void modifiersDoNotSelect() {
   opts.transientDurationS = 5.0;
   opts.transientDtMaxS = 1.0;
   opts.transientGamma = true;
-  opts.plateSolveFor = "die:85";
+  opts.plateSolveFor = cryostudio::PlatePowerTarget{"die", 85.0};
 
   expect(opts, std::nullopt, "modifiers and window-staging fields do not select a command");
 }
 
 void compoundSelectors() {
   Options opts;
+  opts.listPlateDevices = true;
+  expect(opts, HeadlessCommand::ListPlateDevices, "compute device listing needs no window");
+  opts = {};
   opts.savePlateProject = "embedded.json";
   expect(opts, HeadlessCommand::PlateE2e, "--save-plate-project selects headless project migration");
   opts = {};

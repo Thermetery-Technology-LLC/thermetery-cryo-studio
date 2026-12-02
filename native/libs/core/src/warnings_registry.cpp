@@ -261,7 +261,7 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"TEC_THERMAL_RUNAWAY", {kCrit}, "plate/tec/warnings.ts"},         // 1 - A*C <= 0 (D-E7-20)
       {"TEC_DATASHEET_INCONSISTENT", {kInfo}, "plate/tec/warnings.ts"},  // qMax cross-check (D-E7-12)
       {"TEC_NOT_CONVERGED", {kWarn}, "plate/tec/warnings.ts"},           // folded base-loop cap hit
-      {"TEC_UNSUPPORTED_MODE", {kCrit}, "plate/tec/warnings.ts"},        // tec on E1/sp/sc/E4 (D-E7-14 rev.; sp joined at the β+γ integration, sc at the ζ integration)
+      {"TEC_UNSUPPORTED_MODE", {kCrit}, "plate/tec/warnings.ts"},
 
       // ---- E7ζ supercritical sCO2 channels: plate/channels/supercritical/warnings.ts ----
       // Code SET frozen at ζ.0 (D-E7-28/29). SC_EXPERIMENTAL is ALWAYS on a supercritical-solved
@@ -279,7 +279,8 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       // the D-E9-3 primitive underneath). Registered here so the code set stays single-sourced.
       {"TRANSIENT_BAD_SPEC", {kCrit}, "native transient.cpp"},            // duration/dtMax/caps invalid: refuse
       {"TRANSIENT_BAD_PROFILE", {kCrit}, "native transient.cpp"},         // malformed bound PWL: refuse (fail closed)
-      {"TRANSIENT_UNSUPPORTED_MODE", {kCrit}, "native transient.cpp"},    // channels (E1/sp/sc) or TEC rig in α: refuse
+      {"TRANSIENT_UNSUPPORTED_MODE", {kCrit}, "native transient.cpp"},
+      {"TRANSIENT_WATER_QUASISTEADY", {kInfo}, "native transient.cpp"},
       {"TRANSIENT_MATERIAL_INCAPABLE", {kCrit}, "native transient.cpp"},  // material lacks density/cp (D-E9-6): refuse
       {"TRANSIENT_STEP_LIMIT", {kCrit}, "native transient.cpp"},          // maxSteps / maxStepCellProduct ceiling: refuse
       {"TRANSIENT_STEP_FAILED", {kCrit}, "native transient.cpp"},         // seed or mid-march solve failure: abort/partial

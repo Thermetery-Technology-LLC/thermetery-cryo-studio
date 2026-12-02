@@ -43,6 +43,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <string>
@@ -51,6 +52,7 @@
 #include "cryo/app/vec_math.hpp"
 #include "gpu_window.hpp"
 #include "vk_buffers.hpp"
+#include "win32_dialog.hpp"
 
 namespace cryostudio {
 
@@ -87,6 +89,13 @@ struct SceneUbo {
 
 std::string resolveSpvDir() {
   if (const char* env = std::getenv("CRYO_SPV_DIR"); env && env[0]) return env;
+  const std::string exeDir = executableDirectory();
+  if (!exeDir.empty()) {
+    const std::string packaged = exeDir + "/shaders/compiled";
+    std::error_code error;
+    const std::filesystem::path directory(std::u8string(packaged.begin(), packaged.end()));
+    if (std::filesystem::is_directory(directory, error)) return packaged;
+  }
 #ifdef CRYO_SPV_DIR_DEFAULT
   return CRYO_SPV_DIR_DEFAULT;
 #else
@@ -95,7 +104,8 @@ std::string resolveSpvDir() {
 }
 
 std::vector<uint32_t> readSpv(const std::string& path, std::string& err) {
-  std::ifstream f(path, std::ios::binary | std::ios::ate);
+  const std::filesystem::path file(std::u8string(path.begin(), path.end()));
+  std::ifstream f(file, std::ios::binary | std::ios::ate);
   if (!f.is_open()) {
     err = "cannot open committed SPIR-V: " + path;
     return {};

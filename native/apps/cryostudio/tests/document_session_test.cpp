@@ -814,6 +814,22 @@ void recentFiles() {
   } cleanup{root};
 
   stateDirectory(root);
+  {
+    const auto preferenceDir = root / u8"GPU-préférence";
+    const std::string id = "abcdef00000000001234567890abcdef";
+    std::string error;
+    check(cryostudio::loadComputeDeviceId(preferenceDir).empty() && !fs::exists(preferenceDir),
+          "a new session defaults to automatic without writing");
+    check(cryostudio::saveComputeDeviceId(preferenceDir, id, error) &&
+              cryostudio::loadComputeDeviceId(preferenceDir) == id,
+          "a device preference survives restart in a Unicode state directory");
+    check(cryostudio::saveComputeDeviceId(preferenceDir, {}, error) &&
+              cryostudio::loadComputeDeviceId(preferenceDir).empty(),
+          "choosing automatic clears a previous selection");
+    std::ofstream(preferenceDir / "plate-device.txt") << "malformed";
+    check(cryostudio::loadComputeDeviceId(preferenceDir).empty(),
+          "an invalid preference uses automatic");
+  }
   const auto state = root / u8"\u00c9tat local";
   RecentFiles recent;
   recent.load(state);

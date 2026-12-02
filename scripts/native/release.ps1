@@ -153,6 +153,7 @@ Remove-Item Env:\CRYO_VALIDATION_DIR
 # ---- 4. package --------------------------------------------------------------------------------
 Step "packaging $pkgName"
 Copy-Item (Join-Path $buildDir 'apps\cryostudio\cryostudio.exe') $pkg
+Copy-Item -LiteralPath (Join-Path $src 'native\examples\water-cooled-tec.cryostud.json') -Destination $pkg
 New-Item -ItemType Directory -Force (Join-Path $pkg 'shaders\compiled') | Out-Null
 Copy-Item (Join-Path $src 'native\shaders\compiled\*.spv') (Join-Path $pkg 'shaders\compiled')
 Copy-Item (Join-Path $src 'native\third_party\MANIFEST.json') (Join-Path $pkg 'THIRD-PARTY-MANIFEST.json')
@@ -203,6 +204,18 @@ $smoke = & (Join-Path $pkg 'cryostudio.exe') --open $design --plate-use-sample -
 if ($LASTEXITCODE -eq 125) { Fail 'packaged exe DEGRADED to CPU - exe-relative SPIR-V lookup or the GPU is broken' }
 if ($LASTEXITCODE -ne 0) { Fail "packaged-exe smoke failed ($LASTEXITCODE)" }
 if ($smoke -notmatch 'matches sync=1') { Fail 'packaged-exe smoke: async result not byte-identical to sync' }
+
+Step 'portability smoke: packaged Plate Lab graphics pipeline from an unrelated working directory'
+$shaderOverride = [Environment]::GetEnvironmentVariable('CRYO_SPV_DIR')
+Push-Location ([System.IO.Path]::GetTempPath())
+try {
+  [Environment]::SetEnvironmentVariable('CRYO_SPV_DIR', $null)
+  & (Join-Path $pkg 'cryostudio.exe') --surface-smoke
+  if ($LASTEXITCODE -ne 0) { Fail "packaged Plate Lab GPU surface smoke failed ($LASTEXITCODE)" }
+} finally {
+  [Environment]::SetEnvironmentVariable('CRYO_SPV_DIR', $shaderOverride)
+  Pop-Location
+}
 
 # ---- 6. optional publish -----------------------------------------------------------------------
 if ($Publish) {

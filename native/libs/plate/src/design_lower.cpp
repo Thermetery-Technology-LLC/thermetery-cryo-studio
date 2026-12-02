@@ -507,6 +507,13 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   }
 
   // --- flooded pool (E4/P2): mirror plateInput.ts selectEffectiveFloodedSpec (no cycle) --------
+  if (ui.enabled && ui.phase == ChannelPhase::SinglePhase && !input.channels &&
+      input.wettedMode != WettedMode::FloodedPool && input.wettedMode != WettedMode::Bath &&
+      std::any_of(input.load.sources.begin(), input.load.sources.end(),
+                  [](const HeatSourceRect& s) { return s.tec.has_value(); })) {
+    out.error = "A water-cooled TEC requires both channel ports, positive flow and inlet pressure.";
+    return out;
+  }
   // The pool spec reuses the channels source keys (source/refrigerantManual/
   // inletPressureManual); it does NOT depend on channels.enabled or the port regions —
   // floodedPool has no hydraulics. Unlike channels, floodedPool NEVER falls back to another

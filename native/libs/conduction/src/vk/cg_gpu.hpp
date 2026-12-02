@@ -216,7 +216,8 @@ class GpuBackend final : public ConductionBackend {
   void forceArenaTeardownForTest() { destroyArena(); }
 
  private:
-  friend std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::string& spvDir);
+  friend std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::string& spvDir,
+                                                     const std::string& preferredDeviceId);
   explicit GpuBackend(std::shared_ptr<CgContext> ctx);
 
   // Device-side PCG per CG_KERNELS.md. false = device-level failure (reason set) → caller
@@ -415,7 +416,8 @@ class GpuBackend final : public ConductionBackend {
 /// → instance → device pick (shaderFloat64 required) → pipelines from the committed SPIR-V.
 /// nullptr + reason on ANY failure (never throws, never crashes) — the makeConductionBackend()
 /// factory maps that to the CPU fallback.
-std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::string& spvDir = {});
+std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::string& spvDir = {},
+                                           const std::string& preferredDeviceId = {});
 
 }  // namespace vk
 }  // namespace cryo::conduction

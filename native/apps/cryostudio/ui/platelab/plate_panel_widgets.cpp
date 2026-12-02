@@ -122,7 +122,7 @@ void resRow(const std::string& label, const std::string& value, ImVec4 color,
   ImGui::TableNextRow();
   ImGui::TableNextColumn();
   ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-  ImGui::TextUnformatted(label.c_str());
+  ImGui::TextWrapped("%s", label.c_str());
   ImGui::PopStyleColor();
   const bool labelHovered = !tooltipOnValue && tooltip != nullptr && ImGui::IsItemHovered();
   ImGui::TableNextColumn();
@@ -130,7 +130,7 @@ void resRow(const std::string& label, const std::string& value, ImVec4 color,
   ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
                         std::max(0.0f, ImGui::GetContentRegionAvail().x - w));
   ImGui::PushStyleColor(ImGuiCol_Text, color);
-  ImGui::TextUnformatted(value.c_str());
+  ImGui::TextWrapped("%s", value.c_str());
   ImGui::PopStyleColor();
   const bool valueHovered = tooltipOnValue && tooltip != nullptr && ImGui::IsItemHovered();
   if (labelHovered || valueHovered) ImGui::SetTooltip("%s", tooltip);

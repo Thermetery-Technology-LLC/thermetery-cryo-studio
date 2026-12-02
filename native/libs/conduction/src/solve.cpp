@@ -128,22 +128,31 @@ class DefaultThreadsBackend final : public ConductionBackend {
 
 }  // namespace
 
+std::vector<ConductionDevice> listConductionDevices() {
+#ifdef CRYO_HAS_VULKAN
+  return vk::CgContext::listDevices();
+#else
+  return {};
+#endif
+}
+
 std::unique_ptr<ConductionBackend> makeConductionBackend(BackendPreference preference,
-                                                       int cpuThreadCount) {
+                                                       int cpuThreadCount,
+                                                       const std::string& preferredDeviceId) {
   if (preference == BackendPreference::Cpu)
     return std::make_unique<CpuBackend>(std::string(), cpuThreadCount);
 #ifdef CRYO_HAS_VULKAN
   std::string reason;
-  if (std::unique_ptr<vk::GpuBackend> gpu = vk::makeGpuBackend(reason)) {
+  if (std::unique_ptr<vk::GpuBackend> gpu = vk::makeGpuBackend(reason, {}, preferredDeviceId)) {
     if (cpuThreadCount > 0)
       return std::make_unique<DefaultThreadsBackend>(std::move(gpu), cpuThreadCount);
     return gpu;
   }
-  return std::make_unique<CpuBackend>("gpu unavailable: " + reason, cpuThreadCount);
 #else
-  return std::make_unique<CpuBackend>(
-      "gpu unavailable: built without Vulkan (CRYO_BUILD_GPU=OFF)", cpuThreadCount);
+  const std::string reason = "built without Vulkan (CRYO_BUILD_GPU=OFF)";
 #endif
+  const std::string requested = preferredDeviceId.empty() ? "" : " (requested device " + preferredDeviceId + ")";
+  return std::make_unique<CpuBackend>("gpu unavailable" + requested + ": " + reason, cpuThreadCount);
 }
 
 }  // namespace cryo::conduction

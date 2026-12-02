@@ -22,7 +22,7 @@ namespace cryostudio::ui {
 struct PlacementPreview;
 
 /// Inlet / Outlet (E18 2B): the port tools; port_placement_model owns their refusals and commit.
-enum class PlacementTool { Orbit, Region, Load, Inlet, Outlet };
+enum class PlacementTool { Orbit, Region, Load, Inlet, Outlet, Measure };
 enum class RegionGeomField { X, Y, Z, W, D, H };
 
 struct RegionEditorState {

@@ -101,12 +101,8 @@ struct PlateTecView {
 struct PlateSolveForView {
   std::vector<PlateResultRow> rows;
   std::optional<std::string> note;
-  /// D-V5-5: shown when the COUPLED module produced this result (the `loop` block is present) — the
-  /// allowable already incorporates the loop capacity (the cycle was re-solved at each candidate
-  /// load). When the loop capacity binds (bindingConstraint == "loop") a second sentence states the
-  /// cycle has no sub-critical operating point above the load. nullopt otherwise (a plate-local
-  /// solve-for carries no loop block). Mirror of PlateSolveForPresentation.advisory.
-  std::optional<std::string> advisory;
+  /// Explains the scope using the result's coupled-engine provenance and available loop readout.
+  std::string advisory;
 };
 
 /// D-V6-2/D-V6-3: coupled-FORWARD loop readout — the HONEST floated cold-loop operating point of a
@@ -129,6 +125,7 @@ struct PlateResultsFailedView {
 
 struct PlateResultsReadyView {
   std::vector<PlateResultRow> main;
+  std::optional<std::string> resolutionNote;
   /// D-V6-5: critical-severity warnings on a SUCCESSFUL result — rendered as a banner near the
   /// headline so a confident "T max" value never sits above a buried critical caveat. Empty ⇒ no
   /// banner. Mirror of PlateResultsReadyPresentation.criticalBanner (null ⇔ empty here).

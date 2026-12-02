@@ -283,6 +283,8 @@ Vulkan/ImGui window, renders the requested number of frames, and then exits clea
 | `--dump-sweep-csv <out.csv>` | With `--sweep` (required): the CSV the sweep writes, one row per point. |
 | `--run-transient` | Run the transient in an `--open` design; `--dump-transient-json <path>` writes results. |
 | `--plate-backend cpu\|gpu` | Request a GPU backend for supported headless plate commands; unavailable GPU returns 125 (skip). |
+| `--list-plate-devices` | Print each eligible compute GPU's stable ID and name. |
+| `--plate-device ID` | Use the listed GPU for the plate solve. This selects the GPU backend. Supported headless plate runs report an unavailable device and return 125. |
 
 Example — render the R134a E1 design from the repository root (requires the full build):
 

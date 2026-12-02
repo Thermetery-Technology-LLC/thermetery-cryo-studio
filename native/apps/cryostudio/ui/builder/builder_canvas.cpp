@@ -395,8 +395,6 @@ void paintWire(ImDrawList* dl, ImVec2 origin, const ca::ViewTransform& view,
 
 void paintEmptyHint(ImDrawList* dl, ImVec2 origin, ImVec2 avail, float s) {
   ImFont* font = ImGui::GetFont();
-  // BuilderView.tsx EmptyHint, byte-verbatim ("out -> in" bold approximated: same bytes, no
-  // bold font variant wired — same accepted gap as ui/results_view.cpp text weight).
   // CSS px × the session UI scale `s` (explicit-size AddText bypasses FontScaleDpi).
   const char* line1 =
       "Add parts from the palette, then wire them out \xE2\x86\x92 in following the "
@@ -404,7 +402,7 @@ void paintEmptyHint(ImDrawList* dl, ImVec2 origin, ImVec2 avail, float s) {
   const char* line2 =
       "compressor \xE2\x86\x92 condenser \xE2\x86\x92 TXV / cap tube \xE2\x86\x92 evaporator / "
       "cold plate \xE2\x86\x92 compressor";
-  const char* line3 = "\xE2\x80\xA6or load a demo from the top bar.";
+  const char* line3 = "To start with an existing circuit, choose File > Examples.";
   const float kGap = 8.0f * s;
   const ImVec2 sz1 = font->CalcTextSizeA(13.0f * s, FLT_MAX, 0.0f, line1);
   const ImVec2 sz2 = font->CalcTextSizeA(12.0f * s, FLT_MAX, 0.0f, line2);

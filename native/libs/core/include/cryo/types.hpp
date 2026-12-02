@@ -67,6 +67,8 @@ inline constexpr const char* E7_BATH_ENGINE_VERSION = "e7-bath-0.3.0";
 /// E18 2D.8 ([F] ruling 44): e7-sp-native-1.1.0. Uniform takes A_c from the section between the
 /// ports, the duct shape from one of N parallel legs, and marches every bin at G_c = mdot/A_c.
 inline constexpr const char* E7_SP_ENGINE_VERSION = "e7-sp-native-1.1.0";
+/// Uniform single-phase channel solution with active, fixed-current TEC footprints.
+inline constexpr const char* E7_SP_TEC_ENGINE_VERSION = "e7-sp-tec-native-1.0.0";
 /// E7γ TEC engine version (D-E7-15) — stamped onto ResultProvenance ONLY when the TEC path runs
 /// (present-IFF any rect carries `tec`): as `engineVersion` when the base stamps no provenance
 /// (E0/flooded), else as `tecEngineVersion` beside the base version (E1/bath). NEVER into the
@@ -1083,7 +1085,7 @@ struct ChannelFlowSpec {
   PortRegion inlet{PortBox{}};
   PortRegion outlet{PortBox{}};
   std::optional<BoilingCorrelation> correlation;   ///< Absent ⇒ gungorWinterton.
-  std::optional<int> maxOuterIterations;           ///< Absent ⇒ 12; clamped to [2, 30].
+  std::optional<int> maxOuterIterations;           ///< Absent ⇒ 12 (30 for strict TEC/transient water); clamped to [2, 30].
   /// E7β (D-E7-8). Absent ⇒ TwoPhase EXACTLY (byte-identical two-phase path); SinglePhase selects
   /// the sensible-enthalpy waterblock march.
   std::optional<ChannelPhase> phase;
@@ -1764,7 +1766,12 @@ struct LiquidPropTable {
   /// HEOS kind (Water keeps today's bytes). Declared LAST, {} default (the E5α arity rule). Read by
   /// the E15 loop freeze guard, never by the single-phase closure.
   std::optional<double> freezeT{};
+  /// Optional bubble-point curve (ascending pressure in Pa, temperature in K).
+  /// A strict HEOS water/channel run supplies it to check the local wall at
+  /// the marched pressure. A prescribed/domeless table uses its fixed ceiling.
+  std::vector<std::array<double, 2>> saturationByPressure{};
 };
+inline constexpr double SP_PRESSURE_FLOOR_FRACTION = 0.5;
 
 /// E7ζ supercritical property table for the sCO2 Jackson march (D-E7-26 rev — EXPERIMENTAL). The
 /// LiquidPropTable's structural twin (T-keyed at one operating pressure P > Pcrit; h ascending —

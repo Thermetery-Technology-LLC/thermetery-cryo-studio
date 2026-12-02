@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -680,6 +681,73 @@ void testNavigationProjection() {
         "navigation: an explicit default camera preserves the CLI raster bytes");
 }
 
+void testViewportCameraControls() {
+  using namespace cryostudio;
+  const std::array<double, 3> modelCenter{1.2, -0.6, 0.3};
+  const std::array<double, 3> selectionCenter{1.21, -0.58, 0.305};
+  const OrbitBounds selection{{{1.202, -0.584, 0.304}, {1.218, -0.576, 0.306}}};
+  for (const auto size : {std::array{900, 450}, std::array{300, 800}}) {
+    const auto [w, h] = size;
+    for (const bool ortho : {false, true}) {
+      OrbitNavigation nav{2.5, {-0.008, 0.006, -0.002}, ortho, true};
+      const auto camera = [&](double az = 32, double el = 45) {
+        return makeOrbitCamera(modelCenter, 0.08, w, h, az, el, nav);
+      };
+      const auto initial = camera();
+      nudgeOrbitNavigation(nav, initial, w, h, 1, -1);
+      const auto nudged = projectScreenPoint(camera(), initial.target, w, h);
+      const double step = 0.06 * std::min(w, h);
+      check(nudged.ok && std::abs(nudged.sx - (w * 0.5 + step)) < 1e-8 &&
+            std::abs(nudged.sy - (h * 0.5 - step)) < 1e-8,
+            "pan nudge moves the model one screen-relative step at the current zoom");
+
+      check(frameOrbitSelection(nav, camera(), w, h, selection), "frame accepts world bounds");
+      for (const auto angles : {std::array{32, 45}, std::array{130, -35}, std::array{0, -90}}) {
+        const auto framed = camera(angles[0], angles[1]);
+        const auto pivot = projectScreenPoint(framed, selectionCenter, w, h);
+        check(pivot.ok && std::abs(pivot.sx - w * 0.5) < 1e-8 &&
+              std::abs(pivot.sy - h * 0.5) < 1e-8,
+              "orbit about translated selection keeps its center fixed");
+        for (int x : {0, 1}) for (int y : {0, 1}) for (int z : {0, 1}) {
+          const auto corner = projectScreenPoint(framed,
+              {selection[x][0], selection[y][1], selection[z][2]}, w, h);
+          check(corner.ok && corner.sx > 0 && corner.sx < w && corner.sy > 0 && corner.sy < h &&
+                corner.dist > framed.nearClip && corner.dist < framed.farClip,
+                "framed selection stays visible as the camera orbits");
+        }
+      }
+
+      const auto original = nav;
+      auto invalid = selection;
+      invalid[1][0] = std::numeric_limits<double>::quiet_NaN();
+      check(!frameOrbitSelection(nav, camera(), w, h, invalid) && nav == original,
+            "invalid bounds leave the working view intact");
+      setOrbitZoom(nav, kMaxOrbitZoom * 2);
+      check(nav.zoom == kMaxOrbitZoom && nav.targetOffset == original.targetOffset,
+            "zoom control clamps high and retains the framed pivot");
+      setOrbitZoom(nav, kMinOrbitZoom * 0.5);
+      check(nav.zoom == kMinOrbitZoom, "zoom control clamps low");
+      const OrbitBounds point{selectionCenter, selectionCenter};
+      check(frameOrbitSelection(nav, camera(), w, h, point) && nav.zoom == 8.0,
+            "a point selection has a repeatable finite close-up");
+      fitOrbitNavigation(nav);
+      check(nav == OrbitNavigation{1.0, {}, ortho, true}, "Fit plate restores full-model framing");
+    }
+  }
+
+  OrbitNavigation nav{1.0, {}, false, true};
+  for (const int sign : {-1, 1}) {
+    const auto camera = makeOrbitCamera(modelCenter, 0.08, 320, 240, 0, 90 * sign, nav);
+    const auto almost = makeOrbitCamera(modelCenter, 0.08, 320, 240, 0, 89.99 * sign, nav);
+    const auto x = orbitAxisInView(camera, 0), y = orbitAxisInView(camera, 1);
+    const auto z = orbitAxisInView(camera, 2);
+    check(std::abs(x[0] - 1) < 1e-10 && std::abs(y[1] + sign) < 1e-10 &&
+          std::abs(z[2] - sign) < 1e-10, "pole axis labels match the signed view basis");
+    check(std::abs(orbitAxisInView(almost, 1)[1] - y[1]) < 1e-6,
+          "orbiting away from a signed pole retains its screen orientation");
+  }
+}
+
 void testInteractiveClipRange() {
   using namespace cryostudio;
   const auto inClip = [](const OrbitCamera& camera, const std::array<double, 3>& world) {
@@ -744,6 +812,7 @@ int main() {
   testPickVoxelFace();
   testBodyIndexIsInert();
   testNavigationProjection();
+  testViewportCameraControls();
   testInteractiveClipRange();
   if (failures == 0) std::printf("render3d_test: OK\n");
   return failures == 0 ? 0 : 1;

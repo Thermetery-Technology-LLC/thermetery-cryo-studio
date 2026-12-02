@@ -256,11 +256,8 @@ void useSamplePlate(cryo::app::AppState& st, PlateLabUiState& ui) {
 
 }  // namespace
 
-void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
-                       const PlateLabActions& actions, bool& persistCamera) {
-  beginCardGroup();
-  mutedText("Geometry");
-
+void drawPlateGeometrySources(cryo::app::AppState& st, PlateLabUiState& ui,
+                              const PlateLabActions& actions) {
   mutedText("STL units");
   ImGui::PushID("stl-unit");
   ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
@@ -318,17 +315,14 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     ImGui::EndCombo();
   }
   ImGui::PopID();
-  // Twin of MeshPanel.tsx's hint, byte-for-byte. It has to name all THREE preset families now
-  // (E12β review A4): the E7δ pots, the E7β waterblocks, and the flooded pools, which seed a
-  // manual pool source, the level keys and — for the jet variant — a whole jet array.
-  hintText("Design presets rebuild the mesh and seed their cooling mode: a pot's bath keys and "
-           "interior cavity seal, a waterblock's channel keys and ports, or a flooded pool's "
-           "source, liquid level and jet array. Each load is authoritative — the previously "
-           "loaded design's IHS lid, transient profiles and jet array are cleared, not carried.");
-  // native-only (no web twin — D-E13-11): the E13 blocks a preset also clears. Kept as a SECOND
-  // line so the sentence above stays byte-verbatim with MeshPanel.tsx and the parity sweep.
-  hintText("3-D source bodies, their interfaces and a loop-of-plates block are cleared as well.");
+}
 
+void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
+                       const PlateLabActions& actions, bool& persistCamera) {
+  beginCardGroup();
+  mutedText("Geometry");
+
+  drawPlateGeometrySources(st, ui, actions);
   // The STL import error renders AFTER the preset combo, matching MeshPanel.tsx's
   // [buttons] → [Load design preset] → [error] order (ui F3).
   if (ui.geoError.has_value()) errorText(*ui.geoError);
@@ -429,6 +423,7 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
             pendingImport = MeshImportIntent{
                 std::nullopt, std::nullopt, BodyVisibilityIntent{body.index, visible}};
           }
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("Include this component in the plate geometry used for solving.");
           ImGui::SameLine();
           if (body.index < st.plate.geometryComponentNames.size()) {
             std::array<char, 257> name{};

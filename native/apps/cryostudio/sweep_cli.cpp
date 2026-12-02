@@ -185,7 +185,7 @@ int runSweepCommand(const Options& opts) {
   std::unique_ptr<cryo::conduction::ConductionBackend> gpuBackend;
   if (!cycle && opts.plateBackend == "gpu") {
     gpuBackend = cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu,
-                                                         opts.cpuThreads);
+                                                         opts.cpuThreads, opts.plateDevice);
     if (!gpuBackend->fallbackReason().empty()) {
       std::fprintf(stderr, "sweep: SKIP — %s\n", gpuBackend->fallbackReason().c_str());
       return 125;
