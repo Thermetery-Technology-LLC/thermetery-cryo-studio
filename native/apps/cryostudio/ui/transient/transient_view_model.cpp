@@ -612,6 +612,7 @@ std::vector<double> transientBreakpointTimes(const TransientProfileStore& store,
 
 TransientSubmitInput transientSubmitInput(const cryo::app::AppState& app) {
   TransientSubmitInput out;
+  if ((out.refusal = app.singlePhaseChannelSetupBlocker(true))) return out;
   if (app.plate.generator.has_value()) {
     if (std::optional<std::string> refusal = app.coldPlateGeneratorStatus().voidRefusal) {
       out.refusal = std::move(refusal);

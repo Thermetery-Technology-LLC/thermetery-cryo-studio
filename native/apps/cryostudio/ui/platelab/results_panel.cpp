@@ -91,7 +91,7 @@ void warnList(const std::vector<cryo::SimWarning>& warnings) {
 void drawChannelsResults(cryo::app::AppState& state, PlateLabUiState& ui,
                          const PlateChannelsView& channels, bool readOnly) {
   ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
-  panel::mutedText("Refrigerant channels");
+  panel::mutedText("Cooling channels");
 
   if (ImGui::BeginTable("##res-ch-main", 2, ImGuiTableFlags_SizingStretchProp)) {
     drawResultRows(channels.rows);

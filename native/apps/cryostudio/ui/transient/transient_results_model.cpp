@@ -108,6 +108,9 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
                      "∫ q_out dt to the coolant/pool over the march."));
   rows.push_back(row("Energy stored", formatTransientEnergy(s.energyStoredJ), TransientTone::Default,
                      "Σ ρcpV·ΔT — the change in the plate's stored thermal energy."));
+  if (s.waterHeatW) rows.push_back(row("Last water heat pickup", ca::fmtQ(*s.waterHeatW, 1), TransientTone::Default));
+  if (s.tecElectricalW) rows.push_back(row("Last TEC electrical input", ca::fmtQ(*s.tecElectricalW, 1), TransientTone::Default));
+  if (s.waterOutletK) rows.push_back(row("Last mixed outlet", ca::fmtT(*s.waterOutletK), TransientTone::Default));
 
   // --- E9/β dynamic pool (D-E9β-9) — shown IFF the march ran a dynamic pool ---
   if (s.hasPool) {
@@ -253,6 +256,21 @@ std::vector<TransientCsvColumn> transientCsvColumns(
     cols.push_back(std::move(c));
   }
   if (result != nullptr) {
+    if (!result->energyLedger.empty() && result->energyLedger.front().waterEnthalpyGainW) {
+      TransientCsvColumn heat{"heat_to_plate_W", {}}, water{"water_enthalpy_gain_W", {}};
+      TransientCsvColumn stored{"solid_storage_change_J", {}}, electrical{"tec_electrical_W", {}};
+      const bool hasTec = result->energyLedger.front().tecElectricalW.has_value();
+      for (const auto& step : result->energyLedger) {
+        heat.values.push_back(step.qInW);
+        water.values.push_back(step.waterEnthalpyGainW.value_or(NAN));
+        stored.values.push_back(step.dStoredJ);
+        if (hasTec) electrical.values.push_back(step.tecElectricalW.value_or(NAN));
+      }
+      cols.push_back(std::move(heat));
+      cols.push_back(std::move(water));
+      cols.push_back(std::move(stored));
+      if (!electrical.values.empty()) cols.push_back(std::move(electrical));
+    }
     if (!result->poolPressurePa.empty()) {
       cols.push_back({"pool_pressure_Pa", result->poolPressurePa});
       cols.push_back({"pool_level_frac", result->poolLevelFraction});

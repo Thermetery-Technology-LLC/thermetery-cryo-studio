@@ -400,6 +400,7 @@ void realStampsAreKnown() {
         std::string(cryo::E7_BATH_ENGINE_VERSION),
         std::string(cryo::plate::E7_SP_ENGINE_VERSION_NATIVE),
         std::string(cryo::E7_SC_ENGINE_VERSION), std::string(cryo::E7_TEC_ENGINE_VERSION),
+        std::string(cryo::E7_SP_TEC_ENGINE_VERSION), std::string(cryo::plate::E9_WATER_ENGINE_VERSION),
         std::string(cryo::E8_IHS_ENGINE_VERSION), std::string(cryo::COUPLED_ENGINE_VERSION),
         std::string(cryo::COUPLED_HTC_ENGINE_VERSION), std::string(cryo::plate::E9_ENGINE_VERSION),
         std::string(cryo::plate::E16_TRANSIENT_ENGINE_VERSION)}) {

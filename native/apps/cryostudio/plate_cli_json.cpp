@@ -389,19 +389,21 @@ nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result) {
   }
   // E7γ TEC stage readouts — present IFF any rect carries `tec` (post-assigned, the
   // flooded/contactSources presence rule). COP added only when set (finite-guarded, D-E7-21).
-  if (result.tecStages.has_value()) {
-    nlohmann::json stages = nlohmann::json::array();
-    for (const cryo::TecStageResult& s : *result.tecStages) {
-      nlohmann::json entry{{"current", s.current}, {"alpha", s.alpha}, {"R", s.R},
-                           {"K", s.K},             {"Tc", s.Tc},       {"Th", s.Th},
-                           {"Qc", s.Qc},           {"Qh", s.Qh},       {"powerElec", s.powerElec}};
-      if (s.label.has_value()) entry["label"] = *s.label;
-      if (s.COP.has_value()) entry["COP"] = *s.COP;
-      stages.push_back(std::move(entry));
-    }
-    json["tecStages"] = std::move(stages);
-  }
+  if (result.tecStages) json["tecStages"] = tecStagesJson(*result.tecStages);
   return json;
+}
+
+nlohmann::json tecStagesJson(const std::vector<cryo::TecStageResult>& stages) {
+  nlohmann::json rows = nlohmann::json::array();
+  for (const cryo::TecStageResult& s : stages) {
+    nlohmann::json entry{{"current", s.current}, {"alpha", s.alpha}, {"R", s.R},
+                         {"K", s.K},             {"Tc", s.Tc},       {"Th", s.Th},
+                         {"Qc", s.Qc},           {"Qh", s.Qh},       {"powerElec", s.powerElec}};
+    if (s.label.has_value()) entry["label"] = *s.label;
+    if (s.COP.has_value()) entry["COP"] = *s.COP;
+    rows.push_back(std::move(entry));
+  }
+  return rows;
 }
 
 namespace {

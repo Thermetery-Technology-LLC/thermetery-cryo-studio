@@ -144,7 +144,8 @@ struct SinglePhasePrepResult {
 // shipped path — channels.refrigerant ("Water") through the HEOS arm, byte-identical.
 SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
                                             const cryo::PlateSimInput& input,
-                                            const cryo::CoolantFluidSpec* fluid = nullptr);
+                                            const cryo::CoolantFluidSpec* fluid = nullptr,
+                                            bool transient = false);
 
 // Unified channels/flooded prep dispatcher — the native mirror of engine.worker.ts runPlate's
 // phase dispatch (review contracts#1). Both native app seams (the doAuto worker path and the
@@ -167,7 +168,9 @@ struct PlatePrepResult {
   bool coolantDomeless{false};  ///< E15/M0: carried from SinglePhasePrepResult (see there).
 };
 PlatePrepResult preparePlateRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input,
-                                const cryo::CoolantFluidSpec* fluid = nullptr);
+                                const cryo::CoolantFluidSpec* fluid = nullptr, bool transient = false);
+PlatePrepResult prepareTransientPlateRun(cryo::PropsAPI& props, const cryo::plate::TransientInput& input,
+                                         const cryo::CoolantFluidSpec* fluid = nullptr);
 
 // E15/M0 (D-E15-3): the prep-OWNED warning mapping for a dome-less coolant table, applied to the
 // solve's own warnings at BOTH seams (the doAuto worker path and the headless plate_e2e_cli sync
@@ -341,7 +344,8 @@ class SolverThread {
   // (the engine badges TRANSIENT_POOL_NO_CYCLE); ignored entirely for frozen marches.
   void submitTransient(cryo::plate::TransientInput input, cryo::plate::TransientSpec spec,
                        std::optional<cryo::app::EngineJobToken> token = std::nullopt,
-                       std::optional<cryo::SystemSpec> cycleSpec = std::nullopt);
+                       std::optional<cryo::SystemSpec> cycleSpec = std::nullopt,
+                       std::optional<cryo::CoolantFluidSpec> fluid = std::nullopt);
 
   struct TransientDone {
     std::shared_ptr<const cryo::plate::TransientResult> result;
@@ -585,6 +589,7 @@ class SolverThread {
   cryo::plate::TransientInput pendingTransientInput_;
   cryo::plate::TransientSpec pendingTransientSpec_;
   std::optional<cryo::SystemSpec> pendingTransientCycleSpec_;  ///< E9/β dynamic-pool coupling
+  std::optional<cryo::CoolantFluidSpec> pendingTransientFluid_;
   std::optional<cryo::app::EngineJobToken> pendingTransientToken_;
   bool hasTransientResult_{false};
   std::shared_ptr<const cryo::plate::TransientResult> doneTransientResult_;
@@ -619,6 +624,7 @@ class SolverThread {
   // seed, so byte-equality requires the identical table; E0 rigs retain nullopt).
   bool hasLastTransient_{false};
   cryo::plate::TransientInput lastTransientInput_;
+  std::shared_ptr<cryo::conduction::ConductionBackend> lastWaterBackend_;
   cryo::plate::TransientSpec lastTransientSpec_;
   std::optional<cryo::SatTable> lastTransientTable_;
   std::shared_ptr<const cryo::plate::TransientResult> lastTransientResult_;
@@ -672,7 +678,7 @@ class SolverThread {
   mutable std::mutex engineDescM_;
   std::string engineDesc_;  // guarded by engineDescM_; written by the worker at backend build
   std::atomic<cryo::conduction::ConductionBackend*> injectedBackend_{nullptr};
-  std::unique_ptr<cryo::conduction::ConductionBackend> backend_;
+  std::shared_ptr<cryo::conduction::ConductionBackend> backend_;
 
   std::atomic<bool> busy_{false};
   mutable std::mutex progressM_;

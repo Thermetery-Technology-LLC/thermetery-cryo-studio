@@ -191,6 +191,19 @@ std::string plateSummaryCsv(const cryo::PlateSimResult& result, const ExportStam
     }
   }
 
+  if (result.tecStages) {
+    for (std::size_t i = 0; i < result.tecStages->size(); ++i) {
+      const auto& stage = (*result.tecStages)[i];
+      const std::string scope = "tec" + std::to_string(i);
+      const std::string label = stage.label.value_or("");
+      summaryRow(out, scope, "cold_load", num(stage.Qc), "W", label);
+      summaryRow(out, scope, "electrical_input", num(stage.powerElec), "W", label);
+      summaryRow(out, scope, "heat_to_plate", num(stage.Qh), "W", label);
+      summaryRow(out, scope, "cold_face_T", num(ca::toC(stage.Tc)), "C", label);
+      summaryRow(out, scope, "hot_face_T", num(ca::toC(stage.Th)), "C", label);
+    }
+  }
+
   if (result.solveForResult.has_value()) {
     const cryo::SolveForResult& sf = *result.solveForResult;
     summaryRow(out, "solve_for", "allowable_power", num(sf.allowablePower), "W");
@@ -265,7 +278,7 @@ std::string plateSourcesCsv(const cryo::PlateSimResult& result,
         result.grid, result.solid, result.T, result.grid.origin, provenance->loadSources);
     for (std::size_t si = 0; si < junctions.size(); ++si) {
       const cryo::HeatSourceRect& source = provenance->loadSources[si];
-      if (source.face && *source.face != cryo::LoadFaceDir::NegZ) continue;
+      if (source.tec || (source.face && *source.face != cryo::LoadFaceDir::NegZ)) continue;
       const ca::JunctionEstimate& j = junctions[si];
       Cols c;
       c.key = j.label;

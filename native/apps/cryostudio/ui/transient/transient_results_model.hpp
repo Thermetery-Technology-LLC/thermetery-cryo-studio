@@ -37,6 +37,9 @@ struct TransientResultsSummary {
   double energyInJ{0.0};
   double energyOutJ{0.0};
   double energyStoredJ{0.0};
+  std::optional<double> waterHeatW;
+  std::optional<double> tecElectricalW;
+  std::optional<double> waterOutletK;
 
   // March metadata.
   int steps{0};

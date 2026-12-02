@@ -1953,7 +1953,7 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
     applyConductionEnginePreference(st);
     st.solver.submitTransient(std::move(tin), std::move(spec),
                               cryostudio::ui::transientJobToken(run.submittedGeneration),
-                              std::move(cycleSpec));
+                              std::move(cycleSpec), st.app.plate.channels.fluid);
   };
   controller.cancel = [&st]() { st.solver.requestTransientCancel(); };
   controller.requestScrub = [&st](int step) {
@@ -2054,11 +2054,12 @@ void drainTransientMailboxes(ShellState& st) {
         sum.specEchoText = run.specEchoText;
         run.summary = std::move(sum);
         run.haveSummary = true;
-      } else if (!r->ok) {
+      } else if (!r->ok && (r->timeS.empty() || !r->lastStep.channels)) {
         // Honest refusal (TRANSIENT_UNSUPPORTED_MODE / MATERIAL_INCAPABLE / BAD_SPEC / …) —
         // surfaced by the results section (seam 2e).
         run.error = r->error.has_value() ? *r->error : std::string("transient march failed");
       } else {
+        if (!r->ok) run.error = r->error.value_or("Water-channel step failed.");
         // ---- chart series (row 0 = the t=0 seed) ----
         run.timeS = r->timeS;
         {
@@ -2140,6 +2141,12 @@ void drainTransientMailboxes(ShellState& st) {
         sum.energyInJ = eIn;
         sum.energyOutJ = eOut;
         sum.energyStoredJ = eStored;
+        if (r->lastStep.channels && !r->energyLedger.empty()) {
+          const auto& last = r->energyLedger.back();
+          sum.waterHeatW = last.waterEnthalpyGainW;
+          sum.tecElectricalW = last.tecElectricalW;
+          sum.waterOutletK = r->lastStep.channels->mixedExitTemperature;
+        }
         sum.steps = static_cast<int>(r->timeS.size()) - 1;  // row 0 = seed
         sum.dtMinS = dtMin;
         sum.dtMaxS = dtMax;
@@ -2195,7 +2202,7 @@ void drainTransientMailboxes(ShellState& st) {
     // F-3: a scrub response is adopted only for the CURRENT adopted result's generation — a
     // re-march of a previous design (or previous run) must never paint this session's viewport.
     if (cryostudio::ui::transientTokenCurrent(sd->token, run.resultGeneration) && run.result &&
-        run.result->ok && sd->stepIndex == st.transient.scrubber.selectedStep) {
+        !run.timeS.empty() && sd->stepIndex == st.transient.scrubber.selectedStep) {
       if (sd->adaptiveResult && sd->adaptiveResult->ok && sd->adaptiveResult->adaptive &&
           run.result->adaptiveRun && run.result->lastStep.adaptive &&
           sd->adaptiveResult->adaptive->meshFingerprint == run.result->lastStep.adaptive->meshFingerprint) {
@@ -2221,7 +2228,7 @@ void drainTransientMailboxes(ShellState& st) {
 
   // Same-frame keyframe resolution: a scrub target already in the ring never round-trips the
   // worker — adapt it here so the viewport updates immediately (the scrubber's contract).
-  if (run.result && run.result->ok) {
+  if (run.result && !run.timeS.empty()) {
     const int sel = st.transient.scrubber.selectedStep;
     if (run.result->lastStep.adaptive && sel != run.scrubbedStep) {
       // Adaptive frames require worker-owned fixed-mesh replay. Never replace a uniform vector.

@@ -910,6 +910,8 @@ class AppState {
   bool platePowerSearchUsesCycle() const;
   /// The first reason the active inverse search cannot be submitted, shared with its controls.
   std::optional<std::string> platePowerSearchBlocker() const;
+  /// A detailed channel run needs resolvable ports and flow before its input can be lowered.
+  std::optional<std::string> singlePhaseChannelSetupBlocker(bool transient) const;
   /// The inputs and routing beginRunPlate would submit, or nullopt for a refused submission.
   std::optional<PlateRunInputs> plateRunInputs() const;
   /// runPlate phase 1: nullopt when no mesh or another job owns the worker. Sets running +

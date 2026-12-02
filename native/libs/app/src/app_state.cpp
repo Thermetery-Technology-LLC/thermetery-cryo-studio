@@ -2881,10 +2881,25 @@ std::optional<PlateRunInputs> AppState::plateRunInputs() const {
   return assemblePlateRunInputs(false, nullptr);
 }
 
+std::optional<std::string> AppState::singlePhaseChannelSetupBlocker(bool transient) const {
+  if (plate.wettedMode == WettedMode::FloodedPool || plate.wettedMode == WettedMode::Bath ||
+      !plate.channels.enabled || plate.channels.phase != ChannelPhase::SinglePhase)
+    return std::nullopt;
+  const bool hasTec = std::any_of(plate.load.sources.begin(), plate.load.sources.end(),
+                                  [](const HeatSourceRect& s) { return s.tec.has_value(); });
+  if ((transient || hasTec) && !effectiveChannelSpec())
+    return "Set the single-phase channel inlet, outlet, positive flow and pressure before running.";
+  return std::nullopt;
+}
+
 std::optional<PlateRunInputs> AppState::assemblePlateRunInputs(bool preparing, std::string* refusal) const {
   std::optional<PlateSimInput> input = plateInput();
   if (!input.has_value()) return std::nullopt;
   if (!preparing) {
+    if (auto why = singlePhaseChannelSetupBlocker(false)) {
+      if (refusal) *refusal = std::move(*why);
+      return std::nullopt;
+    }
     if (auto why = platePowerSearchBlocker()) {
       if (refusal) *refusal = std::move(*why);
       return std::nullopt;

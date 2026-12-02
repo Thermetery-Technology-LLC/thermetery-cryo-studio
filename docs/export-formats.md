@@ -112,6 +112,7 @@ Header: `scope,quantity,value,unit,note`
 - `channels` (if present): converged; total_dP kPa; duty W; then, by the result-level phase `PlateChannelsResult.phase` as the panel's "Mixed exit" row: for a single-phase or supercritical result, mixed_exit_T C only when the engine set `mixedExitTemperature` (no row otherwise); for a two-phase result or one with no phase, mixed_exit_superheat K; then outer_iterations.
 - `channel<id>`: mdot g/s; dP kPa; then, per channel (E17 ruling 18: the channel's own `ChannelResult::phase`, else the result's phase), for a single-phase or supercritical channel exit_T C, the last Tf value (empty when Tf is empty), and for any other channel exit_quality (if present) and exit_superheat K; then dryout; dryout_margin K; h_mean W/m2K; charge g; length mm; then, only for a channel whose result carries `dPParts`, dP_friction kPa, dP_ports kPa and dP_accel kPa (spec 2D).
 - `solve_for` (if present): allowable_power W; achieved_junction_T C; converged; solves.
+- Each solved TEC contributes a `tec0`, `tec1`, … scope before the solve-for rows. Quantities are `cold_load`, `electrical_input`, and `heat_to_plate` in W, then `cold_face_T` and `hot_face_T` in °C. The note holds the source label. The channel `duty` row measures heat transferred to the flowing coolant.
 - `warning`: quantity is the code, value is the severity, note is the message.
 
 Which rows appear follows the Plate results panel model, so screen and file agree. New panel rows are added here as additive rows. Spec 2D's pressure-drop split adds `channel<id>` rows `dP_friction`, `dP_ports` and `dP_accel`, each in kPa, directly after that channel's `length` row (added in E18 2D.7). They are written from `ChannelResult::dPParts` through the panel model's `channelDpSplit`, which the panel's "ΔP split" row also reads, and are never computed by the exporter. A channel has them only when the engine stored `dPParts`: a single-phase channel the pressure floor did not act on and whose drop was not clamped at zero. Two-phase and supercritical channels, and a floored single-phase channel, have none. Where they are present the three values sum to that channel's `dP`. The rows are additive, so the format stays `cryostudio-export-1`.
@@ -129,12 +130,15 @@ Header: `kind,key,applied_power_W,cell_count,T_base_avg_C,T_junction_avg_C,T_jun
 Rows appear in kind order: estimate, contact, body, placement. Columns not listed for a kind are empty.
 
 - `estimate` (uniform results; the rows the panel shows from `junctionEstimates`): key, cell_count (columns), T_junction_avg_C (meanT).
+  A TEC source omits this copper-derived estimate. Its module temperatures appear in the plate summary and its modeled junction appears in a `contact` row when a contact stack is present.
 - `contact`: key (the label, or `source <n>` counting from 1), applied_power_W, T_base_avg_C, T_junction_avg_C (junctionTemp), T_junction_peak_C, R_contact_Kmm2_per_W. note is `on IHS` when onIhs is set.
 - `body`: key (id), applied_power_W, cell_count, T_junction_peak_C (junctionTemp), T_mean_C, T_mating_avg_C, R_contact_Kmm2_per_W (interfaceR), interface_drop_K. note is the fidelity, or `not placed` when cellCount is 0.
 - `body` temperatures are written only for a placed body (cellCount above 0); R_contact_Kmm2_per_W and interface_drop_K only when the body has an interface resistance.
 - `placement`: key `<key> (<kind>)`, applied_power_W, cell_count, landed_area_mm2, flux_W_per_cm2, depth_cells (uniform results only; an adaptive result leaves it empty).
 
 ## transient_march
+
+Single-phase water marches add `heat_to_plate_W`, `water_enthalpy_gain_W`, and `solid_storage_change_J` after the temperature series. An active module adds `tec_electrical_W` summed over the stages. Row zero is the steady seed and has zero storage change.
 
 The stamp block, then `t_s` and the columns from `transientCsvColumns`. Every temperature series is converted with `toC` and its suffix is `_C`, not `_K`; the series header is the series label and `_C`, a text cell under the formula rule. Pool and film columns keep their names and SI units. Non-finite cells are empty (they were `nan` before format 1). input_hash and mesh are `unavailable`. A cancelled march adds the `cancelled` stamp line (see "Stamp block").
 

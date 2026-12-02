@@ -31,8 +31,10 @@
 
 #include <nlohmann/json.hpp>
 
+#include "cryo/coolant_table.hpp"
 #include "cryo/coupled/plate_loop.hpp"
 #include "cryo/plate/channels/satTable.hpp"  // makeSatInterp / SatInterp / SatSample
+#include "cryo/plate/channels/singlePhase/liquidTable.hpp"
 #include "cryo/plate/sample.hpp"             // generateSamplePlate (the E1 reference plate)
 #include "cryo/plate/simulate.hpp"           // simulatePlate (the plain-path anchor)
 #include "cryo/props.hpp"                    // makeCoolPropBackend / buildSatTable
@@ -686,6 +688,53 @@ void gateOneByOneSinglePhaseIdentity() {
         "1x1 singlephase: station warnings identical", "");
 }
 
+// A real-property water loop must pass the TEC's electrical heat on to the following station.
+// Checking the downstream inlet directly detects a loop that still books only authored die watts.
+void gateSeriesWaterTec(cryo::PropsAPI& props) {
+  cryo::CoolantFluidSpec water;
+  water.kind = cryo::CoolantFluidKind::CoolProp;
+  water.name = "Water";
+  cryo::PlateLoopTables tables;
+  tables.liquid = cryo::buildCoolantTable(props, water, 2e5, 290, 340).table;
+  check(tables.liquid.has_value(), "series water TEC: CoolProp water table available");
+  if (!tables.liquid) return;
+
+  cryo::PlateLoopSpec spec;
+  spec.inlet.fluid = "Water";
+  spec.inlet.phase = cryo::LoopPhase::SinglePhase;
+  spec.inlet.pressure = 2e5;
+  spec.inlet.temperature = 300;
+  spec.inlet.mdotTotal = 0.02;
+  cp::LiquidInterp interp(*tables.liquid);
+  spec.inlet.enthalpy = interp.hAtT(300);
+  // Reuse the detailed plate's two physical port boxes. The loop owns the station inlet state.
+  auto plate = e1SampleInput(20, "TEC");
+  plate.channels->phase = cryo::ChannelPhase::SinglePhase;
+  plate.channels->refrigerant = "Water";
+  plate.channels->inletQuality.reset();
+  plate.Tcoolant = 300;
+  plate.hCoolant = 1e-3;
+  plate.load.sources.front().tec = cryo::TecStageSpec{57, 66, 6.4, 14.4, 300, 3, std::nullopt};
+  spec.branches = {branchOf("water", {stationOf("cold plate", plate),
+                                      stationOf("downstream", samplePlateBase(5, "heater"))})};
+  const auto r = cc::runPlateLoop(spec, tables);
+  check(r.ok && r.branches.size() == 1 && r.branches.front().stations.size() == 2,
+        "series water TEC: both stations solved", r.error.value_or(""));
+  if (!r.ok || r.branches.empty() || r.branches.front().stations.size() != 2) return;
+  const auto& cold = r.branches.front().stations.front();
+  const auto& next = r.branches.front().stations.back();
+  check(cold.plate.channels && cold.plate.channels->converged && cold.plate.tecStages &&
+            cold.plate.tecStages->size() == 1, "series water TEC: first station retained the coupled result");
+  if (!cold.plate.tecStages || cold.plate.tecStages->empty()) return;
+  const auto& stage = cold.plate.tecStages->front();
+  const double waterGain = spec.inlet.mdotTotal * (next.inlet.enthalpy - spec.inlet.enthalpy);
+  check(cold.powerRequested == 20 && stage.powerElec > 10 &&
+            std::abs(waterGain - (20 + stage.powerElec)) < 0.15 &&
+            std::abs(r.totalDuty - (waterGain + 5)) < 0.05,
+        "series water TEC: electrical plus payload heat reaches the downstream station and loop total",
+        "next inlet gained " + f17(waterGain) + " W, electrical input " + f17(stage.powerElec));
+}
+
 // --------------------------------------------------------------------------------------------
 // (h) Series E0 exact rise (acceptance (vi))
 // --------------------------------------------------------------------------------------------
@@ -1035,6 +1084,7 @@ int main() {
 
   // (f), (i)-(l): REAL CoolProp.
   const std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  gateSeriesWaterTec(*props);
   gateOneByOneTwoPhaseIdentity(*props);
   gateSeriesTwoPhase(*props);
   gateParallelIdentical(*props);

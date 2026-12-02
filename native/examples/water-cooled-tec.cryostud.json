@@ -1,0 +1,135 @@
+{
+  "version": 5,
+  "app": "cryo-studio",
+  "nodes": [],
+  "edges": [],
+  "ambient": {
+    "T": 298.15,
+    "relHumidity": 0.45
+  },
+  "workshop": {
+    "transforms": {},
+    "routes": {}
+  },
+  "plate": {
+    "material": {
+      "name": "Copper",
+      "k": 390.0,
+      "density": 8960.0,
+      "cp": 385.0
+    },
+    "hCoolant": 6000.0,
+    "TcoolantMode": "manual",
+    "TcoolantManual": 300.0,
+    "wettedMode": "internalChannels",
+    "floodLevel": 0.5,
+    "voxelSize": 0.001,
+    "discretization": {
+      "mode": "uniform",
+      "version": 1
+    },
+    "load": {
+      "sources": [
+        {
+          "x": 0.03,
+          "y": 0.019999999999999997,
+          "w": 0.02,
+          "d": 0.02,
+          "power": 20.0,
+          "label": "die",
+          "contactResistance": 20.0,
+          "tec": {
+            "thRef": 300.0,
+            "iMax": 6.4,
+            "qMax": 57.0,
+            "dtMax": 66.0,
+            "vMax": 14.4,
+            "current": 3.0
+          },
+          "powerProfile": {
+            "breakpoints": [
+              {
+                "powerW": 20,
+                "tS": 0
+              },
+              {
+                "powerW": 20,
+                "tS": 1
+              },
+              {
+                "powerW": 25,
+                "tS": 1
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "meshName": "Cold plate",
+    "meshImport": {
+      "loadFace": "-z",
+      "center": false,
+      "hiddenBodies": []
+    },
+    "generator": {
+      "kind": "coldPlate",
+      "version": 1,
+      "pattern": "serpentine",
+      "lengthX": 0.08,
+      "widthY": 0.06,
+      "heightZ": 0.01,
+      "channelCount": 8,
+      "channelWidth": 0.004,
+      "channelDepth": 0.004,
+      "finThickness": 0.002,
+      "coverThickness": 0.003,
+      "endWall": 0.005,
+      "portDiameter": 0.004,
+      "inletEnd": "xMin",
+      "firstPass": "yMin"
+    },
+    "channels": {
+      "enabled": true,
+      "source": "manual",
+      "refrigerantManual": "Water",
+      "mdotManual": 0.02,
+      "inletPressureManual": 200000.0,
+      "inletQualityManual": 0.2,
+      "inlet": {
+        "shape": "box",
+        "min": [
+          0.004999,
+          0.006998999999999999,
+          0.002999
+        ],
+        "max": [
+          0.007001,
+          0.011000999999999999,
+          0.007001
+        ]
+      },
+      "outlet": {
+        "shape": "box",
+        "min": [
+          0.004999,
+          0.048999,
+          0.002999
+        ],
+        "max": [
+          0.007001,
+          0.053001000000000006,
+          0.007001
+        ]
+      },
+      "correlation": "gungorWinterton",
+      "phase": "singlePhase",
+      "inletTemperature": 300.0
+    },
+    "transient": {
+      "step": {
+        "dtMaxS": 1.0
+      },
+      "durationS": 2.0
+    }
+  }
+}

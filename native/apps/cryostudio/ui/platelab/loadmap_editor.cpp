@@ -836,6 +836,9 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui, PlateViewpo
       if (sources[i].tec.has_value()) {
         const plate_panel_detail::ObjectCard tecCard("##tec-object", "Thermoelectric stage | TEC", true);
         const cryo::TecStageSpec ts = *sources[i].tec;
+        if (st.plate.channels.enabled && st.plate.channels.phase == cryo::ChannelPhase::SinglePhase &&
+            st.plate.wettedMode != cryo::WettedMode::Bath && st.plate.wettedMode != cryo::WettedMode::FloodedPool)
+          ImGui::TextWrapped("Single-phase channels use the Uniform mesh for active TECs. Enter the die heat load here. The solver adds the electrical heat at this footprint.");
         // Each committed field patches the tec sub-object; modules ≤ 1 clears (canonical-absent).
         auto commitTec = [&](const cryo::TecStageSpec& t) {
           std::vector<HeatSourceRect> next = sources;

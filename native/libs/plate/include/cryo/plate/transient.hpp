@@ -13,8 +13,8 @@
 // two). Results are byte-reproducible across runs and thread counts (D-N5 rides the conduction
 // backend). No clocks, no randomness (plate::determinism_guard covers this header's TU).
 //
-// COOLPROP-FREE: pool-mode seeds (floodedPool / bath nucleatePool) consume the caller-built
-// SatTable exactly like simulatePlate does.
+// COOLPROP-FREE: pool seeds use a caller-built SatTable. Detailed liquid channels use a
+// caller-built LiquidPropTable for the initial state, the march, and frame replay.
 // ============================================================================================
 #pragma once
 
@@ -35,6 +35,7 @@ namespace cryo::plate {
 /// the additive plate-e9-* golden family. Bump + regenerate semantics match the other plate
 /// engine-versioned outputs.
 inline constexpr const char* E9_ENGINE_VERSION = "e9-0.2.0";
+inline constexpr const char* E9_WATER_ENGINE_VERSION = "e9-water-1.0.0";
 
 // --------------------------------------------------------------------------------------------
 // Power profiles (the PWL primitive, D-E9-5)
@@ -108,6 +109,8 @@ struct SourceProfile {
 struct TransientInput {
   cryo::PlateSimInput plate;
   std::vector<SourceProfile> profiles;
+  /// Runtime property data for the prescribed single-phase inlet, retained for exact frame replay.
+  std::optional<cryo::LiquidPropTable> liquidTable{};
 };
 
 // Cap defaults (D-E9-5; override precedent D-V4-2/D-V4-7 — absent ⇒ default, explicit > 0
@@ -270,13 +273,15 @@ TransientSchedule buildTransientSchedule(const TransientInput& input, const Tran
 // --------------------------------------------------------------------------------------------
 
 /// Per-step energy-ledger terms (the transient analog of energyBalance, D-E9-13): over the step
-/// (t_{n}, t_{n+1}] the backward-Euler identity qIn·dt − qOut·dt − dStored = 0 holds exactly up
-/// to the CG residual; relError reports the defect relative to the largest term.
+/// (t_{n}, t_{n+1}] backward Euler balances qIn·dt − qOut·dt − dStored. relError reports the
+/// defect relative to the largest term, including the independent liquid-march residual on water.
 struct TransientLedgerStep {
   double qInW{0};      ///< Applied power at the step end time (post excluded-island drop), W.
-  double qOutW{0};     ///< Σ h·A·(T − Tf) over the frozen Robin set at the solved field, W.
+  double qOutW{0};     ///< Heat rejected to the boundary, including the flowing water's enthalpy gain.
   double dStoredJ{0};  ///< Σ ρcp·dx³·(Tⁿ⁺¹ − Tⁿ) over active cells, J.
   double relError{0};  ///< |qIn·dt − qOut·dt − dStored| / max(|qIn·dt|, |qOut·dt|, |dStored|, 1e-9).
+  std::optional<double> waterEnthalpyGainW{}; ///< Mixed outlet minus inlet enthalpy times total flow.
+  std::optional<double> tecElectricalW{};     ///< Total electrical input at this endpoint, if TECs ran.
 };
 
 /// Per-source junction-temperature series, one per LABELED source. A contact-bearing source
@@ -322,7 +327,8 @@ struct TransientResult {
                           ///< prefix and lastStep is the finalize of the last completed step.
   /// Scalar series. Length nCompletedSteps + 1: index 0 is the t = 0 SEED state (the steady
   /// solve at the profiles' initial powers), then one entry per marched step. energyLedger[0]
-  /// carries qInW only (no interval precedes the seed — qOut/dStored/relError are 0).
+  /// carries the steady inlet/outlet power balance on detailed liquid channels and qInW only
+  /// on legacy modes. No interval precedes the seed, so its stored energy change is zero.
   std::vector<double> timeS;
   std::vector<double> TmaxK;
   std::vector<double> TbaseAvgK;
@@ -409,7 +415,7 @@ struct TransientResult {
   std::vector<cryo::SimWarning> warnings;
   std::optional<std::string> error;  ///< Set iff !ok.
   /// Stamped when the march ran: backend native, f64, byte-deterministic, engineVersion =
-  /// E9_ENGINE_VERSION.
+  /// E9_ENGINE_VERSION or E9_WATER_ENGINE_VERSION for the detailed water march.
   std::optional<cryo::ResultProvenance> provenance;
 };
 
@@ -420,8 +426,9 @@ struct TransientResult {
 /// Run the α transient march. Seed: the STEADY solve at the profiles' initial (t = 0⁻) powers —
 /// its field is T⁰ and, for a pool mode, its converged Robin set is the FROZEN boundary
 /// condition (D-E9-9). Supported rigs: E0 uniform-h (internalChannels / allExceptBase without
-/// channels), floodedPool, bath. Channels (E1/sp/sc) and TEC-bearing rigs REFUSE with
-/// TRANSIENT_UNSUPPORTED_MODE (critical) — deferred past α, never silent. A material without
+/// channels), floodedPool, bath, and prescribed detailed single-phase water. Water and optional
+/// fixed-current TECs equilibrate at each solid time step. Other channel/TEC combinations
+/// refuse with TRANSIENT_UNSUPPORTED_MODE. A material without
 /// density AND cp refuses TRANSIENT_MATERIAL_INCAPABLE (D-E9-6, never a silent default).
 /// `table` is required by the pool seeds exactly as simulatePlate requires it. `backend` null ⇒
 /// a fresh CPU-f64 backend; `threadCount` steers the conduction parallel-for width ONLY (D-N5 —
@@ -433,7 +440,8 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
                              const TransientStepCallback& perStep = {},
                              const std::optional<cryo::SatTable>& table = std::nullopt,
                              cryo::conduction::ConductionBackend* backend = nullptr,
-                             int threadCount = 0, const PoolDynamics* poolDyn = nullptr);
+                             int threadCount = 0, const PoolDynamics* poolDyn = nullptr,
+                             const std::function<bool()>& cancelled = {});
 
 /// Deterministic scrub re-march (D-E9-12): reproduce step k's FULL f64 field (series index k;
 /// 0 = seed) from the nearest keyframe at/below k, byte-equal to the original march's field at
@@ -448,6 +456,7 @@ std::vector<double> remarchFieldAtStep(const TransientInput& input, const Transi
                                        const TransientResult& result, int64_t k,
                                        const std::optional<cryo::SatTable>& table = std::nullopt,
                                        cryo::conduction::ConductionBackend* backend = nullptr,
-                                       int threadCount = 0);
+                                       int threadCount = 0,
+                                       const std::function<bool()>& cancelled = {});
 
 }  // namespace cryo::plate

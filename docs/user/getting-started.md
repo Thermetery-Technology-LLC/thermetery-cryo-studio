@@ -16,7 +16,7 @@ Choose a workspace in the header. **Builder** edits the cycle, **Workshop** show
 4. Under **Channels**, set **Mass flow ṁ** to 40 g/s, press Enter and rerun. The water's temperature rise halves from about 2.4 K to 1.2 K. Check **Mixed exit T** for about 28.0 °C. Ctrl+Z restores 20 g/s.
 5. Save with Ctrl+S. Under **File** → **Export**, choose **Plate summary (CSV)** or **Temperature field for ParaView (VTK)**.
 
-This preset uses **Uniform/manual** with a **Voxel size** of 0.25 mm. Halving the voxel size raised **T max** by about 0.2 K. Repeat at finer resolution to assess accuracy. **Field display** controls the section, shading and 3-D surface view.
+This **Uniform/manual** preset uses a 0.25 mm **Voxel size**. Halving it raised **T max** by about 0.2 K. Check accuracy at finer resolution. **Field display** controls sections, shading and 3-D views. See [Water-cooled TECs](water-cooled-tec.md) for active modules.
 
 ## 3. Build your own plate
 

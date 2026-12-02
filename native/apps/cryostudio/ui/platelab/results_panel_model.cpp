@@ -102,7 +102,7 @@ bool hasWarning(const std::vector<cryo::SimWarning>& warnings, std::string_view 
 PlateChannelsView presentChannels(
     const cryo::PlateChannelsResult& channels,
     const cryo::app::PlateResultPresentationProvenance* provenance,
-    const std::string& singlePhaseVersion) {
+    const std::string& singlePhaseVersion, bool hasTec) {
   PlateChannelsView view;
   // Result-level phase: the rows and the accuracy hint. E7ζ: the supercritical march is sensible
   // too (exit TEMPERATURE, no superheat/quality).
@@ -111,7 +111,8 @@ PlateChannelsView presentChannels(
   const bool isSupercritical =
       channels.phase.has_value() && *channels.phase == cryo::ChannelPhase::Supercritical;
   const bool isSensible = isSensiblePhase(channels.phase);
-  view.rows.push_back(row("Plate duty", fmtQ(channels.duty)));
+  view.rows.push_back(row(hasTec ? "Heat to coolant" : "Plate duty",
+                          fmtQ(channels.duty, hasTec ? 1 : 0)));
 
   const std::optional<cryo::app::PlateChannelCycleContext> context =
       provenance != nullptr ? provenance->channelCycleContext : std::nullopt;
@@ -339,12 +340,18 @@ PlateResultsView presentPlateResults(
       row("T base avg", fmtT(result->TbaseAvg)),
       row("R j" + kEnDash + "c", fmtRes(result->Rjc)),
       row(kDelta + "T to coolant", fmtK(result->Rjc * result->totalPower)),
-      row("Total power", fmt(result->totalPower, 0) + " W"),
+      row(result->tecStages ? "Heat applied to plate" : "Total power",
+          fmt(result->totalPower, result->tecStages ? 1 : 0) + " W"),
       row("Wetted area", fmt(result->wettedArea * 1e4, 1) + " cm" + kSuperscriptTwo),
       row("Energy balance", std::isfinite(balancePct) ? fmt(balancePct, 2) + " %" : kEmDash,
           balanceOk ? PlateResultTone::Ok : PlateResultTone::Warning),
-      row("Iterations", fmt(static_cast<double>(result->iterations), 0)),
   };
+  if (result->tecStages && result->channels) {
+    view.main.push_back(row("Coupling iterations", std::to_string(result->channels->outerIterations),
+                            PlateResultTone::Default, "Iterations to settle the TEC, copper and coolant together."));
+  } else {
+    view.main.push_back(row("Iterations", fmt(static_cast<double>(result->iterations), 0)));
+  }
   if (provenance && provenance->fixedCoolantCycleDutyW) {
     view.main.push_back(row("Fixed coolant temperature",
         "from " + fmtQ(*provenance->fixedCoolantCycleDutyW) + " cycle",
@@ -414,7 +421,8 @@ PlateResultsView presentPlateResults(
       // A +z or side-face load is reported by its placement row instead; walking it would read
       // its in-plane u/v as x/y and print an unrelated temperature under the source's label.
       const cryo::HeatSourceRect& source = provenance->loadSources[si];
-      if (source.face && *source.face != cryo::LoadFaceDir::NegZ) continue;
+      // The copper under a TEC is its hot face. Its stage and contact rows carry the die temperature.
+      if (source.tec || (source.face && *source.face != cryo::LoadFaceDir::NegZ)) continue;
       const cryo::app::JunctionEstimate& junction = junctions[si];
       view.junctions.push_back(row(
           junction.label, junction.columns > 0 ? fmtT(junction.meanT) : kEmDash,
@@ -666,7 +674,7 @@ PlateResultsView presentPlateResults(
 
   if (result->channels.has_value()) {
     view.channels =
-        presentChannels(*result->channels, provenance, singlePhaseEngineVersion(*result));
+        presentChannels(*result->channels, provenance, singlePhaseEngineVersion(*result), result->tecStages.has_value());
   }
 
   if (result->flooded.has_value()) {
@@ -816,9 +824,9 @@ PlateResultsView presentPlateResults(
           row("T hot (plate)", fmtT(stage.Th)),
           row("Cooling lift", fmtK(stage.Th - stage.Tc),
               stage.Th - stage.Tc > 0.0 ? PlateResultTone::Ok : PlateResultTone::Warning),
-          row("Qc pumped", fmtQ(stage.Qc)),
-          row("Qh rejected", fmtQ(stage.Qh)),
-          row("Electrical power", fmtQ(stage.powerElec)),
+          row("Cold-side die load", fmtQ(stage.Qc, 1)),
+          row("Heat to plate", fmtQ(stage.Qh, 1)),
+          row("Electrical power", fmtQ(stage.powerElec, 1)),
       };
       if (stage.COP.has_value()) rows.push_back(row("COP", fmt(*stage.COP, 2)));
       const std::string title = stage.label.has_value() && !stage.label->empty()
@@ -831,10 +839,7 @@ PlateResultsView presentPlateResults(
     // No valid stages, but a TEC may be configured: frame WHY it produced none so the configured
     // TEC never silently vanishes (ui NOTE 5). Both notes key on the registry code constants (NOTE 7).
     //  - THERMAL_RUNAWAY: no steady state (composed with kEmDash, so out of the string-parity gate).
-    //  - UNSUPPORTED_MODE: the plate ran on a deferred composition — E1 coupled / single-phase /
-    //    supercritical channels or the E4 flooded pool — where the TEC is not applied (bath
-    //    composes fully via TecFold and never emits it) — a plain literal, gated in
-    //    bathStringParity.json.
+    //  - UNSUPPORTED_MODE: the stage was omitted on a deferred composition.
     bool runaway = false;
     bool unsupported = false;
     for (const cryo::SimWarning& w : result->warnings) {

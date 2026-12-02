@@ -497,6 +497,22 @@ inline PreparedPlate preparePlate(
     return p;
   }
   std::vector<SimWarning> warnings;
+  const bool detailedLiquid = input.channels && input.channels->phase == cryo::ChannelPhase::SinglePhase;
+  // The body compatibility check below owns the diagnostic for bodies combined with a TEC.
+  if (detailedLiquid && input.sourceBodies.empty()) {
+    for (const auto& rect : input.load.sources) {
+      if (!rect.tec) continue;
+      if (input.wettedMode != cryo::WettedMode::InternalChannels || !tecSpecUsable(*rect.tec) ||
+          !std::isfinite(rect.tec->modules.value_or(1)) || !std::isfinite(rect.power) || rect.power < 0 ||
+          !std::isfinite(rect.x) || !std::isfinite(rect.y) || !std::isfinite(rect.w) ||
+          !std::isfinite(rect.d) || !(rect.w > 0) || !(rect.d > 0)) {
+        const std::string msg = "Water-cooled TEC \"" + rect.label.value_or("unnamed") +
+            "\" requires internal channels, a valid module and drive current, and a valid surface load.";
+        p.refusal = emptyResult(msg, {W("TEC_UNSUPPORTED_MODE", WarningSeverity::Critical, msg)});
+        return p;
+      }
+    }
+  }
 
   if (input.mesh.positions.empty()) {
     warnings.push_back(W("EMPTY_MESH", WarningSeverity::Critical, "The mesh has no triangles."));
@@ -1031,8 +1047,7 @@ inline PreparedPlate preparePlate(
   // E7γ: rects carrying a usable `tec` (driven by the solved Qh) + the NON-TEC loads only (the E0
   // direct solve needs the non-TEC baseline field separately). `neumann` still carries every rect
   // at its die power so the non-TEC modes + aggregate accounting are byte-unchanged. Composition is
-  // wired for E0 (runTecE0) and the BATH base (TecFold); E1/sp/sc/E4 folding is deferred (mirror of
-  // index.ts — a `tec` rect on those applies as a plain die load, no tecStages).
+  // wired for E0 (runTecE0), bath and detailed single-phase channels (TecFold).
   for (const cryo::HeatSourceRect& rect : input.load.sources) {
     if (!(rect.power >= 0) || !(rect.w > 0) || !(rect.d > 0)) {
       warnings.push_back(W("BAD_LOAD_RECT", WarningSeverity::Warning, "Heat source skipped (invalid)."));
@@ -1048,6 +1063,13 @@ inline PreparedPlate preparePlate(
                        gv, faceLoadRect(rect, faceDir, p.addedLayers, grid.dx), faceDir)
                  : cc::findLoadedCells(gv, cc::LoadRect{rect.x, rect.y, rect.w, rect.d});
     if (cells.empty()) {
+      if (detailedLiquid && rect.tec) {
+        const std::string msg = "Water-cooled TEC \"" + rect.label.value_or("unnamed") +
+                                "\" has no footprint on the plate.";
+        warnings.push_back(W("TEC_UNSUPPORTED_MODE", WarningSeverity::Critical, msg));
+        p.refusal = gridResult(grid, std::move(warnings), msg);
+        return p;
+      }
       p.droppedPower += rect.power;
       warnings.push_back(W("LOAD_OUTSIDE_PLATE", WarningSeverity::Warning, "Heat source covers no solid column."));
       continue;
@@ -1305,7 +1327,8 @@ inline PreparedPlate preparePlate(
     }
     p.appliedPower += part.appliedPower;
   }
-  if (p.appliedPower <= 0)
+  if (p.appliedPower <= 0 && !(detailedLiquid && std::any_of(p.tecTracks.begin(), p.tecTracks.end(),
+      [](const TecTrack& t) { return t.rect->tec->current > 0; })))
     warnings.push_back(W("NO_LOAD", WarningSeverity::Info, "No heat load applied."));
 
   p.warnings = std::move(warnings);

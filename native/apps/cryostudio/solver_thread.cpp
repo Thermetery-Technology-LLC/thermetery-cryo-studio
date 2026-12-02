@@ -8,6 +8,7 @@
 
 #ifdef CRYO_HAVE_COOLPROP
 #include "transient_pool_context.hpp"  // E9/β: the SHARED dynamic-pool run-context builder
+#include "tec.hpp"
 #endif
 
 #include <algorithm>
@@ -34,6 +35,7 @@
 #include "cryo/cycle/cycle.hpp"               // solveSystem (pulls cryo_cycle/cryo_props — CoolProp lane only)
 #include "cryo/coolant_table.hpp"             // E15/M0: buildCoolantTable (the single-phase table builder)
 #include "cryo/plate/channels/satTable.hpp"   // makeSatInterp / SatInterp / SatSample (COOLPROP-free)
+#include "cryo/plate/channels/singlePhase/liquidTable.hpp"
 #include "cryo/plate/channels/supercritical/scTable.hpp"   // buildSupercriticalPropTable / ScPropsSource
 #include "cryo/plate/channels/supercritical/warnings.hpp"  // scSubcriticalPressure / scPropsRange
 #endif
@@ -394,6 +396,23 @@ double bodyPowerForTableSpan(const cryo::PlateSimInput& input) {
   return total;
 }
 
+// Only the table span uses this estimate. Duty and capacity always come from the coupled solve.
+double tecElectricalAllowance(const cryo::HeatSourceRect& source, double inletK) {
+  if (!source.tec || !cryo::plate::tecSpecUsable(*source.tec)) return 0.0;
+  const auto& stage = *source.tec;
+  const auto estimate = cryo::plate::tecColdSide(cryo::plate::deriveTecModule(stage),
+      stage.current, source.power, std::max(inletK, stage.thRef));
+  return std::isfinite(estimate.powerElec) ? std::max(0.0, estimate.powerElec) : 0.0;
+}
+
+double coldestBoundary(const cryo::PlateSimInput& input, double inletK) {
+  double low = inletK;
+  if (input.hCoolant > 0 && input.Tcoolant > 0) low = std::min(low, input.Tcoolant);
+  if (input.hAmbient.value_or(0) > 0 && input.Tambient.value_or(0) > 0)
+    low = std::min(low, *input.Tambient);
+  return low;
+}
+
 // The former app-layer buildAppLiquidPropTable (the FAITHFUL port of liquidTable.ts
 // buildLiquidPropTable with every source guard) MOVED VERBATIM to cryo_props as the kind-(a) arm
 // of cryo::buildCoolantTable (libs/props/src/coolant_table.cpp, E15/M0 D-E15-2). The prep below
@@ -452,7 +471,7 @@ double coolantRhoAtInlet(cryo::PropsAPI& props, const cryo::CoolantFluidSpec& sp
 // (E15/M0) an AUTHORED coolant fluid routes the build through its own kind. NEVER throws.
 SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
                                             const cryo::PlateSimInput& input,
-                                            const cryo::CoolantFluidSpec* fluid) {
+                                            const cryo::CoolantFluidSpec* fluid, bool transient) {
   SinglePhasePrepResult out;
   out.input = input;
   // TS: channels absent OR phase !== 'singlePhase' ⇒ verbatim pass-through.
@@ -478,8 +497,10 @@ SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
     const double P = channels.inletPressure;
     // Estimate the adiabatic ΔT for the table span; a cp read failure just uses the minimum span.
     double totalPower = 0;
-    for (const cryo::HeatSourceRect& s : input.load.sources)
+    for (const cryo::HeatSourceRect& s : input.load.sources) {
       if (s.power > 0) totalPower += s.power;
+      if (s.tec) totalPower += tecElectricalAllowance(s, Tin);
+    }
     // Native-only: component-body watts heat the coolant too (bodyPowerForTableSpan; box-only body
     // designs keep the rect-only span they shipped with).
     totalPower += bodyPowerForTableSpan(input);
@@ -488,13 +509,21 @@ SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
     if (channels.mdotTotal > 0 && cpIn > 0) dTest = totalPower / (channels.mdotTotal * cpIn);
     const double tHi = Tin + std::max(kSpMinSpanK, kSpRangeMargin * dTest);
 
-    cryo::CoolantTableBuild build = cryo::buildCoolantTable(props, spec, P, Tin, tHi);
+    const bool hasTec = std::any_of(input.load.sources.begin(), input.load.sources.end(),
+                                    [](const cryo::HeatSourceRect& s) { return s.tec.has_value(); });
+    const bool strict = transient || hasTec;
+    const double tLo = strict ? coldestBoundary(input, Tin) : Tin;
+    cryo::CoolantTableBuild build = cryo::buildCoolantTable(props, spec, P, tLo, tHi, strict);
+    // A power search increases die watts after prep. Give its forward trials the full liquid
+    // range; each trial still enforces the actual fluid ceiling and convergence checks.
+    if (input.solveFor && hasTec && build.table && std::isfinite(build.table->Tsat) && tHi < build.table->Tsat)
+      build = cryo::buildCoolantTable(props, spec, P, tLo, build.table->Tsat, true);
     if (authored) {
       for (cryo::SimWarning& w : build.warnings) out.warnings.push_back(std::move(w));
     }
     if (!build.table.has_value()) return out;  // build failed ⇒ null table (dedup on Water)
     cryo::LiquidPropTable& table = *build.table;
-    if (!authored) {
+    if (!authored && !strict) {
       // Resolve inletTemperature → inletEnthalpy off the built table's low knot (T(h_in) = T_in).
       cryo::PlateSimInput copied = input;
       copied.channels->inletEnthalpy = table.h.front();
@@ -512,19 +541,19 @@ SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
                                   std::to_string(*table.freezeT) + " K — the loop would be frozen."});
       return out;
     }
-    // Every builder lays its first knot at the span floor, so a table that passed the freeze check
-    // anchors at T_in exactly (T(h_in) = T_in off the low knot, the SAME rule as the Water path);
-    // a clipped floor above T_in cannot anchor the inlet and refuses.
-    if (table.T.front() != Tin || Tin > table.T.back()) {
+    // A colder modeled boundary extends strict tables below the inlet. Preserve exact knot
+    // anchoring for ordinary runs and interpolate the inlet only on a widened strict table.
+    if (Tin < table.T.front() || Tin > table.T.back() || (!strict && table.T.front() != Tin)) {
       out.warnings.push_back({cryo::COOLANT_TABLE_INVALID, cryo::WarningSeverity::Critical,
                               "Coolant " + table.fluid + ": the inlet temperature " +
-                                  std::to_string(Tin) + " K is not the floor of the usable table span [" +
+                                  std::to_string(Tin) + " K cannot be resolved on the usable table span [" +
                                   std::to_string(table.T.front()) + ", " +
                                   std::to_string(table.T.back()) + "] K — the inlet cannot be anchored."});
       return out;
     }
     cryo::PlateSimInput copied = input;
-    copied.channels->inletEnthalpy = table.h.front();
+    copied.channels->inletEnthalpy = Tin == table.T.front() ? table.h.front() :
+        cryo::plate::LiquidInterp(table).hAtT(Tin);
     out.input = std::move(copied);
     out.liquidTable = std::move(build.table);
     out.coolantDomeless = build.domeless;
@@ -535,6 +564,26 @@ SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
     out.liquidTable.reset();
     return out;
   }
+}
+
+PlatePrepResult prepareTransientPlateRun(cryo::PropsAPI& props, const cryo::plate::TransientInput& input,
+                                         const cryo::CoolantFluidSpec* fluid) {
+  if (!input.plate.channels || input.plate.channels->phase != cryo::ChannelPhase::SinglePhase)
+    return preparePlateRun(props, input.plate, fluid);
+  // Size the water table for the full load program. Only the march may apply scheduled loads.
+  auto sizing = input.plate;
+  sizing.solveFor.reset();
+  for (auto& source : sizing.load.sources) {
+    for (const auto& binding : input.profiles) {
+      if (source.label != binding.label) continue;
+      for (const auto& point : binding.profile.breakpoints)
+        if (std::isfinite(point.powerW)) source.power = std::max(source.power, point.powerW);
+    }
+  }
+  auto prep = preparePlateRun(props, sizing, fluid, true);
+  prep.input.load = input.plate.load;
+  prep.input.solveFor = input.plate.solveFor;
+  return prep;
 }
 
 void remapCoolantWarnings(const PlatePrepResult& prep, std::vector<cryo::SimWarning>& warnings) {
@@ -674,7 +723,7 @@ SupercriticalPrepResult prepareSupercriticalRun(cryo::PropsAPI& props,
 // Unified channels/flooded prep dispatcher (see solver_thread.hpp). Mirror of engine.worker.ts
 // runPlate's phase dispatch. NEVER throws.
 PlatePrepResult preparePlateRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input,
-                                const cryo::CoolantFluidSpec* fluid) {
+                                const cryo::CoolantFluidSpec* fluid, bool transient) {
   PlatePrepResult out;
   if (auto refusal = cryo::plate::plateDiscretizationRefusal(input)) {
     out.input = input;
@@ -700,7 +749,7 @@ PlatePrepResult preparePlateRun(cryo::PropsAPI& props, const cryo::PlateSimInput
         // waterblock preset genuinely solves single-phase instead of degrading to E0 with
         // SP_PROPS_RANGE. A failed build still returns a null table and simulatePlate degrades
         // with the single terminal SP_PROPS_RANGE (the β-review contracts#1 dedup).
-        SinglePhasePrepResult sp = prepareSinglePhaseRun(props, input, fluid);
+        SinglePhasePrepResult sp = prepareSinglePhaseRun(props, input, fluid, transient);
         out.input = std::move(sp.input);
         out.liquidTable = std::move(sp.liquidTable);
         out.warnings = std::move(sp.warnings);
@@ -796,10 +845,16 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
     // LONGEST chain rides the whole authored power, so the span is widened by the branch count
     // rather than by one plate's rise (the kSpMinSpanK / kSpRangeMargin policy, one level up).
     double totalPower = 0;
+    double electricalAllowance = 0;
+    bool localSaturation = false;
     for (const cryo::PlateLoopBranchSpec& branch : spec.branches) {
       for (const cryo::PlateLoopStationSpec& station : branch.stations) {
         for (const cryo::HeatSourceRect& s : station.input.load.sources) {
           if (std::isfinite(s.power) && s.power > 0) totalPower += s.power;
+          if (s.tec && station.input.channels) {
+            localSaturation = true;
+            electricalAllowance += tecElectricalAllowance(s, Tin);
+          }
         }
         for (const cryo::SourceBodySpec& b : station.input.sourceBodies) {
           if (std::isfinite(b.power) && b.power > 0) totalPower += b.power;
@@ -852,6 +907,7 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
       Tin = *teEst - kFromCycleAnchorMarginK;
       out.spec.inlet.temperature = Tin;
     }
+    totalPower += electricalAllowance;
     double dTest = 0;
     if (secondary) {
       // The kind-aware cp read (INCOMP / library / custom go through their own doors). A
@@ -886,7 +942,7 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
       }
     }
     const double tHi = Tin + std::max(kSpMinSpanK, kSpRangeMargin * dTest);
-    cryo::CoolantTableBuild build = cryo::buildCoolantTable(props, loopFluid, P, Tin, tHi);
+    cryo::CoolantTableBuild build = cryo::buildCoolantTable(props, loopFluid, P, Tin, tHi, localSaturation);
     if (fromCycle && build.table.has_value() && build.table->freezeT.has_value() &&
         Tin <= *build.table->freezeT && teEst.has_value() && *teEst > *build.table->freezeT) {
       // E15/M3: the margin reached below the freezing point while the estimate itself sits
@@ -896,7 +952,7 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
       Tin = *build.table->freezeT + kFromCycleFreezeLiftK;
       out.spec.inlet.temperature = Tin;
       build = cryo::buildCoolantTable(props, loopFluid, P, Tin,
-                                      Tin + std::max(kSpMinSpanK, kSpRangeMargin * dTest));
+                                      Tin + std::max(kSpMinSpanK, kSpRangeMargin * dTest), localSaturation);
     }
     if (secondary) {
       // The builder's own rows (COOLANT_* refusals and clips) ride on the loop result.
@@ -1210,13 +1266,15 @@ void SolverThread::requestPlateLoopCancel() {
 // -- transient mailbox (E9/α, D-E9-12) — the worker builds the pool table + marches --------------
 void SolverThread::submitTransient(cryo::plate::TransientInput input, cryo::plate::TransientSpec spec,
                                    std::optional<cryo::app::EngineJobToken> token,
-                                   std::optional<cryo::SystemSpec> cycleSpec) {
+                                   std::optional<cryo::SystemSpec> cycleSpec,
+                                   std::optional<cryo::CoolantFluidSpec> fluid) {
   {
     std::lock_guard<std::mutex> lk(m_);
     pendingTransientInput_ = std::move(input);
     pendingEngines_.transient = requestedEngine_;
     pendingTransientSpec_ = std::move(spec);
     pendingTransientCycleSpec_ = std::move(cycleSpec);
+    pendingTransientFluid_ = std::move(fluid);
     pendingTransientToken_ = token;
     hasTransientJob_ = true;  // coalesce: overwrite any prior not-yet-started transient job
     busy_.store(true, std::memory_order_release);
@@ -1500,6 +1558,7 @@ void SolverThread::run() {
     cryo::plate::TransientInput transientJob;
     cryo::plate::TransientSpec transientSpec;
     std::optional<cryo::SystemSpec> transientCycleSpec;
+    std::optional<cryo::CoolantFluidSpec> transientFluid;
     std::optional<cryo::app::EngineJobToken> transientToken;
     std::uint64_t transientSeq = 0;
 
@@ -1600,6 +1659,7 @@ void SolverThread::run() {
         transientJob = std::move(pendingTransientInput_);
         transientSpec = std::move(pendingTransientSpec_);
         transientCycleSpec = std::move(pendingTransientCycleSpec_);
+        transientFluid = std::move(pendingTransientFluid_);
         transientToken = pendingTransientToken_;
         transientSeq = pendingTransientSeq_;
         pendingTransientCycleSpec_ = std::nullopt;
@@ -1985,10 +2045,7 @@ void SolverThread::run() {
         return transientCancelSeq_.load(std::memory_order_acquire) < transientSeq;
       };
 
-      // Pool seeds (floodedPool / nucleatePool bath) need the SatTable built here — the worker owns
-      // props (the submitPlateAuto discipline). E0 modes need none; channels/TEC rigs are refused by
-      // runTransient itself, so no channels prep is attempted. A missing table on a pool mode makes
-      // runTransient produce the refusing result (exactly as simulatePlate would).
+      // Retain the resolved liquid inlet and table with the run so replay sees identical properties.
       cryo::plate::TransientInput runInput = std::move(transientJob);
       std::optional<cryo::SatTable> seedTable;
       const bool needsBathPrep = runInput.plate.wettedMode == cryo::WettedMode::Bath &&
@@ -1997,7 +2054,11 @@ void SolverThread::run() {
                                  !cryo::plate::bathFluidUsesTable(runInput.plate.bath->fluid);
       const bool needsPrep = (runInput.plate.wettedMode == cryo::WettedMode::FloodedPool &&
                               runInput.plate.flooded.has_value()) ||
-                             needsBathPrep;
+                             needsBathPrep || (runInput.plate.channels &&
+                                 runInput.plate.channels->phase == cryo::ChannelPhase::SinglePhase);
+#ifdef CRYO_HAVE_COOLPROP
+      PlatePrepResult waterPrep;
+#endif
       cryo::plate::PoolDynamics poolDynStorage;
       const cryo::plate::PoolDynamics* poolDyn = nullptr;
       bool cancelledDuringSetup = cancellationRequested();
@@ -2007,9 +2068,15 @@ void SolverThread::run() {
         cryo::PropsAPI* p = props();
         if (p != nullptr) {
           publishProgress(std::nullopt, "preparing transient property table...", transientToken);
-          PlatePrepResult prep = preparePlateRun(*p, runInput.plate);
+          PlatePrepResult prep = prepareTransientPlateRun(*p, runInput, transientFluid ? &*transientFluid : nullptr);
           runInput.plate = std::move(prep.input);
           seedTable = std::move(prep.table);
+          runInput.liquidTable = std::move(prep.liquidTable);
+          if (runInput.plate.channels) {
+            waterPrep.coolantDomeless = prep.coolantDomeless;
+            if (prep.coolantDomeless) waterPrep.liquidTable = runInput.liquidTable;
+            waterPrep.warnings = std::move(prep.warnings);
+          }
           cancelledDuringSetup = cancellationRequested();
           // E9/β (D-E9β-2/6): a DYNAMIC pool march gets the SHARED run context — the wider
           // table + stage-1 capacity + Pe(Q)-inversion hook (one builder with the CLI, so
@@ -2053,9 +2120,14 @@ void SolverThread::run() {
           res = cryo::plate::runAdaptivePlateTransient(runInput, transientSpec, onStep, cancellationRequested, seedTable,conductionBackend(engines.transient));
         else
           res = cryo::plate::runTransient(runInput, transientSpec, onStep, seedTable,
-                                          conductionBackend(engines.transient), 0, poolDyn);
+                                          conductionBackend(engines.transient), 0, poolDyn, cancellationRequested);
         publishEngineDesc(&res.lastStep,runInput.plate.discretization&&runInput.plate.discretization->mode==cryo::DiscretizationMode::Adaptive);
       }
+#ifdef CRYO_HAVE_COOLPROP
+      remapCoolantWarnings(waterPrep, res.warnings);
+      remapCoolantWarnings(waterPrep, res.lastStep.warnings);
+      res.warnings.insert(res.warnings.end(), waterPrep.warnings.begin(), waterPrep.warnings.end());
+#endif
       auto shared = std::make_shared<cryo::plate::TransientResult>(std::move(res));
 
       // Retain the replay context for scrub re-marches (worker-thread-only; the pure re-march
@@ -2064,6 +2136,7 @@ void SolverThread::run() {
       // SAME table the march used (Lane B's post-85d4d17 signature).
       if (!cancelledDuringSetup) {
         lastTransientInput_ = std::move(runInput);
+        lastWaterBackend_ = lastTransientInput_.liquidTable && !injectedBackend_.load() ? backend_ : nullptr;
         lastTransientSpec_ = transientSpec;
         lastTransientTable_ = std::move(seedTable);
         lastTransientResult_ = shared;
@@ -2098,7 +2171,10 @@ void SolverThread::run() {
         } else {
           field = cryo::plate::remarchFieldAtStep(lastTransientInput_, lastTransientSpec_,
                                                 *lastTransientResult_, scrubStep,
-                                                lastTransientTable_, conductionBackend(engines.scrub), 0);
+                                                lastTransientTable_, lastWaterBackend_ ? lastWaterBackend_.get() :
+                                                    conductionBackend(engines.scrub), 0, [this] {
+                                                  std::lock_guard<std::mutex> lock(m_); return stop_;
+                                                });
           publishEngineDesc();
         }
       }

@@ -23,6 +23,7 @@
 #include "cryo/plate/channels/singlePhase/warnings.hpp"
 #include "cryo/plate/channels/warnings.hpp"  // flowMaldistribution/splitNotConverged/outerNotConverged/...
 #include "faces.hpp"                          // cc::{GridView, BoundaryFaces, collectBoundaryFaces}
+#include "tec.hpp"
 
 namespace cryo::plate {
 
@@ -37,7 +38,6 @@ constexpr double W_TOL_K = 0.05;
 constexpr double Q_TOL_REL = 0.01;
 constexpr double LADDER_TOL = 1e-5;
 constexpr double FINAL_TOL = 1e-6;
-constexpr double P_FLOOR_FRACTION = 0.5;
 constexpr double HIGH_EXIT_DT_FRACTION = 0.5;
 constexpr double INF = std::numeric_limits<double>::infinity();
 
@@ -78,7 +78,65 @@ struct Evaluation {
   std::vector<std::vector<double>> Qraw;
   double qRes{INF};
   double fNorm{INF};
+  std::vector<cc::NeumannSource> tecLoads;
+  std::vector<double> stageWatts;
+  bool heatClosed{false};
 };
+
+// Compare each branch's independently marched enthalpy gain with the heat its
+// walls delivered. The absolute allowance covers roundoff near zero flow duty.
+bool waterHeatClosed(const SinglePhaseSplitResult& split, double inletH,
+                     const std::vector<std::vector<double>>& binHeat) {
+  for (std::size_t i = 0; i < binHeat.size(); ++i) {
+    const auto& march = split.results[i];
+    double watts = 0, absWatts = 0, absDefect = 0;
+    for (std::size_t j = 0; j < binHeat[i].size(); ++j) {
+      const double hOut = j + 1 < march.h.size() ? march.h[j + 1] : march.exit.h;
+      const double q = binHeat[i][j];
+      watts += q;
+      absWatts += std::abs(q);
+      absDefect += std::abs(q - split.mdot[i] * (hOut - march.h[j]));
+    }
+    // Check both the port balance and the spatial heat distribution. Opposite
+    // errors in two parts of a channel cannot cancel in the second check.
+    const double liquidW = split.mdot[i] * (march.exit.h - inletH);
+    if (!(std::abs(watts - liquidW) <= 1e-4 + 1e-3 * std::abs(watts) &&
+          absDefect <= 1e-4 + 1e-3 * absWatts)) return false;
+  }
+  return true;
+}
+
+bool usableLiquidTable(const cryo::LiquidPropTable& t) {
+  const auto n = t.T.size();
+  if (n < 2 || t.h.size() != n || t.rho.size() != n || t.mu.size() != n ||
+      t.k.size() != n || t.cp.size() != n || !(t.Tsat > 0)) return false;
+  for (std::size_t i = 0; i < n; ++i) {
+    if (!(t.T[i] > 0 && std::isfinite(t.T[i]) && std::isfinite(t.h[i]) &&
+          t.rho[i] > 0 && std::isfinite(t.rho[i]) && t.mu[i] > 0 && std::isfinite(t.mu[i]) &&
+          t.k[i] > 0 && std::isfinite(t.k[i]) && t.cp[i] > 0 && std::isfinite(t.cp[i]))) return false;
+    if (i && !(t.T[i] > t.T[i - 1] && t.h[i] > t.h[i - 1])) return false;
+  }
+  const auto& curve = t.saturationByPressure;
+  if (curve.size() == 1) return false;
+  for (std::size_t i = 0; i < curve.size(); ++i) {
+    if (!(curve[i][0] > 0 && std::isfinite(curve[i][0]) && curve[i][1] > 0 && std::isfinite(curve[i][1])))
+      return false;
+    if (i && !(curve[i][0] > curve[i - 1][0] && curve[i][1] >= curve[i - 1][1])) return false;
+  }
+  return true;
+}
+
+std::optional<double> liquidCeilingAt(const cryo::LiquidPropTable& t, double p) {
+  const auto& curve = t.saturationByPressure;
+  if (curve.empty()) return t.Tsat;
+  if (!(p >= curve.front()[0] && p <= curve.back()[0])) return std::nullopt;
+  const auto hi = std::lower_bound(curve.begin(), curve.end(), p,
+      [](const auto& knot, double pressure) { return knot[0] < pressure; });
+  if (hi == curve.begin()) return (*hi)[1];
+  const auto& lo = *(hi - 1);
+  const double f = (p - lo[0]) / ((*hi)[0] - lo[0]);
+  return lo[1] + f * ((*hi)[1] - lo[1]);
+}
 
 }  // namespace
 
@@ -87,6 +145,14 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
   const VoxelGrid& grid = args.grid;
   const cryo::LiquidPropTable& table = args.table;
   std::vector<cryo::SimWarning> warnings;
+  const bool transient = args.prevT || args.dt != 0 || args.rhoCp != 0;
+  const bool strict = args.tecFold != nullptr || args.requireConvergence || transient;
+  const auto refuse = [&](const std::string& code, const std::string& reason) {
+    warnings.push_back(fatal(code, reason));
+    SinglePhaseCoupleOutcome out;
+    out.warnings = std::move(warnings);
+    return out;
+  };
 
   auto progress = [&](double pct, const std::string& note) {
     if (args.onProgress) args.onProgress(std::optional<double>(pct), note);
@@ -95,8 +161,11 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
   if (!input.channels.has_value())
     return {false, {}, {}, 0, {}, {}, {fatal("CHANNEL_SPEC_INVALID", "channels spec absent")}};
   const cryo::ChannelFlowSpec& spec = *input.channels;
+  if (strict && !usableLiquidTable(table))
+    return refuse("SP_PROPS_RANGE", "The liquid-property table cannot support a coupled channel solve.");
 
   if (input.wettedMode != cryo::WettedMode::InternalChannels) {
+    if (strict) return refuse("CHANNEL_MODE_UNSUPPORTED", "Detailed cooling requires an internal-channel plate.");
     return {false, {}, {}, 0, {}, {},
             {fatal("CHANNEL_MODE_UNSUPPORTED",
                    "Per-channel simulation requires wettedMode 'internalChannels' — fell back to "
@@ -105,6 +174,7 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
   const bool tinOk = spec.inletTemperature.has_value() && std::isfinite(*spec.inletTemperature);
   if (!(spec.mdotTotal > 0) || !std::isfinite(spec.inletPressure) ||
       !std::isfinite(spec.inletEnthalpy) || !tinOk) {
+    if (strict) return refuse("CHANNEL_SPEC_INVALID", "Detailed cooling requires a valid flow rate and inlet state.");
     return {false, {}, {}, 0, {}, {},
             {fatal("CHANNEL_SPEC_INVALID",
                    "Invalid single-phase channel-flow spec (mdot=" + std::to_string(spec.mdotTotal) +
@@ -112,6 +182,8 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
                        " Pa) — fell back to the uniform-h solve.")}};
   }
   const double inletTemperature = *spec.inletTemperature;
+  if (strict && (!(spec.inletPressure > 0) || !std::isfinite(spec.mdotTotal)))
+    return refuse("CHANNEL_SPEC_INVALID", "The channel inlet pressure and mass flow must be positive and finite.");
 
   std::unique_ptr<cc::ConductionBackend> ownedBackend;
   cc::ConductionBackend* backend = args.backend;
@@ -147,7 +219,17 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
   for (auto& w : ports.warnings) warnings.push_back(w);
   for (const auto& w : ports.warnings)
     if (w.severity == cryo::WarningSeverity::Critical) return {false, {}, {}, 0, {}, {}, warnings};
+  if (strict) {
+    // resolvePorts returns both cell lists in index order, including snapped ports.
+    for (std::size_t i = 0; i < ports.inletCells.size(); ++i) {
+      const auto& outlets = ports.outletCells[i];
+      for (const auto cell : ports.inletCells[i])
+        if (std::binary_search(outlets.begin(), outlets.end(), cell))
+          return refuse("CHANNEL_SPEC_INVALID", "The inlet and outlet share channel cells. Place distinct ports.");
+    }
+  }
   if (ports.fedChannelIds.empty()) {
+    if (strict) return refuse("CHANNEL_NONE_FED", "No channel connects both port regions.");
     warnings.push_back(
         fatal("CHANNEL_NONE_FED", "No channel is fed by both port regions — uniform-h fallback."));
     return {false, {}, {}, 0, {}, {}, warnings};
@@ -247,8 +329,11 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
 
   // --- properties + duty state ---------------------------------------------------------------
   LiquidInterp interp(table);
-  const double pFloor = P_FLOOR_FRACTION * spec.inletPressure;
-  const int maxOuter = std::min(30, std::max(2, spec.maxOuterIterations.value_or(12)));
+  if (strict && (spec.inletEnthalpy < table.h.front() || spec.inletEnthalpy > table.h.back() ||
+                 std::abs(interp.TfromH(spec.inletEnthalpy) - inletTemperature) > W_TOL_K))
+    return refuse("SP_PROPS_RANGE", "The inlet temperature and enthalpy must describe the same tabulated liquid state.");
+  const double pFloor = cryo::SP_PRESSURE_FLOOR_FRACTION * spec.inletPressure;
+  const int maxOuter = std::min(30, std::max(2, spec.maxOuterIterations.value_or(strict ? 30 : 12)));
 
   const int64_t fedFaceCount = nFacesTotal;
   const double q0 =
@@ -357,7 +442,27 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
   // One frozen mask for every rung and the final polish solve — see the two-phase couple.cpp
   // note: it retires the per-rung ~25 MB copy and lets AssemblyCache match by pointer identity
   // instead of content-scanning the mask on every solve of the ladder.
-  const auto solidShared = cc::freezeMask(std::vector<std::uint8_t>(grid.solid));
+  if (transient && !(args.prevT && args.prevT->size() == grid.solid.size() &&
+                     args.dt > 0 && std::isfinite(args.dt) && args.rhoCp > 0 && std::isfinite(args.rhoCp)))
+    return refuse("CHANNEL_CONDUCTION_FAILED", "Incomplete backward-Euler storage data for the water-cooled plate.");
+
+  cc::ConductionProblem problem;
+  problem.nx = grid.nx;
+  problem.ny = grid.ny;
+  problem.nz = grid.nz;
+  problem.dx = dx;
+  problem.solid = args.solidMask ? args.solidMask : cc::freezeMask(std::vector<std::uint8_t>(grid.solid));
+  problem.k = input.material.k;
+  problem.cellK = args.cellK;
+  problem.interfaces = args.interfaces;
+  problem.maxIterations = input.maxIterations.value_or(5000);
+  problem.prevT = args.prevT;
+  problem.rhoCp = args.rhoCp;
+  problem.dt = args.dt;
+  // Absolute temperatures enter the BE mass RHS. Resolve small changes around
+  // that baseline at short steps before testing the independent heat ledger.
+  const double strictTol = std::min(transient ? 1e-11 : 1e-8, input.tolerance.value_or(FINAL_TOL));
+  problem.tolerance = strict ? strictTol : LADDER_TOL;
 
   std::vector<double> prevT;
   std::vector<std::vector<double>> prevQraw;
@@ -385,27 +490,21 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
     ev.hf = evaluateSinglePhaseHField(packs, opts);
     ev.robin = buildRobin(ev.hf);
 
-    cc::ConductionProblem problem;
-    problem.nx = static_cast<int64_t>(grid.nx);
-    problem.ny = static_cast<int64_t>(grid.ny);
-    problem.nz = static_cast<int64_t>(grid.nz);
-    problem.dx = dx;
-    problem.solid = solidShared;
-    problem.k = input.material.k;
-    // E14/M0 (D-E13-21 breakage 2): the per-face operator inputs, forwarded verbatim.
-    // cellK null/empty AND interfaces empty ⇒ assemble.cpp takes the SCALAR branch,
-    // byte-identical; present ⇒ E13/P1 per-body materials and TIM resistances apply.
-    problem.cellK = args.cellK;
-    problem.interfaces = args.interfaces;
     problem.robin = ev.robin;
-    problem.neumann = args.neumann;
-    problem.tolerance = LADDER_TOL;
-    problem.maxIterations = input.maxIterations.value_or(5000);
-    problem.initialT = cc::freezeField(std::vector<double>(prevT));  // empty ⇒ absent
+    if (args.tecFold) {
+      ev.tecLoads = args.tecFold->neumannFor(prevT.empty() ? args.prevT.get() : &prevT);
+      ev.stageWatts = args.tecFold->depositedWatts();
+    }
+    problem.neumann = args.tecFold ? ev.tecLoads : args.neumann;
+    problem.initialT = prevT.empty() && args.prevT ? args.prevT : cc::freezeField(std::vector<double>(prevT));
     ev.sol = backend->solve(problem, args.threadCount);
+    if (ev.sol.T.size() != grid.solid.size() || (strict && !ev.sol.ok)) return ev;
 
     const DutyOut d = extractDuty(ev.sol.T, ev.hf);
     ev.Qraw = d.Qraw;
+    ev.heatClosed = !strict || (ev.split.converged &&
+        waterHeatClosed(ev.split, spec.inletEnthalpy, ev.Qraw) &&
+        (!args.tecFold || args.tecFold->matchesDepositedHeat(ev.sol.T, ev.stageWatts)));
 
     double qRes = INF;
     if (hasPrevQraw) {
@@ -447,9 +546,12 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
 
   // --- bootstrap + damped-Picard fixed point -------------------------------------------------
   progress(26, "bootstrap conduction solve");
+  if (args.cancelled && args.cancelled()) return refuse("CHANNEL_CONDUCTION_FAILED", "Channel solve cancelled.");
   int evals = 0;
   Evaluation boot = evalG(nullptr);
   evals++;
+  if (boot.wNext.empty() && (strict || !boot.sol.ok))
+    return refuse("CHANNEL_CONDUCTION_FAILED", "Single-phase conduction failed. " + boot.sol.error);
   if (!boot.sol.ok && !boot.sol.error.empty()) {
     warnings.push_back(fatal("CHANNEL_CONDUCTION_FAILED",
                              "Single-phase conduction solve failed (" + boot.sol.error +
@@ -467,20 +569,23 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
   double prevFNorm = INF;
 
   while (evals < maxOuter) {
+    if (args.cancelled && args.cancelled()) return refuse("CHANNEL_CONDUCTION_FAILED", "Channel solve cancelled.");
     progress(30 + std::round((55.0 * evals) / maxOuter),
              "outer evaluation " + std::to_string(evals + 1) + "/" + std::to_string(maxOuter));
     Evaluation ev = evalG(&w);
     evals++;
+    if (ev.wNext.size() != w.size() || (strict && !ev.sol.ok))
+      return refuse("CHANNEL_CONDUCTION_FAILED", "Single-phase conduction failed. " + ev.sol.error);
     std::vector<double> f(static_cast<std::size_t>(nFacesTotal));
     for (int64_t i = 0; i < nFacesTotal; ++i)
       f[static_cast<std::size_t>(i)] = ev.wNext[static_cast<std::size_t>(i)] - w[static_cast<std::size_t>(i)];
 
-    if (!haveBest || ev.fNorm < best.fNorm) {
+    if (!strict && (!haveBest || ev.fNorm < best.fNorm)) {
       best = ev;
       haveBest = true;
     }
-    if (ev.fNorm < W_TOL_K && ev.qRes < Q_TOL_REL) {
-      accepted = ev;
+    if (ev.fNorm < W_TOL_K && ev.qRes < Q_TOL_REL && ev.heatClosed) {
+      accepted = std::move(ev);
       haveAccepted = true;
       converged = true;
       break;
@@ -495,6 +600,13 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
   }
 
   if (!haveAccepted) {
+    if (strict) {
+      if (args.tecFold)
+        warnings.push_back({"TEC_NOT_CONVERGED", cryo::WarningSeverity::Warning,
+                            "No self-consistent water-cooled TEC operating point was found within the iteration limit."});
+      return refuse("CHANNEL_CONDUCTION_FAILED",
+                    "The water, wall temperatures and applied heat did not converge within the channel iteration limit.");
+    }
     accepted = best;
     haveAccepted = true;
     warnings.push_back(outerNotConverged(accepted.fNorm, evals));
@@ -502,26 +614,20 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
 
   // --- final polish solve at 1e-6 with the accepted robin set --------------------------------
   progress(90, "final conduction solve");
-  cc::ConductionProblem finalProblem;
-  finalProblem.nx = static_cast<int64_t>(grid.nx);
-  finalProblem.ny = static_cast<int64_t>(grid.ny);
-  finalProblem.nz = static_cast<int64_t>(grid.nz);
-  finalProblem.dx = dx;
-  finalProblem.solid = solidShared;  // same buffer as every rung — cache hits by identity
-  finalProblem.k = input.material.k;
-  // E14/M0 (D-E13-21 breakage 2): the per-face operator inputs, forwarded verbatim.
-  // cellK null/empty AND interfaces empty ⇒ assemble.cpp takes the SCALAR branch,
-  // byte-identical; present ⇒ E13/P1 per-body materials and TIM resistances apply.
-  finalProblem.cellK = args.cellK;
-  finalProblem.interfaces = args.interfaces;
-  finalProblem.robin = accepted.robin;
-  finalProblem.neumann = args.neumann;
-  finalProblem.tolerance = std::min(FINAL_TOL, input.tolerance.value_or(FINAL_TOL));
-  finalProblem.maxIterations = input.maxIterations.value_or(5000);
-  finalProblem.initialT = cc::freezeField(std::vector<double>(accepted.sol.T));
-  cc::ConductionSolution solF = backend->solve(finalProblem, args.threadCount);
+  if (args.cancelled && args.cancelled()) return refuse("CHANNEL_CONDUCTION_FAILED", "Channel solve cancelled.");
+  problem.robin = accepted.robin;
+  problem.neumann = args.tecFold ? accepted.tecLoads : args.neumann;
+  problem.tolerance = strict ? strictTol : std::min(FINAL_TOL, input.tolerance.value_or(FINAL_TOL));
+  problem.initialT = cc::freezeField(std::move(accepted.sol.T));
+  cc::ConductionSolution solF = backend->solve(problem, args.threadCount);
+  if (args.cancelled && args.cancelled()) return refuse("CHANNEL_CONDUCTION_FAILED", "Channel solve cancelled.");
+  if (solF.T.size() != grid.solid.size() || (strict && (!solF.ok || solF.excludedPower != 0)))
+    return refuse("CHANNEL_CONDUCTION_FAILED", "The final water-cooled conduction solve failed or excluded a heat source. " + solF.error);
   const DutyOut finalDuty = extractDuty(solF.T, accepted.hf);
   const std::vector<std::vector<double>>& QF = finalDuty.Qraw;
+  if (strict && (!waterHeatClosed(accepted.split, spec.inletEnthalpy, QF) ||
+                 (args.tecFold && !args.tecFold->matchesDepositedHeat(solF.T, accepted.stageWatts))))
+    return refuse("CHANNEL_CONDUCTION_FAILED", "The final wall flux and deposited heat disagree with the coupled operating point.");
 
   // --- warnings from the accepted hydraulics (NO Ledinegg on this path) -----------------------
   const SinglePhaseSplitResult& aSplit = accepted.split;
@@ -529,8 +635,10 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
   if (!aSplit.converged) warnings.push_back(splitNotConverged(aSplit.spread));
   if (aSplit.ratio > 1.5) warnings.push_back(flowMaldistribution(aSplit.ratio));
   for (int i = 0; i < nCh; ++i) {
-    if (aSplit.results[static_cast<std::size_t>(i)].pressureFloored)
+    if (aSplit.results[static_cast<std::size_t>(i)].pressureFloored) {
       warnings.push_back(marchPressureFloor(i));
+      if (strict) return {false, {}, {}, 0, {}, {}, std::move(warnings)};
+    }
   }
 
   // --- assemble PlateChannelsResult ----------------------------------------------------------
@@ -605,16 +713,66 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
   // physics#2 / D-E7-10.
   const double mixedExitTemperature = interp.TfromH(hMix);
 
+  const double appliedW = args.tecFold ? args.tecFold->appliedPower(accepted.stageWatts) : args.appliedPower;
+  if (strict) {
+    // Fed walls are first in buildRobin. Measure their transported heat at the ports;
+    // unfed cavities and ambient lose heat through their own distinct boundary faces.
+    double removedW = spec.mdotTotal * (hMix - spec.inletEnthalpy);
+    for (std::size_t i = static_cast<std::size_t>(nFacesTotal); i < accepted.robin.size(); ++i) {
+      const auto& f = accepted.robin[i];
+      removedW += f.h * faceArea * (solF.T[static_cast<std::size_t>(f.cell)] - f.Tf);
+    }
+    double storedW = 0;
+    if (transient) {
+      const double capacity = args.rhoCp * faceArea * dx;
+      double storedJ = 0;
+      for (std::size_t i = 0; i < grid.solid.size(); ++i)
+        if (grid.solid[i] && std::isfinite(solF.T[i])) storedJ += capacity * (solF.T[i] - (*args.prevT)[i]);
+      storedW = storedJ / args.dt;
+    }
+    const double scaleW = std::max({std::abs(appliedW), std::abs(removedW), std::abs(storedW)});
+    if (!(std::abs(appliedW - removedW - storedW) <= 1e-3 + 0.01 * scaleW))
+      return refuse("CHANNEL_CONDUCTION_FAILED", "The supplied heat, liquid uptake, boundary losses and solid storage did not balance.");
+  }
+
   // --- honesty warnings: boiling onset + high exit ΔT ----------------------------------------
   double peakWallT = -INF;
   for (int i = 0; i < nCh; ++i) {
     const auto& g = geoms[static_cast<std::size_t>(i)];
+    std::vector<double> ceiling;
+    if (strict) {
+      const auto& m = aSplit.results[static_cast<std::size_t>(i)];
+      ceiling.reserve(m.P.size());
+      for (std::size_t j = 0; j < m.P.size(); ++j) {
+        const bool last = j + 1 == m.P.size();
+        const double pExit = last ? m.exit.P : m.P[j + 1];
+        const auto tStart = liquidCeilingAt(table, m.P[j]);
+        const auto tEnd = liquidCeilingAt(table, pExit);
+        if (!tStart || !tEnd) return refuse("SP_PROPS_RANGE", "A channel pressure left the tabulated saturation range.");
+        ceiling.push_back(std::min(*tStart, *tEnd));
+        if (std::max(m.T[j], last ? m.exit.T : m.T[j + 1]) >= ceiling.back()) {
+          warnings.push_back(spBoilingOnset(std::max(m.T[j], last ? m.exit.T : m.T[j + 1]), ceiling.back()));
+          return refuse("CHANNEL_MODE_UNSUPPORTED", "Liquid reached its single-phase limit at the local channel pressure.");
+        }
+      }
+    }
     for (std::size_t f = 0; f < g.faceSolidCell.size(); ++f) {
       const double v = solF.T[static_cast<std::size_t>(g.faceSolidCell[f])];
       if (std::isfinite(v) && v > peakWallT) peakWallT = v;
+      if (strict) {
+        const auto bin = g.bins.binOfFace[f];
+        const auto j = static_cast<std::size_t>(bin < 0 ? g.bins.nBins - 1 : bin);
+        if (!(v < ceiling[j])) {
+          warnings.push_back(spBoilingOnset(v, ceiling[j]));
+          return refuse("CHANNEL_MODE_UNSUPPORTED", "The copper wall reached the single-phase limit at the local channel pressure.");
+        }
+      }
     }
   }
-  if (peakWallT > table.Tsat) warnings.push_back(spBoilingOnset(peakWallT, table.Tsat));
+  if (peakWallT > table.Tsat || (strict && inletTemperature >= table.Tsat)) {
+    warnings.push_back(spBoilingOnset(peakWallT, table.Tsat));
+    if (strict) return refuse("CHANNEL_MODE_UNSUPPORTED", "The channel operating point is outside the single-phase regime.");
+  }
   const double subcooling = table.Tsat - inletTemperature;
   const double exitDt = mixedExitTemperature - inletTemperature;
   if (subcooling > 0 && exitDt >= HIGH_EXIT_DT_FRACTION * subcooling)
@@ -623,7 +781,16 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
   // Props-range honesty flag (review physics#1 / parity#4): any liquid-property lookup that left
   // the tabulated band during the solve set the sticky LiquidInterp clamp flags. Mirror the
   // two-phase PROPS_TABLE_CLAMP pattern — one emission per solve.
-  if (interp.clampedLow() || interp.clampedHigh())
+  if (strict) {
+    // Split trials can temporarily query a clamped state. Only the accepted
+    // march supplies the h field and branch outlets of the physical solution.
+    const auto inBand = [&](double h) { return h >= table.h.front() && h <= table.h.back(); };
+    if (!(inletTemperature >= table.T.front() && inletTemperature <= table.T.back()))
+      return refuse("SP_PROPS_RANGE", "The inlet temperature lies outside the tabulated liquid range.");
+    for (const auto& branch : aSplit.results)
+      if (!inBand(branch.exit.h) || !std::all_of(branch.h.begin(), branch.h.end(), inBand))
+        return refuse("SP_PROPS_RANGE", "A converged channel enthalpy lies outside the tabulated liquid range.");
+  } else if (interp.clampedLow() || interp.clampedHigh())
     warnings.push_back(spPropsRangeClamp(table.fluid));
 
   int64_t maxNBins = 0;
@@ -659,6 +826,16 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
   provenance.audits = std::move(audits);
 
   SinglePhaseCoupleOutcome out;
+  out.appliedPower = appliedW;
+  if (args.tecFold) {
+    auto stages = args.tecFold->finalize(solF.T);
+    out.tecStages = std::move(stages.stages);
+    out.depositedStageWatts = std::move(accepted.stageWatts);
+    out.coldByRect = std::move(stages.coldByRect);
+    for (auto& warning : stages.warnings) warnings.push_back(std::move(warning));
+    provenance.engineVersion = cryo::E7_SP_TEC_ENGINE_VERSION;
+    provenance.tecEngineVersion = cryo::E7_TEC_ENGINE_VERSION;
+  }
   out.ok = true;
   out.sol = std::move(solF);
   out.robin = accepted.robin;

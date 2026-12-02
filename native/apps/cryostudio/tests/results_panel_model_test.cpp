@@ -1118,8 +1118,12 @@ int main() {
   stage.powerElec = 19.1;
   stage.COP = 1.047;
   result.tecStages = std::vector<cryo::TecStageResult>{stage};
-  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  cryo::app::PlateResultPresentationProvenance tecInputs;
+  tecInputs.loadSources = {source};
+  tecInputs.loadSources.front().tec.emplace();
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &tecInputs);
   const auto& tecReady = std::get<PlateResultsReadyView>(readyVariant);
+  check(tecReady.junctions.empty(), "the copper beneath a TEC is never presented as the die junction");
   check(tecReady.tec.has_value() && !tecReady.tec->note.has_value() &&
             tecReady.tec->stages.size() == 1 && tecReady.tec->stages[0].title == "die TEC" &&
             tecReady.tec->stages[0].rows.size() == 8 &&

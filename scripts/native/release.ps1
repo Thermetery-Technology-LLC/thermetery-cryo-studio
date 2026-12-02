@@ -153,6 +153,7 @@ Remove-Item Env:\CRYO_VALIDATION_DIR
 # ---- 4. package --------------------------------------------------------------------------------
 Step "packaging $pkgName"
 Copy-Item (Join-Path $buildDir 'apps\cryostudio\cryostudio.exe') $pkg
+Copy-Item -LiteralPath (Join-Path $src 'native\examples\water-cooled-tec.cryostud.json') -Destination $pkg
 New-Item -ItemType Directory -Force (Join-Path $pkg 'shaders\compiled') | Out-Null
 Copy-Item (Join-Path $src 'native\shaders\compiled\*.spv') (Join-Path $pkg 'shaders\compiled')
 Copy-Item (Join-Path $src 'native\third_party\MANIFEST.json') (Join-Path $pkg 'THIRD-PARTY-MANIFEST.json')

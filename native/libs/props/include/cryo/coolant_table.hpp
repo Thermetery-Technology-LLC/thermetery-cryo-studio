@@ -42,12 +42,12 @@
 namespace cryo {
 
 /// FNV-1a 64 over the IEEE-754 bytes of every knot column, column-major in the fixed order
-/// T, h, rho, mu, k, cp — a deterministic fingerprint of the table's numbers (no clock, no RNG).
+/// T, h, rho, mu, k, cp, followed by any local pressure/temperature saturation knots.
 /// ONE definition (E15/M1): the --check-coolant-table dump's `knotHashFnv1a64` and the secondary
 /// loop result's `tableHash` are this value, so a loop run is reproducible from either dump.
 inline std::uint64_t liquidTableKnotHash(const LiquidPropTable& t) {
   std::uint64_t h = 1469598103934665603ULL;
-  auto feed = [&h](const std::vector<double>& col) {
+  auto feed = [&h](const auto& col) {
     for (double v : col) {
       unsigned char bytes[sizeof(double)];
       std::memcpy(bytes, &v, sizeof(double));
@@ -63,6 +63,7 @@ inline std::uint64_t liquidTableKnotHash(const LiquidPropTable& t) {
   feed(t.mu);
   feed(t.k);
   feed(t.cp);
+  for (const auto& knot : t.saturationByPressure) feed(knot);
   return h;
 }
 
@@ -139,8 +140,10 @@ double customCoolantCeiling(const CoolantFluidSpec& spec);
 ///       (COOLANT_TABLE_CLIPPED), 64 knots by (T, P) through PropsAPI::props, `freezeT` =
 ///       T_freeze, `Tsat` = Tmax. A name CoolProp does not know ⇒ COOLANT_FLUID_UNKNOWN.
 ///   (c)/(d): the CoolProp-free builders above.
+/// With localSaturation, HEOS also samples bubble-point temperatures over the
+/// supported pressure range. Any failure on that curve refuses the entire table.
 /// Never throws for a property failure. Defined in cryo_props only (CRYO_BUILD_COOLPROP).
 CoolantTableBuild buildCoolantTable(PropsAPI& props, const CoolantFluidSpec& spec, double pressure,
-                                    double tLo, double tHi);
+                                    double tLo, double tHi, bool localSaturation = false);
 
 }  // namespace cryo

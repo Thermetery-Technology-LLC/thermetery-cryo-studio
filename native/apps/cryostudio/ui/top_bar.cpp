@@ -45,6 +45,7 @@ RunAction workspaceAction(const cryo::app::AppState& app, const ChromeActions& a
     if (auto error = cryo::validateDiscretization(*app.plate.discretization))
       return {runLabel, nullptr, *error};
   }
+  if (auto blocker = app.singlePhaseChannelSetupBlocker(false)) return {runLabel, nullptr, *blocker};
   if (auto blocker = app.platePowerSearchBlocker()) return {runLabel, nullptr, *blocker};
   return {runLabel, &actions.onRunPlate, "Solve the active cold plate."};
 }
