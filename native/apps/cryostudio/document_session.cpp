@@ -1109,6 +1109,9 @@ struct AutosaveSession::Impl {
   // and setCrashRecovery(true) (E17 1A.9). `id` is the session's id. Never throws.
   bool openWriting(const std::filesystem::path& state, const std::string& id, double now,
                    std::string& error) {
+    // A lock this call did not take is not this call's to drop: switching on again while a
+    // failed delete is still being retried arrives here with the lock held.
+    const bool hadLock = ownLock.held();
     try {
       const std::filesystem::path folder = state / "autosave";
       std::error_code existsError;
@@ -1174,7 +1177,7 @@ struct AutosaveSession::Impl {
       enabled = true;
       return true;
     } catch (const std::exception& exception) {
-      ownLock.release();
+      if (!hadLock) ownLock.release();
       error = std::string("autosave folder: ") + exception.what();
       return false;
     }

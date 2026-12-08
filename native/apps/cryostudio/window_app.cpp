@@ -2858,7 +2858,9 @@ void buildUi(ShellState& st) {
         const cryostudio::CrashRecoverySwitch result = cryostudio::switchWindowCrashRecovery(
             st.autosave, st.stateDirectory, st.crashRecovery, ImGui::GetTime());
         // No "recovery:" in these lines: the window test reads that marker as the startup scan.
-        std::printf("crash recovery is now %s\n", st.crashRecovery ? "on" : "off");
+        // The line says so when the session could not follow the setting (the banner has why).
+        std::printf("crash recovery is now %s%s\n", st.crashRecovery ? "on" : "off",
+                    result.switched ? "" : " (this session could not switch)");
         if (!result.banner.empty()) {
           std::fprintf(stderr, "crash recovery switch: %s\n", result.banner.c_str());
           showFileError(st, result.banner);
