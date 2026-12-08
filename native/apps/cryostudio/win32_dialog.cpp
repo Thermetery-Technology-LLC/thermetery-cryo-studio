@@ -3,6 +3,7 @@
 // ============================================================================================
 #include "win32_dialog.hpp"
 
+#include <cctype>
 #include <cstddef>
 #include <vector>
 
@@ -112,6 +113,21 @@ std::optional<OpenPlan> planOpenExternal(const std::string& target, const std::s
   }
   if (!exists(target)) return std::nullopt;
   return OpenPlan{OpenPlan::Kind::File, target};
+}
+
+// E17 1D.13: see the header. The POSIX side has no such fallback: xdg-open decides there.
+std::optional<std::string> notepadFallbackParameters(const OpenPlan& plan, int shellResultCode) {
+  if (plan.kind != OpenPlan::Kind::File) return std::nullopt;
+  if (shellResultCode != kShellNoAssoc && shellResultCode != kShellAssocIncomplete) return std::nullopt;
+  if (plan.target.find('"') != std::string::npos) return std::nullopt;
+  const std::size_t slash = plan.target.find_last_of("/\\");
+  const std::string name = slash == std::string::npos ? plan.target : plan.target.substr(slash + 1);
+  const std::size_t dot = name.find_last_of('.');
+  if (dot == std::string::npos) return std::nullopt;
+  std::string ext = name.substr(dot);
+  for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  if (ext != ".md" && ext != ".txt") return std::nullopt;
+  return "\"" + plan.target + "\"";
 }
 
 }  // namespace cryostudio
@@ -257,12 +273,37 @@ bool openExternal(const std::string& target) {
   if (wide.empty()) return false;
   // COM per call on the UI thread, as runDialog does (ShellExecute may need an apartment for
   // shell extensions); RPC_E_CHANGED_MODE is tolerated and COM is released only if this call
-  // initialised it. The target is the one lpFile string; no parameters, no shell command line.
+  // initialised it, after both calls below. The target is the one lpFile string; no parameters,
+  // no shell command line.
   const HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
   const bool didInit = SUCCEEDED(hrInit);
-  const HINSTANCE r = ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  const INT_PTR r = reinterpret_cast<INT_PTR>(
+      ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+  bool opened = r > 32;
+  if (!opened) {
+    // E17 1D.13: no program for a .md or .txt file -> Notepad, by its full path in the system
+    // folder (nothing named notepad.exe in the current folder or on PATH can take its place),
+    // with the path as the one quoted parameter. If Notepad cannot start, the caller goes on.
+    const auto params = notepadFallbackParameters(*plan, static_cast<int>(r));
+    if (params) {
+      std::wstring sys(MAX_PATH, L'\0');
+      UINT n = GetSystemDirectoryW(sys.data(), static_cast<UINT>(sys.size()));
+      if (n >= sys.size()) {  // the buffer was too small: n is the size needed, with the null
+        sys.assign(n, L'\0');
+        n = GetSystemDirectoryW(sys.data(), static_cast<UINT>(sys.size()));
+      }
+      const std::wstring wideParams = toWide(*params);
+      if (n > 0 && n < sys.size() && !wideParams.empty()) {
+        sys.resize(n);
+        const std::wstring notepad = sys + L"\\notepad.exe";
+        const INT_PTR np = reinterpret_cast<INT_PTR>(
+            ShellExecuteW(nullptr, L"open", notepad.c_str(), wideParams.c_str(), nullptr, SW_SHOWNORMAL));
+        opened = np > 32;
+      }
+    }
+  }
   if (didInit) CoUninitialize();
-  return reinterpret_cast<INT_PTR>(r) > 32;
+  return opened;
 }
 
 }  // namespace cryostudio

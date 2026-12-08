@@ -877,8 +877,10 @@ const char* promptVerb(cryostudio::PendingAction action) {
 }
 
 // E17 1D.2: open a Help item. The local guide when it sits beside the exe, else its URL; a local
-// file the system cannot open (no .md association) is retried as its URL; if nothing opens, the
-// address goes to the 'Open link' window so the user can copy it.
+// file the system cannot open (no .md association) is retried as its URL, but on Windows Notepad
+// comes first (E17 1D.13, inside openExternal: a .md or .txt file with no program is opened as
+// plain text, so a tester without access to the repository can still read the guide); if nothing
+// opens, the address goes to the 'Open link' window so the user can copy it.
 void openHelpLink(ShellState& st, const cryostudio::ui::HelpLink& link) {
   const std::string target = cryostudio::ui::resolveHelpTarget(link, st.exeDir, cryostudio::fileExists);
   if (cryostudio::openExternal(target)) return;
