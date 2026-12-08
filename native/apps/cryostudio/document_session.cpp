@@ -1224,9 +1224,9 @@ bool AutosaveSession::setCrashRecovery(bool on, double now, std::string& error) 
   if (s.stateDirectory.empty() || s.finished) return true;
   if (!on) {
     if (!s.enabled) return true;  // nothing of this session was written
-    // Drop the queued write and wait for the one in flight (as discardOwnAutosave does), stop the
-    // writer, then delete the autosave, the meta and the lock in finish()'s order.
-    s.drainWriter();
+    // Stop the writer: stopWorker drops the queued write and joins the thread, which first finishes
+    // the write in flight (what discardOwnAutosave's drain does). Then delete the autosave, the
+    // meta and the lock in finish()'s order.
     s.stopWorker();
     s.enabled = false;
     s.cleanupPending = !s.removeAllOwnFiles(false);
