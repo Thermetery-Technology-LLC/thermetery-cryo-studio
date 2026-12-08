@@ -273,8 +273,11 @@ Scope, from the cap amendment in `docs/PLAN-v2.md`:
 - The only test edits allowed: cap-value assertions of the three tests the amendment names,
   including `voxelize_test.cpp:231-233, :243, :267-271`; `voxel_advisor_test.cpp:36-37` and cases
   (2), (6), (6b); `plate_panel_model_test.cpp:120-131` (D-V4-2 raised-cap case at :126-131) and
-  `:1082-1087` (Q6 card text: keep the wording, reach it with explicit caps); and the new repeat
-  test with its registration. Stop, by this runbook's rule (the amendment says only that no golden
+  `:1082-1087` (Q6 card text: keep the wording, reach it with explicit caps); the case 1D.11 added
+  to `e16_defaults_test.cpp` (E17 ruling 64 (a)) that refuses the 404a template with "Too many
+  solid voxels" once its own cap is removed, since its 1,484,800 solid voxels fit under 5,000,000
+  (keep what it guards, reach the refusal with an explicit cap; the hub reads the case on the base);
+  and the new repeat test with its registration. Stop, by this runbook's rule (the amendment says only that no golden
   file is expected to change and the battery must confirm it), on a change to a golden, a `.sha256`
   file, a fixture or a byte reference, or a defaults-dependent failure in any other test.
 ```bash

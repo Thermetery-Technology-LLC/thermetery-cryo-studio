@@ -1887,7 +1887,9 @@ stays busy until the run ends (`solver_thread.hpp:32`).
 - The tests that pin the default values or depend on what the defaults refuse are re-pinned:
   `voxelize_test`, `voxel_advisor_test` and `plate_panel_model_test`. The waterblock preset keeps
   its authored 1.2 million cap (its tests in `app_state_test` and `e16_defaults_test`); dropping it
-  is a separate choice.
+  is a separate choice. Since E17 ruling 64 (a) the 404a template is Uniform at 0.25 mm with its own
+  2,000,000 solid-cell cap, which also stays; the `e16_defaults_test` case that refuses it once that
+  cap is removed (1,484,800 solid voxels) is re-pinned with the others.
 - A measurement before the defaults merge. E17 ruling 58 (c) (`docs/PLAN-E17-kickoff.md`) read the
   owner's "we expect more capable machines" as a yes in principle to higher default caps. The
   kickoff's outstanding entry for that answer proposed 2,000,000 solid cells and asked that a higher
