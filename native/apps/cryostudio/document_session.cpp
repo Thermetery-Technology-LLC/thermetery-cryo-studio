@@ -744,6 +744,7 @@ class SessionLock {
   bool removeWhileHeld(const std::filesystem::path& path) {
     if (!held()) return false;
 #ifdef _WIN32
+    (void)path;  // the delete goes through the held handle
     FILE_DISPOSITION_INFO disposition{TRUE};
     if (!SetFileInformationByHandle(handle_, FileDispositionInfo, &disposition,
                                     sizeof(disposition))) {
