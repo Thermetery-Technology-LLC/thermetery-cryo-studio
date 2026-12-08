@@ -266,6 +266,11 @@ std::string executableDirectory() {
   return toUtf8(buf.c_str());
 }
 
+// E17 1D.13: the two result codes the Notepad decision knows are the shell's own. The header
+// keeps them as plain ints so the decision is tested on every platform; this holds them equal.
+static_assert(kShellNoAssoc == SE_ERR_NOASSOC && kShellAssocIncomplete == SE_ERR_ASSOCINCOMPLETE,
+              "notepadFallbackParameters tests ShellExecuteW's result against these two codes");
+
 bool openExternal(const std::string& target) {
   const auto plan = planOpenExternal(target, executableDirectory(), fileExists);
   if (!plan) return false;
