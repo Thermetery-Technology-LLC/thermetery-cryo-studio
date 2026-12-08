@@ -1889,9 +1889,10 @@ stays busy until the run ends (`solver_thread.hpp:32`).
   its authored 1.2 million cap (its tests in `app_state_test` and `e16_defaults_test`); dropping it
   is a separate choice.
 - A measurement before the defaults merge. E17 ruling 58 (c) (`docs/PLAN-E17-kickoff.md`) read the
-  owner's "we expect more capable machines" as a yes in principle and asked that a default above
-  the 2,000,000 [F] proposed be measured first: nothing between about 1.5 million and 11.9 million
-  cells had been measured. The records scale differently: the Waterblock at 0.125 mm took 20.4 to
+  owner's "we expect more capable machines" as a yes in principle to higher default caps. The
+  kickoff's outstanding entry for that answer proposed 2,000,000 solid cells and asked that a higher
+  number be measured first: nothing between about 1.5 million and 11.9 million cells had been
+  measured. The records scale differently: the Waterblock at 0.125 mm took 20.4 to
   20.7 s at 4,341,760 solid cells, and the 404a template 19 to 28 s at 1,484,800 solid voxels and
   216 s and 2.1 GB at 0.125 mm (`docs/design/e17-document-workflow-status.md`). So, with the change
   built, the shipped templates are run on the Linux build machine, without other heavy load, at

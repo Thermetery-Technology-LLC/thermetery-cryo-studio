@@ -21,7 +21,10 @@ State on 2026-12-08, as the hub read it (sources named; nothing here is a worker
   never a stop or a gate on their own; a missed time budget is reported, not acted on (9.8).
 - **Peer-reported baseline.** The E17/E18 session reported 282 of 282 native tests passed at
   b4f1046 on the Spark (83 s, under load) and the mingw cross check passed. Its own `ctest -N`
-  printed 311 registered tests; the gap is not explained here. This is not a W1 result.
+  printed 311 registered tests; the gap is not explained here. `shader::fp_contract` and
+  `gpu::plate_couple_parity` passed there; the parity test never failed on the Spark, so that says
+  nothing about the GPU fix below. This is not a W1 result. E17 ruling 62 (`agent/e17/wave30`,
+  5aa85130) corrects the E17 record on the next point.
 - **O52 at b4f1046.** The handoff's Windows table (`docs/design/e17-e18-windows-handoff.md`, 6.7)
   was measured on 2026-11-25 at e1de999 and main. Three commits of 2026-11-27, all ancestors of
   b4f1046, act on it (`docs/design/windows-release-blockers.md`):
@@ -195,8 +198,10 @@ the background to `<scratch>\ctest-b4f1046.log`, with ctest's own `$LASTEXITCODE
 be confirmed: PowerShell 5.1 can turn stderr into errors, O58,
 `docs/design/e17-e18-windows-handoff.md:925`). The first `-R` line is ruling 60(i)'s run
 (`docs/PLAN-E17-kickoff.md:254`), with `gpu::window_lifecycle`'s time. The second is O52a, O52b and
-O52f on this machine: by the 2026-11-27 record all seven pass at b4f1046 on an RTX 5080; on this GPU
-they have not run. A parity failure here is a recurrence of O52f on a second device: report it with
+O52f on this machine. The 2026-11-27 record has them passing on an RTX 5080 at a2ebb58 and 0782eeb.
+b4f1046 is 14 commits later, with the same shaders and references but changes to the Vulkan host
+code (`libs/conduction/src/vk`) and the single-phase couple (`git diff --stat 0782eeb b4f1046`).
+b4f1046 has no Windows run on record, and none of these tests has run on this GPU. A parity failure here is a recurrence of O52f on a second device: report it with
 its first failure text and keep going (it stops nothing on the CPU path). Read the gate JSON's
 `status`: `skipped` also exits 0.
 
