@@ -1,6 +1,7 @@
 // ============================================================================================
 // help_docs_test.cpp — E17 1D.2, spec 1D acceptance test 1 (the Help table, target resolution,
 // the release name and the About release line), plus the decision and the act of openExternal.
+// 1D.13 adds the pure decision of the Notepad fallback (notepadFallbackParameters).
 //
 // argv[1] is the repository root (${CMAKE_SOURCE_DIR}/..). Nothing here opens a browser or a
 // document: the decision (planOpenExternal) is pure, and the Linux act (openExternalWith) is run
@@ -252,6 +253,32 @@ void planCases() {
   check(h && h->target == hostile, "1D test 1: spaces, quotes and shell characters in an exe-relative file name are kept as one string");
   check(plan("HTTPS://example.com/a?b=1&c=2;d")->kind == OpenPlan::Kind::Url, "1D test 1: the scheme is case-insensitive; & and ; are inert URL bytes");
 #endif
+}
+
+// E17 1D.13: the pure decision of the Notepad fallback (the Windows act cannot run here).
+void notepadCases() {
+  const OpenPlan file{OpenPlan::Kind::File, "C:\\Program Files\\Cryo Studio\\docs\\getting-started.md"};
+  const OpenPlan url{OpenPlan::Kind::Url, "https://example.com/getting-started.md"};
+  const auto quoted = [](const std::string& p) { return std::optional<std::string>("\"" + p + "\""); };
+  check(kShellNoAssoc == 31 && kShellAssocIncomplete == 27, "1D.13: the two shell codes are 31 and 27");
+  check(notepadFallbackParameters(file, 31) == quoted(file.target), "1D.13: a File .md plan with code 31 gives the quoted path (a space in the path stays inside the quotes)");
+  check(notepadFallbackParameters(file, 27) == quoted(file.target), "1D.13: code 27 (association incomplete) gives the same");
+  const OpenPlan upper{OpenPlan::Kind::File, "/opt/cryo studio/docs/README.MD"};
+  check(notepadFallbackParameters(upper, 31) == quoted(upper.target), "1D.13: .MD is accepted without regard to case");
+  const OpenPlan txt{OpenPlan::Kind::File, "/opt/cryo studio/docs/notes.txt"};
+  check(notepadFallbackParameters(txt, 31) == quoted(txt.target), "1D.13: .txt is accepted");
+  const OpenPlan txtUpper{OpenPlan::Kind::File, "/opt/cryo studio/docs/NOTES.TxT"};
+  check(notepadFallbackParameters(txtUpper, 31) == quoted(txtUpper.target), "1D.13: .TxT is accepted");
+  for (int code : {0, 2, 5, 31, 27, 32, 33, 1000})
+    check(!notepadFallbackParameters(url, code), "1D.13: a Url plan gives nothing, code " + std::to_string(code));
+  for (int code : {0, 2, 3, 5, 26, 28, 30, 32, 33, 42})
+    check(!notepadFallbackParameters(file, code), "1D.13: a File plan with another code gives nothing, code " + std::to_string(code));
+  const std::vector<std::string> otherNames = {"/opt/x/docs/guide.pdf", "/opt/x/docs/guide", "/opt/x/docs.md/guide", "/opt/x/docs/guide.md.exe",
+                                               "C:\\x.md\\guide", "/opt/x/docs/guide.mdx", "/opt/x/docs/guidetxt"};
+  for (const std::string& n : otherNames)
+    check(!notepadFallbackParameters(OpenPlan{OpenPlan::Kind::File, n}, 31), "1D.13: no fallback for the name [" + n + "]");
+  check(!notepadFallbackParameters(OpenPlan{OpenPlan::Kind::File, "/opt/x/docs/a\"b.md"}, 31), "1D.13: a path with a double quote gets no fallback");
+  check(!notepadFallbackParameters(OpenPlan{OpenPlan::Kind::File, "/opt/x/docs/a.md\""}, 31), "1D.13: a double quote at the end gets no fallback");
 }
 
 #ifndef _WIN32
@@ -970,6 +997,7 @@ int main(int argc, char** argv) {
   releaseNameLimitCases(work);
   releaseLineCases();
   planCases();
+  notepadCases();
 
   const std::string dir = executableDirectory();
   check(!dir.empty() && fs::path(dir).is_absolute(), "1D test 1: executableDirectory() is an absolute directory", dir);

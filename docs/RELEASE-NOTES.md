@@ -28,6 +28,14 @@ copy has a single place to read from.
   still choose Adaptive in Plate Lab. This replaces the exception that the E17 1D.9 entry below
   describes.
 
+- **Help opens the guides in Notepad on a PC with no program for Markdown files (E17 1D.13, native
+  app only).** **Help** > **Getting started guide** and **Exporting from SolidWorks** now open the
+  packaged guide in Notepad, as plain text, when Windows has no program for `.md` files; before,
+  they opened the GitHub pages, which a tester without access to the repository cannot read. With a
+  program for `.md` registered, that program opens the guide as before, and when Notepad cannot be
+  started either, Help goes on to the GitHub page and then to the **Open link** window. Compiled
+  but not yet run on Windows.
+
 - **Autosave hardening (E17 1A.8, native app only).** If an undo takes a design back to its saved
   state, its autosave is deleted at the next autosave check (usually within a minute), so a crash
   after that no longer offers the undone edits. The next edit is autosaved again. On Windows, the

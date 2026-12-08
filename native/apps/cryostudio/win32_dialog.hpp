@@ -51,6 +51,11 @@ std::optional<std::string> saveDesignDialog(void* owner, const std::string& defa
 // wide string as lpFile of ShellExecuteW with no parameters. Spaces, quotes and shell characters
 // in a path are therefore plain bytes of that one argument. Callers pass only constant table
 // entries (ui/help_links) and exe-relative paths, never user text.
+// E17 1D.13, the one exception on Windows: when the shell reports that no program is associated
+// with a planned .md or .txt FILE, openExternal starts Notepad by its full path from the system
+// folder, with the path as the one quoted parameter (notepadFallbackParameters). The rule holds:
+// no shell command line is built, the program is a fixed path and not a lookup, and the parameter
+// is the already accepted path in double quotes, which a Windows file name cannot contain.
 struct OpenPlan {
   enum class Kind { Url, File };
   Kind kind;
@@ -58,6 +63,16 @@ struct OpenPlan {
 };
 std::optional<OpenPlan> planOpenExternal(const std::string& target, const std::string& exeDir,
                                          const std::function<bool(const std::string&)>& exists);
+
+// E17 1D.13: the parameter text for Notepad when the system opener failed for a planned file.
+// `shellResultCode` is the failed ShellExecuteW result as an int (no Windows constants, so this
+// compiles and is tested on both platforms). Notepad is wanted only when the plan is a File, the
+// code is kShellNoAssoc or kShellAssocIncomplete (no other failure), the file name ends in .md or
+// .txt (any case) and the path holds no double quote. The text is the path between double quotes.
+// POSIX is unchanged on purpose: xdg-open decides there.
+inline constexpr int kShellNoAssoc = 31;          // SE_ERR_NOASSOC
+inline constexpr int kShellAssocIncomplete = 27;  // SE_ERR_ASSOCINCOMPLETE
+std::optional<std::string> notepadFallbackParameters(const OpenPlan& plan, int shellResultCode);
 
 // True when `utf8Path` names an existing regular file.
 bool fileExists(const std::string& utf8Path);

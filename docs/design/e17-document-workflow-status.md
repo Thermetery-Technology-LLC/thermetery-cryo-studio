@@ -57,7 +57,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | 1D.10 | δ · The getting-started guide is trimmed (owner decision of 2026-11-25; [F] ruling 58) | [S] | MERGED (PR #170) | `docs/user/getting-started.md` goes from 898 to 744 words by the count of `cryostudio::help_docs`, with the accuracy caveat of ruling 56 added. Trimmed by a Haiku agent as the owner asked, checked by a Sonnet agent over three rounds, then edited by [F]. The limit in the test falls from 900 to 800. `ctest -R cryostudio::help_docs`: passed; with the limit set to 744 it fails with "744 words". Not verified: nobody has followed the trimmed guide in the app. |
 | 1D.11 | δ · The 404a template becomes a Uniform template ([F] ruling 61) | [S] | IN REVIEW (branch `agent/e17/1d.11-404a-uniform`) | Built code on Linux aarch64: `thermetery-2hp-404a-14900k` is created Uniform at 0.25 mm with a solid-cell cap of 2,000,000 and no total-cell cap; first run ok in 17 to 23 s on a 240 x 240 x 32 grid with 1,484,800 solid voxels, hottest cell 268.3328 K, no resolution or resource warning and no thin-wall warning; with the cap removed it is refused ("Too many solid voxels"); the former Adaptive policy runs as the explicit case `404a-explicit-adaptive`; native 282/282 and wincross passed; not executed on Windows. |
 | 1D.12 | δ · Adaptive: floor-sized requests and the budget exit ([F] ruling 61; ruling 57 (d)) | [O] | IN PROGRESS (Linux session, claimed 2026-12-08) | — |
-| 1D.13 | δ · Help opens the packaged guide in Notepad ([F] ruling 61) | [S] | IN PROGRESS (Linux session, claimed 2026-12-08) | — |
+| 1D.13 | δ · Help opens the packaged guide in Notepad ([F] ruling 61) | [S] | IN REVIEW | Pure decision `notepadFallbackParameters`, tested in `cryostudio::help_docs`; 12 mutations tried, 10 fail a named case, 1 aborts the test, 1 is equivalent; Windows act compiled and linked, not run; native 282/282, wincross passed |
 | 1D.6 | δ · New-user run-through | [S] | NOT STARTED | — |
 | P1 | Platform · Curved-section crossing orientation (fixes `plate::adaptive_channels`) | [O] | MERGED (PR #86) | Crossed edges oriented by axial coordinate, and a point-error term added to the convexity tolerance. `plate::adaptive_channels` passes with 3 new swept-duct cases and an L-section refusal case; native gate 243 of 243 with no exception; wincross PASSED. Windows battery still to run (see the P1 entry below). |
 | P2 | Platform · `long double` and epsilon audit | [O] | MERGED (PR #98) | No `long double` left in numerical code: Adaptive geometry and curved sections run in a portable double-double; the shared-vertex and shared-edge excuses, T-junction collinearity and refinement are decided exactly ([F] ruling 21); `algorithmVersion` is `adaptive-hmm-0.1.1`. Wide probe (2,394 rotated and translated preparations): no valid solid refused as self-intersecting, against 26 with the old binary128 code. Cost measured: Adaptive geometry preparation 3.2 to 7.2 times the plain-`double` bound, whole E16 runs 1.0 to 2.1 times, E16 budgets keep their margin. Native gate 245 of 245, wincross PASSED. Audit: [e17-long-double-audit.md](e17-long-double-audit.md). |
@@ -2548,3 +2548,39 @@ Documents. `docs/RELEASE-NOTES.md` has a new entry at the top of "Unreleased"; t
 Gates, on the committed code `c2312016`: `gates.sh <worktree> native` gave `100% tests passed, 0 tests failed out of 282` and `native ctest gate PASSED`; `wincross.sh <worktree>` gave `wincross compile check PASSED`. The web gate was not run: nothing under `src/`, `validation/`, `scripts/` or the package files changed. The last commit is the docs-only evidence commit.
 
 Not verified: anything on Windows (the test and the notice were not run there; the run time there is unknown); the source mean and source peak of ruling 57 (h) on the Uniform run, which the result does not publish; the "Plate Lab" notice text in a window.
+
+### 1D.13 — Help opens the packaged guide in Notepad (2026-12-08, Linux aarch64, branch `agent/e17/1d.13-help-notepad`, IN REVIEW)
+
+Built: `notepadFallbackParameters(const OpenPlan&, int shellResultCode)` and the constants `kShellNoAssoc` (31) and `kShellAssocIncomplete` (27) in `win32_dialog.hpp/.cpp`, compiled on both platforms. It gives the path in double quotes when the plan is a File, the code is 31 or 27, the file name ends in `.md` or `.txt` (any case) and the path holds no double quote; otherwise nothing. The `_WIN32` `openExternal` calls it after a failed first `ShellExecuteW`, builds `GetSystemDirectoryW + \notepad.exe` (buffer grown when MAX_PATH is too small) and calls `ShellExecuteW(nullptr, L"open", notepad, quoted path, nullptr, SW_SHOWNORMAL)`; a result above 32 is success, anything else returns false so `openHelpLink` goes on to the URL and the Open link window. COM stays initialised around both calls. POSIX is unchanged (a one-line comment at the decision). Comments updated: the "opening links and local files" block of the header and the comment above `openHelpLink` (the only change in `window_app.cpp`). `docs/RELEASE-NOTES.md` has an entry; the cryostudio README does not describe the fallback order, so it is unchanged. No CMake change: `shell32` is linked already and `GetSystemDirectoryW` is in kernel32.
+
+Documentation checked with WebFetch on learn.microsoft.com (2026-12-08): ShellExecuteW returns a value above 32 on success; the failure codes include SE_ERR_NOASSOC ("no application associated with the given file name extension") and SE_ERR_ASSOCINCOMPLETE ("the file name association is incomplete or invalid"); lpParameters is "the parameters to be passed to the application" when lpFile is an executable, in a format the application defines; COM should be initialised first. The page does not print the numeric values 31 and 27, which come from the task and from `shellapi.h` from memory. It does not state a quoting rule for lpParameters; the quoted path is the ordinary command-line form for one argument with spaces, which Notepad parses. GetSystemDirectoryW: returns the length without the null, or the size needed with it when the buffer is too small, and 0 on failure; the path has no trailing backslash.
+
+Commands and results:
+
+| Command | Result |
+|---|---|
+| `ctest -R help_docs --output-on-failure` (commit `5fa67f13`) | `cryostudio::help_docs ... Passed` |
+| `gates.sh <worktree> native` on `5fa67f13` | `100% tests passed, 0 tests failed out of 282`; `native ctest gate PASSED` |
+| `wincross.sh <worktree>` on `5fa67f13` | `wincross compile check PASSED` |
+| web gate | not run: nothing under `src/`, `validation/`, `scripts/` or the package files changed |
+
+Mutations of the decision, each rebuilt and run with `ctest -R help_docs` (the case that failed):
+
+| Condition removed or changed | First case that failed |
+|---|---|
+| File-only check removed | "a Url plan gives nothing, code 31" |
+| code 31 no longer accepted | "a File .md plan with code 31 gives the quoted path" |
+| code 27 no longer accepted | "code 27 (association incomplete) gives the same" |
+| any failure code accepted | "a File plan with another code gives nothing, code 0" (and 2, 3, ...) |
+| double-quote guard removed | "a path with a double quote gets no fallback" |
+| `.md` dropped from the extensions | "a File .md plan with code 31 ...", ".MD is accepted ..." |
+| `.txt` dropped | ".txt is accepted", ".TxT is accepted" |
+| case folding removed | ".MD is accepted without regard to case", ".TxT is accepted" |
+| extension test removed | "no fallback for the name [/opt/x/docs/guide.pdf]" (and `.md.exe`, `.mdx`) |
+| test for a name with no dot removed | the test aborts on `substr(npos)` (fails, not a case message) |
+| quotes dropped from the text | "a File .md plan with code 31 gives the quoted path" |
+| split of the name at the last `/` or `\` removed | no failure: an equivalent change, because a dot in a folder name leaves text with a separator after it, which is never `.md` or `.txt`; the split is kept for clarity |
+
+Not executed on Windows: the act (the second `ShellExecuteW`, the system-folder lookup, the COM scope). The manual check the Windows machine owes: (1) on a PC or user account with no program for `.md`, from a package folder whose path has a space in it (for example `C:\Program Files\Cryo Studio test\`), Help > Getting started guide opens Notepad with `<package>\docs\getting-started.md` and the guide text is readable; Exporting from SolidWorks the same. (2) With a program for `.md` registered, that program opens the guide as before and Notepad does not start. (3) With Notepad removed (Windows 11 optional feature), Help goes on to the GitHub page. How "no program for .md" is checked: `cmd /c assoc .md` prints `No file association found for extension .md` (or names a type whose `cmd /c ftype <type>` prints no command), and the "Open with" page of the file's properties shows no default app; check also that `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.md\UserChoice` is absent. Which return code the shell gives in that state (31, 27 or another) is part of this check: if it is neither, Notepad does not start and the run shows it.
+
+Not verified here: anything on Windows; the numeric values 31 and 27 against the SDK header. The gate logs are under `.gate-logs/` of the worktree; the last commit on the branch is the docs-only evidence commit.
