@@ -1232,7 +1232,8 @@ if(CRYO_BUILD_TESTS)
                    -P "${CMAKE_CURRENT_SOURCE_DIR}/window_lifecycle_e2e.cmake")
   set_tests_properties("gpu::window_lifecycle" PROPERTIES
     LABELS "app;gpu"
-    # 14 cases, 110 frames in all (P6): twice (0.5 s a frame + 2 s a case) on the i9-10900K = 166 s.
+    # 15 cases, 112 frames in all (E17 1A.9 added crash_recovery_off, 2 frames): twice
+    # (112 x 0.5 s + 15 x 2 s = 86 s) is 172 s, rounded up to a multiple of 30: 180 s.
     TIMEOUT 180)
 
   # N8 V1 renderer smoke (the first graphics-pipeline gate): surfaceless device → offscreen

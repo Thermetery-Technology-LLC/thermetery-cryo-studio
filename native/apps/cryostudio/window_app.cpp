@@ -183,6 +183,10 @@ struct ShellState {
   /// replace.
   std::optional<std::string> recoveredFrom;
   bool autosaveFailureShown{false};  ///< the one banner for a failed autosave write
+  /// E17 1A.9: the state folder (empty: none, and the crash recovery item is disabled) and the
+  /// crash recovery option as the user chose it (crash-recovery.txt; the File menu's check mark).
+  std::filesystem::path stateDirectory;
+  bool crashRecovery{true};
   bool closeRequested{false};  ///< the window asked to close this iteration (X, Alt+F4, simulated)
   bool closeApproved{false};   ///< Close ran (clean, saved or Don't Save): leave the main loop
   /// The modified marker shown in the title and top bar, re-evaluated at most every 250 ms
@@ -987,11 +991,11 @@ void autosaveTick(ShellState& st) {
       showFileError(st, "Autosave failed: " + report.error);
     }
   }
-  if (!st.autosave.enabled()) return;
   // E17 1A.8: the inputs and the tick are cryostudio::tickWindowAutosave (document_session.cpp,
   // tested with a real AppState). Nothing happens here after it: an autosave marks nothing and
   // fires no hook. A gesture whose document edit is still open (a drag on the canvas) holds an
-  // autosave back as an active item does.
+  // autosave back as an active item does. E17 1A.9: the tick runs with autosave off too, where it
+  // only retries a delete that failed at switching crash recovery off; it computes nothing else.
   (void)cryostudio::tickWindowAutosave(st.autosave, st.app, st.document, st.recoveredFrom,
                                        ImGui::GetTime(), ImGui::IsAnyItemActive(),
                                        st.documentEditOpen);
@@ -2846,6 +2850,25 @@ void buildUi(ShellState& st) {
       if (ImGui::MenuItem("Save", "Ctrl+S", false, idle) && actions.onSaveDesign) actions.onSaveDesign();
       if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S", false, idle) && actions.onSaveDesignAs)
         actions.onSaveDesignAs();
+      // E17 1A.9: the crash recovery option, an app setting beside the save items. The menu
+      // action is cryostudio::switchWindowCrashRecovery (document_session.cpp, tested there).
+      if (ImGui::MenuItem("Autosave for crash recovery", nullptr, st.crashRecovery,
+                          !st.stateDirectory.empty())) {
+        st.crashRecovery = !st.crashRecovery;
+        const cryostudio::CrashRecoverySwitch result = cryostudio::switchWindowCrashRecovery(
+            st.autosave, st.stateDirectory, st.crashRecovery, ImGui::GetTime());
+        // No "recovery:" in these lines: the window test reads that marker as the startup scan.
+        std::printf("crash recovery is now %s\n", st.crashRecovery ? "on" : "off");
+        if (!result.banner.empty()) {
+          std::fprintf(stderr, "crash recovery switch: %s\n", result.banner.c_str());
+          showFileError(st, result.banner);
+        }
+      }
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("On: a copy of a modified design is written to Cryo Studio's state "
+                          "folder about once a minute and offered after a crash.\nOff: nothing of "
+                          "the open design is written there, and unsaved work is lost in a crash.");
+      }
       ImGui::Separator();
       // E17 1C.5: File > Export. The model decides the items, labels, enable rules and tooltips;
       // a click runs its handler inline, as Save As does. Entries are computed only while the
@@ -3210,13 +3233,21 @@ int runWindowSession(const Options& opts) {
   // E17 1A.4: autosave and recovery live under the same state folder; an empty one (--frames
   // without --state-dir) turns both off. A folder or lock that cannot be made turns them off for
   // this session with one banner, and never stops the app from starting. The scan holds each
-  // candidate's lock until Recover, Discard or Later.
+  // candidate's lock until Recover, Discard or Later. E17 1A.9: crash-recovery.txt says whether
+  // this session writes; with it off nothing is created, and what crashed sessions left in an
+  // existing folder is still offered.
   {
+    app.stateDirectory = stateDirectory;
+    app.crashRecovery = cryostudio::loadCrashRecoverySetting(stateDirectory);
+    // Not "recovery:": the window test reads that marker as the scan's line.
+    std::printf("crash recovery is %s\n", stateDirectory.empty() ? "off (no state folder)"
+                                           : app.crashRecovery    ? "on"
+                                                                  : "off");
     std::string autosaveError;
-    if (!app.autosave.start(stateDirectory, ImGui::GetTime(), autosaveError)) {
+    if (!app.autosave.start(stateDirectory, ImGui::GetTime(), autosaveError, app.crashRecovery)) {
       std::fprintf(stderr, "autosave: off for this session: %s\n", autosaveError.c_str());
       showFileError(app, "Autosave and recovery are off for this session: " + autosaveError);
-    } else if (app.autosave.enabled()) {
+    } else if (!app.autosave.directory().empty()) {
       const std::size_t candidates = app.autosave.scan();
       std::printf("recovery: %zu candidate%s\n", candidates, candidates == 1 ? "" : "s");
     }

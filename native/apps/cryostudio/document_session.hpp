@@ -73,6 +73,16 @@ std::string loadComputeDeviceId(const std::filesystem::path& stateDirectory);
 bool saveComputeDeviceId(const std::filesystem::path& stateDirectory, const std::string& id,
                          std::string& error);
 
+/// The crash recovery option (E17 1A.9, [F] ruling 61): <state>/crash-recovery.txt holds "off" or
+/// "on". An app setting, like the compute device: not in the design file, not in the document
+/// key, not undoable, and changing it never makes a design modified. Absent, unreadable, too long
+/// or any other content reads as on, which is the default. An empty state directory reads as on
+/// and saves nothing (a frame-limited run without --state-dir has no autosave anyway). The save
+/// creates a missing state folder (owner-only on POSIX, as the recent list's).
+bool loadCrashRecoverySetting(const std::filesystem::path& stateDirectory);
+bool saveCrashRecoverySetting(const std::filesystem::path& stateDirectory, bool on,
+                              std::string& error);
+
 /// The ten newest interactive document paths. An empty state directory disables the list.
 /// recent.json is a bare JSON array of absolute UTF-8 paths, newest first. Reading it never
 /// throws and never blocks: only a regular file is opened, a partly valid list keeps its valid
@@ -255,6 +265,22 @@ std::string formatWindowTitle(const std::optional<std::string>& documentPath, bo
 // the same and then releases and deletes the lock. The lock outlives a mid-session delete because
 // D-E17-12 holds it for the life of the session ([F] ruling 59 (b)).
 //
+// The crash recovery option (E17 1A.9, [F] ruling 61). With the option off the session has no
+// file in the autosave folder at all, so a crash, a kill or a power cut leaves nothing of it. A
+// session started with the option off knows its folder and its id but creates nothing: no folder,
+// no lock, no starting lock, no autosave, no meta. It can still scan an existing folder and handle
+// what crashed sessions left (Recover, Discard, Later); a missing folder is not created. Its tick
+// writes, serializes and keys nothing and returns Off. setCrashRecovery(false) in a running session
+// drops the queued write, waits for the one in flight, stops the writer and deletes the autosave,
+// then the meta, then the lock (finish()'s order, delete hook steps 1, 2, 3). Held candidates and
+// every file of another session are not touched. A delete that fails (on Windows another program
+// can hold a file open) is tried again at later ticks, at most once per kRecheckSeconds, and once
+// more at finish(); until then ownFilesMayRemain() is true. The lock is released and deleted only
+// once the autosave and the meta are gone, so no other instance offers what is left while this
+// session runs. setCrashRecovery(true) does what start() does with the option on (the folder, the
+// lock under the same id) and the first autosave is due kFloorSeconds after the switch. While the
+// option is on the lock means what it meant before.
+//
 // Scan. scan() looks at every other session in the folder. A session whose lock is held by a live
 // process (or cannot be opened for any reason: its state is unknown) is never touched. Otherwise
 // this session takes that lock (creating the file when it is missing): a session whose autosave
@@ -298,6 +324,7 @@ struct RecoveryCandidate {
 /// What one tick() did. Only Queued serialized anything.
 enum class AutosaveTickResult {
   Disabled,   ///< no state directory, the lock failed, or finish() ran
+  Off,        ///< the crash recovery option is off (E17 1A.9): nothing written, serialized or keyed
   NotDue,     ///< the interval (or the 1 s recheck after an idle check) has not elapsed
   Busy,       ///< an item is active, or a write is queued or in flight
   Clean,      ///< the design is not modified
@@ -351,18 +378,35 @@ class AutosaveSession {
   AutosaveSession& operator=(const AutosaveSession&) = delete;
 
   /// Start under `stateDirectory`. Empty: autosave and recovery stay off and the call succeeds.
-  /// Otherwise creates <state>/autosave (owner-only on POSIX when created), takes this session's
-  /// lock and starts the writer; the first autosave is due kFloorSeconds after `now`. False, with
-  /// `error`, when the folder or the lock cannot be made: autosave and recovery are off for the
-  /// session. Never throws.
-  bool start(const std::filesystem::path& stateDirectory, double now, std::string& error);
+  /// With `crashRecovery` false (E17 1A.9) the session takes its id and knows <state>/autosave,
+  /// creates nothing and succeeds; scan() still works on an existing folder. Otherwise creates
+  /// <state>/autosave (owner-only on POSIX when created), takes this session's lock and starts the
+  /// writer; the first autosave is due kFloorSeconds after `now`. False, with `error`, when the
+  /// folder or the lock cannot be made: autosave and recovery are off for the session. Never
+  /// throws.
+  bool start(const std::filesystem::path& stateDirectory, double now, std::string& error,
+             bool crashRecovery = true);
+  /// True while the session writes: it holds its lock and autosaves.
   bool enabled() const;
+  /// The crash recovery option as this session has it (E17 1A.9). True unless started or
+  /// switched off; a failed switch on leaves it true and enabled() false.
+  bool crashRecoveryOn() const;
+  /// Switch the option in a running session (E17 1A.9; see the block above). Off: drain the
+  /// writer, delete the autosave, the meta and the lock, and return true. On: the folder and the
+  /// lock as start() makes them; false + `error` (start()'s text) when either cannot be made, and
+  /// the session stays without autosave. No state directory, or after finish(): only the option
+  /// changes. Never throws.
+  bool setCrashRecovery(bool on, double now, std::string& error);
+  /// True while a delete made by switching off has failed and is still being retried.
+  bool ownFilesMayRemain() const;
   const std::string& sessionId() const;
-  /// <state>/autosave (empty when disabled).
+  /// <state>/autosave: empty when there is no state directory or a start with the option on
+  /// failed. Set with the option off too, whether the folder exists or not.
   const std::filesystem::path& directory() const;
 
   /// The startup scan (see above). Returns the number of candidates now held, newest first by
-  /// savedAt. Calling it again adds sessions that have died since.
+  /// savedAt. Calling it again adds sessions that have died since. With the option off it scans
+  /// an existing folder the same way and creates nothing when there is none.
   std::size_t scan();
   const std::vector<RecoveryCandidate>& candidates() const;
   /// Read a held candidate's autosave. False + error when it is not held or cannot be read.
@@ -431,13 +475,32 @@ AutosaveTickResult tickWindowAutosave(AutosaveSession& autosave, const cryo::app
 /// reads its autosave, loadDesign, markDocumentUnsaved, clears the active path and sets
 /// `recoveredFrom` to the meta's original path, discards this session's own autosave and adopts
 /// the candidate's (so a second crash before the next edit still has it), then releases every
-/// other candidate (Later). False + `error` ("Recover: ...") when the candidate is gone, its
-/// autosave cannot be read or does not load: the design, the path, `recoveredFrom` and the
-/// candidate are left as they were. A failed adopt still returns true (the design is recovered)
-/// and leaves its reason in `adoptError` for the shell's log; the candidate's files stay on disk.
+/// other candidate (Later). With the crash recovery option off (E17 1A.9) the candidate is
+/// discarded where it would be adopted (its autosave, meta, leftovers and lock are deleted, as
+/// Discard does), because this session keeps no file; only after a successful load. False +
+/// `error` ("Recover: ...") when the candidate is gone, its autosave cannot be read or does not
+/// load: the design, the path, `recoveredFrom` and the candidate are left as they were. A failed
+/// adopt still returns true (the design is recovered) and leaves its reason in `adoptError` for
+/// the shell's log; the candidate's files stay on disk.
 bool recoverWindowAutosave(AutosaveSession& autosave, cryo::app::AppState& app,
                            WindowDocumentSession& document,
                            std::optional<std::string>& recoveredFrom, const std::string& sessionId,
                            std::string& error, std::string& adoptError);
+
+/// What choosing File > Autosave for crash recovery did (E17 1A.9).
+struct CrashRecoverySwitch {
+  bool settingSaved{true};      ///< crash-recovery.txt was written (or there is no state folder)
+  bool switched{true};          ///< the session now has the option as asked
+  bool filesMayRemain{false};   ///< switching off left a file that is being retried
+  std::string banner;           ///< the file error banner's text; empty: nothing to say
+};
+
+/// The menu action: save the setting under `stateDirectory`, then switch the session, whether the
+/// save worked or not (the direction that protects data must not depend on a writable folder).
+/// The banner names what failed: the setting not saved, switching on failed (the text of a failed
+/// start), or a file that could not be deleted yet and the folder that may still hold it.
+CrashRecoverySwitch switchWindowCrashRecovery(AutosaveSession& autosave,
+                                              const std::filesystem::path& stateDirectory, bool on,
+                                              double now);
 
 }  // namespace cryostudio

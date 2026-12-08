@@ -548,6 +548,20 @@ void removeQuietly(const std::filesystem::path& path) {
   std::filesystem::remove(path, ignored);
 }
 
+// True when nothing is at `path` (E17 1A.9). A status error other than "not found" (a name that
+// cannot be read) is not absence. Never throws: both overloads take an error code.
+bool fileAbsent(const std::filesystem::path& path) {
+  std::error_code ignored;
+  return std::filesystem::symlink_status(path, ignored).type() ==
+         std::filesystem::file_type::not_found;
+}
+
+// Delete `path` and say whether it is gone; a name that was already absent counts (E17 1A.9).
+bool removeConfirmed(const std::filesystem::path& path) {
+  removeQuietly(path);
+  return fileAbsent(path);
+}
+
 // Read a regular file of at most `limit` bytes. Never throws.
 bool readSmallFile(const std::filesystem::path& path, std::uintmax_t limit, std::string& bytes,
                    std::string& error) {
@@ -724,6 +738,24 @@ class SessionLock {
   }
 #endif
 
+  // E17 1A.9, switching off: delete the file while it is still held and release it only when the
+  // delete worked. A failed delete keeps the lock held, so another instance never finds the name
+  // unlocked while this session still means to delete it; the caller tries again later.
+  bool removeWhileHeld(const std::filesystem::path& path) {
+    if (!held()) return false;
+#ifdef _WIN32
+    FILE_DISPOSITION_INFO disposition{TRUE};
+    if (!SetFileInformationByHandle(handle_, FileDispositionInfo, &disposition,
+                                    sizeof(disposition))) {
+      return false;
+    }
+#else
+    if (::unlink(path.c_str()) != 0 && errno != ENOENT) return false;
+#endif
+    release();
+    return true;
+  }
+
   // Release and leave the file.
   void release() {
 #ifdef _WIN32
@@ -840,6 +872,43 @@ bool saveComputeDeviceId(const std::filesystem::path& stateDirectory, const std:
   return cryo::app::writeProjectFileAtomic(pathToUtf8(stateDirectory / "plate-device.txt"), id, error);
 }
 
+// E17 1A.9: the crash recovery option. Only the exact text "off" turns it off.
+bool loadCrashRecoverySetting(const std::filesystem::path& stateDirectory) {
+  if (stateDirectory.empty()) return true;
+  std::string text, error;
+  if (!readSmallFile(stateDirectory / "crash-recovery.txt", 16, text, error)) return true;
+  return text != "off";
+}
+
+bool saveCrashRecoverySetting(const std::filesystem::path& stateDirectory, bool on,
+                              std::string& error) {
+  error.clear();
+  if (stateDirectory.empty()) return true;
+  try {
+    std::error_code ec;
+    const bool created = std::filesystem::create_directories(stateDirectory, ec);
+    if (ec) {
+      error = ec.message();
+      return false;
+    }
+#ifndef _WIN32
+    // A folder this app creates is private to its owner, as the recent list's is.
+    if (created) {
+      std::error_code permissionError;
+      std::filesystem::permissions(stateDirectory, std::filesystem::perms::owner_all,
+                                   std::filesystem::perm_options::replace, permissionError);
+    }
+#else
+    (void)created;
+#endif
+    return cryo::app::writeProjectFileAtomic(pathToUtf8(stateDirectory / "crash-recovery.txt"),
+                                             on ? "on" : "off", error);
+  } catch (const std::exception& exception) {
+    error = exception.what();
+    return false;
+  }
+}
+
 std::string autosaveFileName(const std::string& sessionId) {
   return std::string(kSessionPrefix) + sessionId + std::string(kAutosaveSuffix);
 }
@@ -885,9 +954,16 @@ std::optional<AutosaveMeta> parseAutosaveMeta(const std::string& bytes) {
 
 struct AutosaveSession::Impl {
   // Owned by the UI thread.
-  bool enabled{false};
+  bool enabled{false};  // writing: the lock is held and the writer runs
   std::string sessionId;
   std::filesystem::path directory;
+  // E17 1A.9: the crash recovery option, the state folder given to start(), whether finish() ran,
+  // and a delete made by switching off that failed and is retried from nextCleanup on.
+  std::filesystem::path stateDirectory;
+  bool crashRecovery{true};
+  bool finished{false};
+  bool cleanupPending{false};
+  double nextCleanup{0.0};
   SessionLock ownLock;
   struct Held {
     RecoveryCandidate candidate;
@@ -999,6 +1075,109 @@ struct AutosaveSession::Impl {
     lastKey.reset();
     ownFilesMayExist = false;
   }
+
+  // E17 1A.9, switching off: this session's autosave, then its meta, then its lock, each checked
+  // gone afterwards. The lock is deleted (removeWhileHeld) only once the autosave and the meta are
+  // gone, and stays held when its own delete fails. `final` (finish()) releases and deletes the
+  // lock as a clean exit does, whatever is left. True when nothing of the session is left. The
+  // caller makes sure no write is queued or in flight. Never throws: every call here reports by
+  // error code or return value.
+  bool removeAllOwnFiles(bool final) {
+    const std::filesystem::path autosavePath = file(autosaveFileName(sessionId));
+    const std::filesystem::path metaPath = file(autosaveMetaFileName(sessionId));
+    const std::filesystem::path lockPath = file(autosaveLockFileName(sessionId));
+    const bool autosaveGone = removeConfirmed(autosavePath);
+    deleted(AutosaveSession::kDeletedAutosave);
+    const bool metaGone = removeConfirmed(metaPath);
+    deleted(AutosaveSession::kDeletedMeta);
+    lastKey.reset();
+    ownFilesMayExist = false;
+    if (!final && !(autosaveGone && metaGone)) return false;
+    if (!ownLock.held()) {
+      (void)removeConfirmed(lockPath);
+    } else if (final) {
+      ownLock.releaseAndRemove(lockPath);
+    } else {
+      (void)ownLock.removeWhileHeld(lockPath);
+    }
+    deleted(AutosaveSession::kDeletedLock);
+    return autosaveGone && metaGone && fileAbsent(lockPath);
+  }
+
+  // The folder and the lock of a writing session, then the writer: start() with the option on,
+  // and setCrashRecovery(true) (E17 1A.9). `id` is the session's id. Never throws.
+  bool openWriting(const std::filesystem::path& state, const std::string& id, double now,
+                   std::string& error) {
+    try {
+      const std::filesystem::path folder = state / "autosave";
+      std::error_code existsError;
+      const bool stateExisted = std::filesystem::exists(state, existsError);
+      std::error_code directoryError;
+      const bool created = std::filesystem::create_directories(folder, directoryError);
+      if (directoryError) {
+        error = "cannot create " + pathToUtf8(folder) + ": " + directoryError.message();
+        return false;
+      }
+      if (!std::filesystem::is_directory(folder, directoryError)) {
+        error = pathToUtf8(folder) + " is not a folder";
+        return false;
+      }
+#ifndef _WIN32
+      // Autosaves hold the design and the meta names its file: folders this app creates are
+      // private to their owner, as the recent list's folder is.
+      if (created) {
+        std::error_code permissionError;
+        if (!stateExisted) {
+          std::filesystem::permissions(state, std::filesystem::perms::owner_all,
+                                       std::filesystem::perm_options::replace, permissionError);
+        }
+        std::filesystem::permissions(folder, std::filesystem::perms::owner_all,
+                                     std::filesystem::perm_options::replace, permissionError);
+      }
+#else
+      (void)created;
+      (void)stateExisted;
+#endif
+      const std::filesystem::path lockPath = folder / autosaveLockFileName(id);
+      // E17 1A.9: a lock kept held by a failed delete at switching off is still this session's.
+      if (!ownLock.held()) {
+        std::string lockError;
+#ifdef _WIN32
+        const SessionLock::Outcome outcome = ownLock.acquire(lockPath, lockError);
+#else
+        // E17 1A.8: created and locked as starting-<id>.lock, then linked into place.
+        const SessionLock::Outcome outcome = ownLock.acquireNew(
+            folder / autosaveStartingLockFileName(id), lockPath, lockError, &lockHook);
+#endif
+        switch (outcome) {
+          case SessionLock::Outcome::Acquired: break;
+          case SessionLock::Outcome::Busy:
+            error = "the session lock " + pathToUtf8(lockPath) + " is held by another process";
+            return false;
+          case SessionLock::Outcome::Failed:
+            error = "cannot create the session lock " + pathToUtf8(lockPath) + ": " + lockError;
+            return false;
+        }
+      }
+      sessionId = id;
+      directory = folder;
+      nextCheck = now + AutosaveSession::kFloorSeconds;
+      lastSerializeSeconds = 0.0;
+      lastKey.reset();
+      ownFilesMayExist = false;
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        writeFailed = false;
+      }
+      startWorker();
+      enabled = true;
+      return true;
+    } catch (const std::exception& exception) {
+      ownLock.release();
+      error = std::string("autosave folder: ") + exception.what();
+      return false;
+    }
+  }
 };
 
 AutosaveSession::AutosaveSession() : impl_(std::make_unique<Impl>()) {}
@@ -1009,71 +1188,24 @@ AutosaveSession::~AutosaveSession() {
 }
 
 bool AutosaveSession::start(const std::filesystem::path& stateDirectory, double now,
-                            std::string& error) {
+                            std::string& error, bool crashRecovery) {
   error.clear();
   Impl& s = *impl_;
   if (s.enabled) return true;
+  s.crashRecovery = crashRecovery;
+  s.finished = false;
   if (stateDirectory.empty()) return true;
   try {
-    const std::filesystem::path directory = stateDirectory / "autosave";
-    std::error_code existsError;
-    const bool stateExisted = std::filesystem::exists(stateDirectory, existsError);
-    std::error_code directoryError;
-    const bool created = std::filesystem::create_directories(directory, directoryError);
-    if (directoryError) {
-      error = "cannot create " + pathToUtf8(directory) + ": " + directoryError.message();
-      return false;
+    s.stateDirectory = stateDirectory;
+    if (!crashRecovery) {
+      // E17 1A.9: the option is off. The session knows its folder and its id and creates nothing:
+      // no folder, no lock, no starting lock, no autosave and no meta.
+      s.sessionId = newSessionId();
+      s.directory = stateDirectory / "autosave";
+      return true;
     }
-    if (!std::filesystem::is_directory(directory, directoryError)) {
-      error = pathToUtf8(directory) + " is not a folder";
-      return false;
-    }
-#ifndef _WIN32
-    // Autosaves hold the design and the meta names its file: folders this app creates are
-    // private to their owner, as the recent list's folder is.
-    if (created) {
-      std::error_code permissionError;
-      if (!stateExisted) {
-        std::filesystem::permissions(stateDirectory, std::filesystem::perms::owner_all,
-                                     std::filesystem::perm_options::replace, permissionError);
-      }
-      std::filesystem::permissions(directory, std::filesystem::perms::owner_all,
-                                   std::filesystem::perm_options::replace, permissionError);
-    }
-#else
-    (void)created;
-    (void)stateExisted;
-#endif
-    const std::string id = newSessionId();
-    const std::filesystem::path lockPath = directory / autosaveLockFileName(id);
-    std::string lockError;
-#ifdef _WIN32
-    const SessionLock::Outcome outcome = s.ownLock.acquire(lockPath, lockError);
-#else
-    // E17 1A.8: created and locked as starting-<id>.lock, then linked into place.
-    const SessionLock::Outcome outcome = s.ownLock.acquireNew(
-        directory / autosaveStartingLockFileName(id), lockPath, lockError, &s.lockHook);
-#endif
-    switch (outcome) {
-      case SessionLock::Outcome::Acquired: break;
-      case SessionLock::Outcome::Busy:
-        error = "the session lock " + pathToUtf8(lockPath) + " is held by another process";
-        return false;
-      case SessionLock::Outcome::Failed:
-        error = "cannot create the session lock " + pathToUtf8(lockPath) + ": " + lockError;
-        return false;
-    }
-    s.sessionId = id;
-    s.directory = directory;
-    s.nextCheck = now + kFloorSeconds;
-    s.lastSerializeSeconds = 0.0;
-    s.lastKey.reset();
-    s.ownFilesMayExist = false;
-    s.startWorker();
-    s.enabled = true;
-    return true;
+    return s.openWriting(stateDirectory, newSessionId(), now, error);
   } catch (const std::exception& exception) {
-    s.ownLock.release();
     error = std::string("autosave folder: ") + exception.what();
     return false;
   }
@@ -1081,13 +1213,53 @@ bool AutosaveSession::start(const std::filesystem::path& stateDirectory, double 
 
 bool AutosaveSession::enabled() const { return impl_->enabled; }
 
+bool AutosaveSession::crashRecoveryOn() const { return impl_->crashRecovery; }
+
+bool AutosaveSession::ownFilesMayRemain() const { return impl_->cleanupPending; }
+
+bool AutosaveSession::setCrashRecovery(bool on, double now, std::string& error) {
+  error.clear();
+  Impl& s = *impl_;
+  s.crashRecovery = on;
+  if (s.stateDirectory.empty() || s.finished) return true;
+  if (!on) {
+    if (!s.enabled) return true;  // nothing of this session was written
+    // Drop the queued write and wait for the one in flight (as discardOwnAutosave does), stop the
+    // writer, then delete the autosave, the meta and the lock in finish()'s order.
+    s.drainWriter();
+    s.stopWorker();
+    s.enabled = false;
+    s.cleanupPending = !s.removeAllOwnFiles(false);
+    s.nextCleanup = now + kRecheckSeconds;
+    return true;
+  }
+  if (s.enabled) return true;
+  // A leftover of a failed delete under this id: one more try now; what is still there is then
+  // this session's again, overwritten by the next autosave or deleted by the normal rules.
+  if (s.cleanupPending) s.cleanupPending = !s.removeAllOwnFiles(false);
+  const bool leftover = s.cleanupPending;
+  try {
+    // The id stays for the session's life; a session whose start failed has none yet.
+    const std::string id = s.sessionId.empty() ? newSessionId() : s.sessionId;
+    if (!s.openWriting(s.stateDirectory, id, now, error)) return false;
+  } catch (const std::exception& exception) {
+    error = std::string("autosave folder: ") + exception.what();
+    return false;
+  }
+  s.cleanupPending = false;
+  s.ownFilesMayExist = leftover;
+  return true;
+}
+
 const std::string& AutosaveSession::sessionId() const { return impl_->sessionId; }
 
 const std::filesystem::path& AutosaveSession::directory() const { return impl_->directory; }
 
 std::size_t AutosaveSession::scan() {
   Impl& s = *impl_;
-  if (!s.enabled) return 0;
+  // E17 1A.9: a session with the option off scans too. A missing folder gives an empty listing
+  // and nothing below creates it.
+  if (s.directory.empty() || s.finished) return 0;
   try {
     struct Group {
       bool autosave{false};
@@ -1296,7 +1468,16 @@ bool AutosaveSession::adoptCandidate(const std::string& sessionId, const std::st
 
 AutosaveTickResult AutosaveSession::tick(const AutosaveTickInputs& inputs) {
   Impl& s = *impl_;
-  if (!s.enabled) return AutosaveTickResult::Disabled;
+  if (!s.enabled) {
+    // E17 1A.9: a delete that failed at switching off is tried again, at most once per
+    // kRecheckSeconds. Nothing is serialized or keyed and nothing is written.
+    if (s.cleanupPending && inputs.now >= s.nextCleanup) {
+      s.cleanupPending = !s.removeAllOwnFiles(false);
+      s.nextCleanup = inputs.now + kRecheckSeconds;
+    }
+    const bool off = !s.crashRecovery && !s.stateDirectory.empty() && !s.finished;
+    return off ? AutosaveTickResult::Off : AutosaveTickResult::Disabled;
+  }
   {
     std::lock_guard<std::mutex> lock(s.mutex);
     if (s.writeFailed) {
@@ -1375,7 +1556,10 @@ void AutosaveSession::discardOwnAutosave() {
 void AutosaveSession::finish() {
   Impl& s = *impl_;
   if (!s.enabled) {
+    // E17 1A.9: a delete that failed at switching off is tried once more.
+    if (s.cleanupPending) s.cleanupPending = !s.removeAllOwnFiles(true);
     releaseAllCandidates();
+    s.finished = true;
     return;
   }
   discardOwnAutosave();
@@ -1385,6 +1569,7 @@ void AutosaveSession::finish() {
   releaseAllCandidates();
   s.stopWorker();
   s.enabled = false;
+  s.finished = true;
 }
 
 void AutosaveSession::setWriterHookForTest(std::function<void()> hook) {
@@ -1448,13 +1633,47 @@ bool recoverWindowAutosave(AutosaveSession& autosave, cryo::app::AppState& app,
   document.activeDocumentPath.reset();
   recoveredFrom = originalPath;
   autosave.discardOwnAutosave();  // the replaced design's autosave goes, as on every replace
-  // The design is recovered; only the hand-over of its autosave can fail here. The candidate then
-  // stays on disk and is offered again at the next launch.
-  (void)autosave.adoptCandidate(sessionId, app.documentKey(), adoptError);
+  if (autosave.crashRecoveryOn()) {
+    // The design is recovered; only the hand-over of its autosave can fail here. The candidate
+    // then stays on disk and is offered again at the next launch.
+    (void)autosave.adoptCandidate(sessionId, app.documentKey(), adoptError);
+  } else {
+    // E17 1A.9: with the option off this session keeps no file, so the candidate is discarded
+    // where it would be adopted. The design is loaded by now; a load that failed returned above
+    // and left the candidate's files in place.
+    autosave.discardCandidate(sessionId);
+  }
   // One design at a time: any other candidate is left for a later launch (Later).
   autosave.releaseAllCandidates();
   error.clear();
   return true;
+}
+
+CrashRecoverySwitch switchWindowCrashRecovery(AutosaveSession& autosave,
+                                              const std::filesystem::path& stateDirectory, bool on,
+                                              double now) {
+  CrashRecoverySwitch result;
+  std::string banner;
+  const auto say = [&banner](const std::string& line) {
+    if (!banner.empty()) banner += '\n';
+    banner += line;
+  };
+  std::string settingError;
+  result.settingSaved = saveCrashRecoverySetting(stateDirectory, on, settingError);
+  if (!result.settingSaved) {
+    say("Could not save the crash recovery setting for the next session: " + settingError);
+  }
+  // The switch happens whether the setting was saved or not.
+  std::string switchError;
+  result.switched = autosave.setCrashRecovery(on, now, switchError);
+  if (!result.switched) say("Autosave and recovery are off for this session: " + switchError);
+  result.filesMayRemain = !on && autosave.ownFilesMayRemain();
+  if (result.filesMayRemain) {
+    say("A crash recovery file of this session could not be deleted yet from " +
+        pathToUtf8(autosave.directory()) + ". Cryo Studio keeps trying.");
+  }
+  result.banner = std::move(banner);
+  return result;
 }
 
 }  // namespace cryostudio

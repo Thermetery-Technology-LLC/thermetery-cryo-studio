@@ -13,6 +13,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -1968,6 +1969,639 @@ void posixLockDetails(const std::filesystem::path& root) {
 }
 #endif
 
+// ---- E17 1A.9: crash recovery is an option ([F] ruling 61) ----------------------------------
+
+// Every file of session `id` in `dir`, by name, with its bytes.
+std::map<std::string, std::string> sessionSnapshot(const std::filesystem::path& dir,
+                                                   const std::string& id) {
+  std::map<std::string, std::string> files;
+  std::error_code error;
+  for (std::filesystem::directory_iterator it(dir, error), end; !error && it != end;
+       it.increment(error)) {
+    const std::string name = utf8(it->path().filename());
+    if (name.find("session-" + id + ".") != std::string::npos) {
+      files[name] = readFileBytes(it->path());
+    }
+  }
+  return files;
+}
+
+bool anyStartingLock(const std::filesystem::path& dir) { return anyNameContains(dir, "starting-"); }
+
+// Whether another instance could take `id`'s lock now: a scan from a second session (option off,
+// so it creates nothing of its own) offers the session only when its lock is free. The probe lets
+// go of what it took, so the files stay for the caller.
+bool lockFreeToAnotherInstance(const std::filesystem::path& state, const std::string& id) {
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  AutosaveSession probe;
+  std::string error;
+  if (!probe.start(state, 0.0, error, false)) return false;
+  probe.scan();
+  const auto& c = probe.candidates();
+  const bool offered =
+      std::any_of(c.begin(), c.end(), [&](const auto& x) { return x.sessionId == id; });
+  probe.releaseAllCandidates();
+  probe.finish();
+  return offered;
+}
+
+// (a) The setting file.
+void crashRecoverySetting(const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  using cryostudio::loadCrashRecoverySetting;
+  using cryostudio::saveCrashRecoverySetting;
+  const fs::path state = root / "setting";
+  const fs::path file = state / "crash-recovery.txt";
+  check(loadCrashRecoverySetting(state) && !fs::exists(state),
+        "setting: an absent file (and folder) reads as on, and the load creates nothing");
+  fs::create_directories(state);
+  check(loadCrashRecoverySetting(state), "setting: an absent file reads as on");
+  writeFileBytes(file, "off");
+  check(!loadCrashRecoverySetting(state), "setting: \"off\" reads as off");
+  writeFileBytes(file, "on");
+  check(loadCrashRecoverySetting(state), "setting: \"on\" reads as on");
+  writeFileBytes(file, "");
+  check(loadCrashRecoverySetting(state), "setting: an empty file reads as on");
+  writeFileBytes(file, "no thanks");
+  check(loadCrashRecoverySetting(state), "setting: other content reads as on");
+  writeFileBytes(file, "OFF");
+  check(loadCrashRecoverySetting(state), "setting: \"OFF\" is other content and reads as on");
+  writeFileBytes(file, "off" + std::string(4096, ' '));
+  check(loadCrashRecoverySetting(state), "setting: an oversized file reads as on");
+  fs::remove(file);
+  fs::create_directory(file);
+  check(loadCrashRecoverySetting(state), "setting: a folder at the name (unreadable) reads as on");
+  fs::remove(file);
+
+  std::string error;
+  check(saveCrashRecoverySetting(state, false, error) && error.empty() &&
+            readFileBytes(file) == "off" && !loadCrashRecoverySetting(state),
+        "setting: save(off) then load is off: " + error);
+  check(saveCrashRecoverySetting(state, true, error) && readFileBytes(file) == "on" &&
+            loadCrashRecoverySetting(state),
+        "setting: save(on) then load is on: " + error);
+  check(!anyNameContains(state, ".cryo-tmp-"), "setting: a save leaves no temporary file");
+
+  check(loadCrashRecoverySetting({}), "setting: an empty state folder path reads as on");
+  error = "stale";
+  check(saveCrashRecoverySetting({}, false, error) && error.empty() &&
+            !fs::exists("crash-recovery.txt"),
+        "setting: an empty state folder path saves nothing and succeeds");
+
+  const fs::path fresh = root / "setting-new" / u8"état";
+  check(saveCrashRecoverySetting(fresh, false, error) &&
+            readFileBytes(fresh / "crash-recovery.txt") == "off",
+        "setting: the save creates a missing state folder: " + error);
+#ifndef _WIN32
+  check((fs::status(fresh).permissions() & fs::perms::all) == fs::perms::owner_all,
+        "setting: a state folder the save creates is private to its owner");
+#endif
+}
+
+// (b) A session started with the option off.
+void crashRecoveryStartedOff(const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  std::string error;
+  // No autosave folder: nothing is ever created, and no tick computes anything.
+  {
+    const fs::path state = root / "off-no-folder";
+    fs::create_directories(state);
+    cryo::app::AppState app(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+    cryo::app::PlateTransientConfig block;
+    block.durationS = 1.0;
+    block.dtMaxS = 1.0;
+    setTransientBlock(app, block);
+    check(app.documentDirty(), "started off: the design is modified");
+    cryostudio::WindowDocumentSession document;
+    document.activeDocumentPath = "/designs/off.cryostudio.json";
+    AutosaveSession session;
+    check(session.start(state, 0.0, error, false) && error.empty(),
+          "started off: the start succeeds: " + error);
+    check(!session.enabled() && !session.crashRecoveryOn() && !session.sessionId().empty() &&
+              session.directory() == state / "autosave" && !session.ownFilesMayRemain(),
+          "started off: the session has an id and knows its folder, and does not write");
+    check(!fs::exists(state / "autosave"), "started off: no autosave folder is created");
+    for (const double now : {61.0, 200.0, 1000.0, 5000.0}) {
+      check(cryostudio::tickWindowAutosave(session, app, document, std::nullopt, now, false,
+                                           false) == AutosaveTickResult::Off,
+            "started off: a due tick on a modified design says Off");
+    }
+    int modifiedCalls = 0;
+    FakeDocument doc;
+    doc.dirty = true;
+    AutosaveTickInputs inputs = doc.at(9000.0);
+    inputs.modified = [&modifiedCalls] {
+      ++modifiedCalls;
+      return true;
+    };
+    check(session.tick(inputs) == AutosaveTickResult::Off && modifiedCalls == 0 && doc.keys == 0 &&
+              doc.serializes == 0 && !session.writeInFlight(),
+          "started off: a tick reads no modified state, computes no key and serializes nothing");
+    check(session.scan() == 0 && !fs::exists(state / "autosave"),
+          "started off: with no folder there is nothing to scan, and the scan creates nothing");
+    check(fileNames(state).empty(), "started off: the state folder is still empty");
+    session.finish();
+    check(fileNames(state).empty(), "started off: finish leaves nothing");
+  }
+  // An existing folder with a crashed session: nothing of this session appears, and the scan
+  // offers the crashed one and holds its lock.
+  {
+    const fs::path state = root / "off-existing";
+    const fs::path dir = state / "autosave";
+    const std::string crashed =
+        crashedSession(state, "{\"version\":5}\n", std::string("/d/x.json"));
+    const std::vector<std::string> before = fileNames(dir);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    AutosaveSession session;
+    check(session.start(state, 0.0, error, false), "started off, folder: start: " + error);
+    const std::string own = session.sessionId();
+    FakeDocument doc;
+    doc.dirty = true;
+    check(session.tick(doc.at(61.0)) == AutosaveTickResult::Off &&
+              session.tick(doc.at(500.0)) == AutosaveTickResult::Off && doc.serializes == 0,
+          "started off, folder: due ticks write nothing");
+    check(session.scan() == 1 && session.candidates()[0].sessionId == crashed &&
+              session.candidates()[0].originalPath == std::optional<std::string>("/d/x.json"),
+          "started off, folder: the scan offers the crashed session");
+    check(fileNames(dir) == before && !anySessionFile(dir, own) && !anyStartingLock(dir),
+          "started off, folder: nothing of this session appears (no lock, no starting lock, no "
+          "autosave, no meta)");
+    check(!lockFreeToAnotherInstance(state, crashed) && sessionFilesExist(dir, crashed),
+          "started off, folder: the scan holds the candidate's lock");
+    std::string bytes;
+    check(session.readCandidate(crashed, bytes, error) && bytes == "{\"version\":5}\n",
+          "started off, folder: readCandidate works");
+    session.releaseCandidate(crashed);
+    check(lockFreeToAnotherInstance(state, crashed) && sessionFilesExist(dir, crashed),
+          "started off, folder: Later releases the lock and leaves the files");
+    check(session.scan() == 1, "started off, folder: a second scan takes it again");
+    session.discardCandidate(crashed);
+    check(!anySessionFile(dir, crashed) && fileNames(dir).empty(),
+          "started off, folder: Discard deletes the crashed session's files");
+    session.finish();
+    check(fileNames(dir).empty(), "started off, folder: finish leaves nothing of this session");
+  }
+}
+
+// (c) and (g): switching off in a running session, and finish() after it.
+void crashRecoverySwitchOff(const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  using namespace std::chrono_literals;
+  const fs::path state = root / "switch-off";
+  const fs::path dir = state / "autosave";
+  std::string error;
+  // Another session's files: a crashed one (held by S as a candidate) and a live one.
+  const std::string crashed = crashedSession(state, "{\"crashed\":1}\n", std::string("/d/c.json"));
+  std::this_thread::sleep_for(5ms);
+  AutosaveSession live;
+  check(live.start(state, 0.0, error), "switch off: the live session starts: " + error);
+  {
+    FakeDocument doc;
+    doc.dirty = true;
+    doc.bytes = "{\"live\":1}\n";
+    check(live.tick(doc.at(61.0)) == AutosaveTickResult::Queued && waitIdle(live),
+          "switch off: the live session autosaves");
+  }
+  const auto crashedBefore = sessionSnapshot(dir, crashed);
+  const auto liveBefore = sessionSnapshot(dir, live.sessionId());
+  check(crashedBefore.size() == 3 && liveBefore.size() == 3,
+        "switch off: the other sessions have their three files");
+
+  std::this_thread::sleep_for(5ms);
+  AutosaveSession session;
+  check(session.start(state, 0.0, error) && session.enabled() && session.crashRecoveryOn(),
+        "switch off: the session starts with the option on: " + error);
+  const std::string id = session.sessionId();
+  const fs::path autosaveFile = dir / cryostudio::autosaveFileName(id);
+  const fs::path metaFile = dir / cryostudio::autosaveMetaFileName(id);
+  const fs::path lockFile = dir / cryostudio::autosaveLockFileName(id);
+  check(session.scan() == 1 && session.candidates()[0].sessionId == crashed,
+        "switch off: the crashed session is held as a candidate");
+  FakeDocument doc;
+  doc.dirty = true;
+  check(session.tick(doc.at(61.0)) == AutosaveTickResult::Queued && waitIdle(session) &&
+            fs::exists(autosaveFile) && fs::exists(metaFile) && fs::exists(lockFile),
+        "switch off: an autosave is on disk");
+
+  std::vector<int> steps;
+  session.setDeleteHookForTest([&](int step) {
+    steps.push_back(step);
+    if (step == AutosaveSession::kDeletedAutosave) {
+      check(!fs::exists(autosaveFile) && fs::exists(metaFile) && fs::exists(lockFile),
+            "switch off: after the autosave is deleted, the meta and the lock still exist");
+    } else if (step == AutosaveSession::kDeletedMeta) {
+      check(!fs::exists(metaFile) && fs::exists(lockFile) &&
+                !lockFreeToAnotherInstance(state, id) && fs::exists(lockFile),
+            "switch off: after the meta is deleted, the lock still exists and is held");
+    } else if (step == AutosaveSession::kDeletedLock) {
+      check(!fs::exists(lockFile) && !fs::exists(autosaveFile) && !fs::exists(metaFile),
+            "switch off: the lock goes last");
+    }
+  });
+  check(session.setCrashRecovery(false, 100.0, error) && error.empty(),
+        "switch off: the switch succeeds: " + error);
+  check(steps == std::vector<int>{AutosaveSession::kDeletedAutosave, AutosaveSession::kDeletedMeta,
+                                  AutosaveSession::kDeletedLock},
+        "switch off: the delete hook reports the autosave, the meta, the lock, in that order");
+  session.setDeleteHookForTest({});
+  check(!session.enabled() && !session.crashRecoveryOn() && !session.ownFilesMayRemain() &&
+            !anySessionFile(dir, id) && !anyStartingLock(dir),
+        "switch off: no file of this session is left (no starting lock either)");
+  const int serializes = doc.serializes;
+  const int keys = doc.keys;
+  doc.key = "k-after";
+  for (const double now : {161.0, 300.0, 1000.0}) {
+    check(session.tick(doc.at(now)) == AutosaveTickResult::Off,
+          "switch off: a later due tick on a modified design says Off");
+  }
+  check(doc.serializes == serializes && doc.keys == keys && !anySessionFile(dir, id),
+        "switch off: later due ticks write, serialize and key nothing");
+  check(session.candidates().size() == 1 && session.candidates()[0].sessionId == crashed &&
+            sessionSnapshot(dir, crashed) == crashedBefore &&
+            !lockFreeToAnotherInstance(state, crashed),
+        "switch off: the held candidate is byte-for-byte untouched and still held");
+  check(sessionSnapshot(dir, live.sessionId()) == liveBefore,
+        "switch off: the live session's files are byte-for-byte untouched");
+
+  // (g) finish() after switching off: nothing of another session is deleted, nothing of this one
+  // is left, and the candidate is released (Later).
+  session.finish();
+  check(!anySessionFile(dir, id) && sessionSnapshot(dir, crashed) == crashedBefore &&
+            sessionSnapshot(dir, live.sessionId()) == liveBefore,
+        "finish after off: no file of this session, every file of the others byte-for-byte");
+  check(lockFreeToAnotherInstance(state, crashed),
+        "finish after off: the candidate is released for a later launch");
+  check(session.tick(doc.at(5000.0)) == AutosaveTickResult::Disabled,
+        "finish after off: the session is finished");
+
+  // A write held in flight at the moment of the switch: the switch waits for it, and no autosave
+  // or meta exists afterwards.
+  {
+    std::this_thread::sleep_for(5ms);
+    AutosaveSession held;
+    check(held.start(state, 0.0, error), "switch off, in flight: start: " + error);
+    const fs::path heldAutosave = dir / cryostudio::autosaveFileName(held.sessionId());
+    const fs::path heldMeta = dir / cryostudio::autosaveMetaFileName(held.sessionId());
+    std::atomic<bool> entered{false};
+    std::atomic<bool> release{false};
+    held.setWriterHookForTest([&] {
+      entered = true;
+      (void)waitUntil([&] { return release.load(); }, 5000);
+    });
+    FakeDocument heldDoc;
+    heldDoc.dirty = true;
+    check(held.tick(heldDoc.at(61.0)) == AutosaveTickResult::Queued &&
+              waitUntil([&] { return entered.load(); }),
+          "switch off, in flight: a write is held in flight");
+    std::thread releaser([&] {
+      std::this_thread::sleep_for(300ms);
+      release = true;
+    });
+    check(held.setCrashRecovery(false, 100.0, error), "switch off, in flight: switch: " + error);
+    const bool waited = release.load();
+    releaser.join();
+    check(waited, "switch off, in flight: the switch waited for the write in flight");
+    check(!held.writeInFlight() && !fs::exists(heldAutosave) && !fs::exists(heldMeta),
+          "switch off, in flight: no autosave or meta exists after the switch");
+    std::this_thread::sleep_for(300ms);
+    check(!anySessionFile(dir, held.sessionId()),
+          "switch off, in flight: nothing of the session reappears");
+    held.finish();
+  }
+  // A queued write is dropped or, if the writer took it first, waited for: either way nothing of
+  // the session is on disk when the switch returns. Repeated, because which of the two happens is
+  // the writer thread's timing.
+  {
+    std::this_thread::sleep_for(5ms);
+    AutosaveSession queued;
+    check(queued.start(state, 0.0, error), "switch off, queued: start: " + error);
+    FakeDocument queuedDoc;
+    queuedDoc.dirty = true;
+    bool clean = true;
+    double now = 61.0;
+    for (int i = 0; i < 20; ++i) {
+      queuedDoc.key = "q" + std::to_string(i);
+      clean = clean && queued.tick(queuedDoc.at(now)) == AutosaveTickResult::Queued;
+      clean = clean && queued.setCrashRecovery(false, now, error);
+      clean = clean && !queued.writeInFlight() && !anySessionFile(dir, queued.sessionId());
+      clean = clean && queued.setCrashRecovery(true, now, error);
+      now += 100.0;
+    }
+    std::this_thread::sleep_for(100ms);
+    check(clean,
+          "switch off, queued: after each switch nothing of the session is on disk: " + error);
+    queued.finish();
+    check(!anySessionFile(dir, queued.sessionId()), "switch off, queued: finish leaves nothing");
+  }
+  live.finish();
+  AutosaveSession cleanup;
+  check(cleanup.start(state, 0.0, error, false) && cleanup.scan() == 1, "switch off: cleanup scan");
+  cleanup.discardCandidate(crashed);
+  cleanup.finish();
+  check(fileNames(dir).empty(), "switch off: the folder is empty at the end");
+}
+
+// (d) Switching on in a running session.
+void crashRecoverySwitchOn(const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  const fs::path state = root / "switch-on";
+  const fs::path dir = state / "autosave";
+  std::string error;
+  AutosaveSession session;
+  check(session.start(state, 0.0, error, false) && !fs::exists(state),
+        "switch on: started off, nothing exists: " + error);
+  const std::string id = session.sessionId();
+  const fs::path autosaveFile = dir / cryostudio::autosaveFileName(id);
+  const fs::path metaFile = dir / cryostudio::autosaveMetaFileName(id);
+  const fs::path lockFile = dir / cryostudio::autosaveLockFileName(id);
+
+  check(session.setCrashRecovery(true, 100.0, error) && error.empty(),
+        "switch on: the switch succeeds: " + error);
+  check(session.enabled() && session.crashRecoveryOn() && session.sessionId() == id &&
+            session.directory() == dir,
+        "switch on: the session writes, under the same id");
+  check(fileNames(dir) == std::vector<std::string>{utf8(lockFile.filename())},
+        "switch on: the folder is created and holds the lock and nothing else");
+#ifndef _WIN32
+  check((fs::status(dir).permissions() & fs::perms::all) == fs::perms::owner_all &&
+            (fs::status(state).permissions() & fs::perms::all) == fs::perms::owner_all,
+        "switch on: the folders it creates are private to their owner");
+  {
+    const int fd = ::open(lockFile.c_str(), O_RDWR | O_CLOEXEC);
+    const bool busy = fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+    if (fd >= 0) ::close(fd);
+    check(busy, "switch on: a second attempt to take the lock is Busy");
+  }
+#endif
+
+  cryo::app::AppState app(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+  cryo::app::PlateTransientConfig block;
+  block.durationS = 2.0;
+  block.dtMaxS = 1.0;
+  setTransientBlock(app, block);
+  cryostudio::WindowDocumentSession document;
+  check(cryostudio::tickWindowAutosave(session, app, document, std::nullopt, 159.9, false, false) ==
+                AutosaveTickResult::NotDue &&
+            !fs::exists(autosaveFile),
+        "switch on: no autosave before kFloorSeconds after the switch");
+  check(cryostudio::tickWindowAutosave(session, app, document, std::nullopt, 160.0, false, false) ==
+                AutosaveTickResult::Queued &&
+            waitIdle(session) && readFileBytes(autosaveFile) == app.serializeDesignCopy() &&
+            fs::exists(metaFile),
+        "switch on: the modified design is written kFloorSeconds after the switch");
+  check(!lockFreeToAnotherInstance(state, id) && sessionFilesExist(dir, id),
+        "switch on: another instance does not offer the live session (its lock is held)");
+
+  // Off and on again, twice.
+  double now = 200.0;
+  for (int round = 0; round < 2; ++round) {
+    check(session.setCrashRecovery(false, now, error) && !anySessionFile(dir, id),
+          "switch on: off again deletes everything: " + error);
+    check(session.setCrashRecovery(true, now, error) && session.enabled(),
+          "switch on: on again: " + error);
+    block.durationS = 3.0 + round;  // a new modified state each round
+    setTransientBlock(app, block);
+    check(cryostudio::tickWindowAutosave(session, app, document, std::nullopt,
+                                         now + AutosaveSession::kFloorSeconds, false,
+                                         false) == AutosaveTickResult::Queued &&
+              waitIdle(session),
+          "switch on: written again after on");
+    now += 200.0;
+  }
+  check(fileNames(dir) == std::vector<std::string>{utf8(autosaveFile.filename()),
+                                                   utf8(lockFile.filename()),
+                                                   utf8(metaFile.filename())},
+        "switch on: off and on twice leaves exactly one lock, one autosave and one meta");
+  check(session.sessionId() == id, "switch on: the id stays for the session's life");
+  session.finish();
+  check(fileNames(dir).empty(), "switch on: a clean exit leaves nothing");
+}
+
+// (e) Recover with the option off, with a real AppState.
+void crashRecoveryRecoverOff(const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  const fs::path state = root / "recover-off";
+  const fs::path dir = state / "autosave";
+  const std::string goodBytes = transientVendorDesign();
+  const std::string otherBytes = [] {
+    cryo::app::AppState other(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+    return other.serializeDesignCopy();
+  }();
+  const std::optional<std::string> original{"/designs/orig off \xC3\xBC.cryostudio.json"};
+  const std::string idGood = crashedSession(state, goodBytes, original);
+  const std::string idOther = crashedSession(state, otherBytes, std::nullopt);
+  const std::string idGarbage = crashedSession(state, "not a design", std::nullopt);
+  const auto otherBefore = sessionSnapshot(dir, idOther);
+  const auto garbageBefore = sessionSnapshot(dir, idGarbage);
+
+  cryo::app::AppState app(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+  cryostudio::WindowDocumentSession document;
+  document.activeDocumentPath = "/designs/current.cryostudio.json";
+  std::optional<std::string> recoveredFrom;
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  AutosaveSession session;
+  std::string error;
+  check(session.start(state, 0.0, error, false) && session.scan() == 3,
+        "recover off: started off, the scan holds the three crashed sessions: " + error);
+  const std::string own = session.sessionId();
+
+  std::string adoptError;
+  check(!cryostudio::recoverWindowAutosave(session, app, document, recoveredFrom, idGarbage, error,
+                                           adoptError) &&
+            error.rfind("Recover: the autosave cannot be opened: ", 0) == 0 &&
+            sessionSnapshot(dir, idGarbage) == garbageBefore && session.candidates().size() == 3,
+        "recover off: an autosave that cannot be loaded keeps its files and stays held: " + error);
+
+  check(cryostudio::recoverWindowAutosave(session, app, document, recoveredFrom, idGood, error,
+                                          adoptError) &&
+            error.empty() && adoptError.empty(),
+        "recover off: Recover succeeds: " + error + adoptError);
+  check(app.documentDirty() && app.serializeDesignCopy().find("vendorNote") != std::string::npos,
+        "recover off: the candidate's design is loaded and reads unsaved");
+  check(!document.activeDocumentPath.has_value() && recoveredFrom == original,
+        "recover off: the path is cleared and recoveredFrom is the original path");
+  check(!anySessionFile(dir, idGood), "recover off: the candidate's files are gone (discarded)");
+  check(!anySessionFile(dir, own) && !anyStartingLock(dir),
+        "recover off: no file of this session exists");
+  check(session.candidates().empty() && sessionSnapshot(dir, idOther) == otherBefore &&
+            sessionSnapshot(dir, idGarbage) == garbageBefore &&
+            lockFreeToAnotherInstance(state, idOther) &&
+            lockFreeToAnotherInstance(state, idGarbage),
+        "recover off: the other candidates are released with their files in place");
+  check(cryostudio::tickWindowAutosave(session, app, document, recoveredFrom, 1000.0, false,
+                                       false) == AutosaveTickResult::Off &&
+            !anySessionFile(dir, own),
+        "recover off: the recovered design is not autosaved");
+  session.finish();
+  AutosaveSession cleanup;
+  check(cleanup.start(state, 0.0, error, false) && cleanup.scan() == 2,
+        "recover off: cleanup scan");
+  for (const auto& c : std::vector<cryostudio::RecoveryCandidate>(cleanup.candidates())) {
+    cleanup.discardCandidate(c.sessionId);
+  }
+  cleanup.finish();
+}
+
+// The menu action, cryostudio::switchWindowCrashRecovery: the setting is saved and the session
+// switched; a setting that cannot be saved still switches; a failed switch on gives the banner of
+// a failed start. The design is never touched.
+void crashRecoveryMenuBinding(const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  const fs::path state = root / "menu-binding";
+  const fs::path dir = state / "autosave";
+  std::string error;
+  cryo::app::AppState app(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+  const std::string key = app.documentKey();
+  AutosaveSession session;
+  check(session.start(state, 0.0, error), "menu: start: " + error);
+  const std::string id = session.sessionId();
+  FakeDocument doc;
+  doc.dirty = true;
+  check(session.tick(doc.at(61.0)) == AutosaveTickResult::Queued && waitIdle(session),
+        "menu: an autosave is on disk");
+  cryostudio::CrashRecoverySwitch result =
+      cryostudio::switchWindowCrashRecovery(session, state, false, 100.0);
+  check(result.settingSaved && result.switched && !result.filesMayRemain && result.banner.empty() &&
+            readFileBytes(state / "crash-recovery.txt") == "off" && !session.enabled() &&
+            !anySessionFile(dir, id),
+        "menu: off saves \"off\" and switches the session off, with no banner");
+  result = cryostudio::switchWindowCrashRecovery(session, state, true, 200.0);
+  check(result.settingSaved && result.switched && result.banner.empty() &&
+            readFileBytes(state / "crash-recovery.txt") == "on" && session.enabled(),
+        "menu: on saves \"on\" and switches the session on");
+
+  // The setting cannot be saved (a folder at its name): the switch to off still happens.
+  fs::remove(state / "crash-recovery.txt");
+  fs::create_directory(state / "crash-recovery.txt");
+  check(session.tick(doc.at(300.0)) == AutosaveTickResult::Queued && waitIdle(session),
+        "menu: a second autosave");
+  result = cryostudio::switchWindowCrashRecovery(session, state, false, 400.0);
+  check(!result.settingSaved && result.switched && !session.enabled() && !anySessionFile(dir, id) &&
+            result.banner.rfind("Could not save the crash recovery setting for the next session: ",
+                                0) == 0,
+        "menu: an unsaved setting still switches off, and the banner says so: " + result.banner);
+  fs::remove(state / "crash-recovery.txt");
+
+  // Switching on fails (a file where the autosave folder goes): the banner of a failed start, and
+  // the session stays without autosave.
+  fs::remove_all(dir);
+  writeFileBytes(dir, "not a folder");
+  result = cryostudio::switchWindowCrashRecovery(session, state, true, 500.0);
+  check(result.settingSaved && !result.switched && !session.enabled() &&
+            session.crashRecoveryOn() &&
+            result.banner.rfind("Autosave and recovery are off for this session: ", 0) == 0,
+        "menu: a failed switch on shows the failed start's banner: " + result.banner);
+  check(session.tick(doc.at(1000.0)) == AutosaveTickResult::Disabled && doc.serializes == 2,
+        "menu: after a failed switch on nothing is written");
+  check(app.documentKey() == key && !app.documentDirty(),
+        "menu: the setting is not in the document key and never makes the design modified");
+  session.finish();
+  fs::remove(dir);
+}
+
+#ifndef _WIN32
+// (f) A delete that fails at switching off, made honestly: the autosave folder is made read-only
+// (0500), so unlink fails with EACCES. Root ignores the mode, so the case cannot run as root.
+void crashRecoveryFailedDelete(const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  if (::geteuid() == 0) {
+    std::printf("document_session: the failed-delete case needs a non-root user; skipped\n");
+    return;
+  }
+  const fs::path state = root / "failed-delete";
+  const fs::path dir = state / "autosave";
+  const auto readOnly = [&] {
+    fs::permissions(dir, fs::perms::owner_read | fs::perms::owner_exec,
+                    fs::perm_options::replace);
+  };
+  const auto writable = [&] {
+    fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace);
+  };
+  std::string error;
+  FakeDocument doc;
+  doc.dirty = true;
+
+  // Retried at later ticks, at most once per kRecheckSeconds.
+  {
+    AutosaveSession session;
+    check(session.start(state, 0.0, error), "failed delete: start: " + error);
+    const std::string id = session.sessionId();
+    check(session.tick(doc.at(61.0)) == AutosaveTickResult::Queued && waitIdle(session),
+          "failed delete: an autosave is on disk");
+    readOnly();
+    std::vector<int> steps;
+    session.setDeleteHookForTest([&](int step) { steps.push_back(step); });
+    const cryostudio::CrashRecoverySwitch result =
+        cryostudio::switchWindowCrashRecovery(session, state, false, 100.0);
+    check(result.switched && result.filesMayRemain && session.ownFilesMayRemain() &&
+              result.banner.find(utf8(dir)) != std::string::npos &&
+              result.banner.find("keeps trying") != std::string::npos,
+          "failed delete: the switch reports that files may remain, naming the folder: " +
+              result.banner);
+    check(steps ==
+              std::vector<int>{AutosaveSession::kDeletedAutosave, AutosaveSession::kDeletedMeta},
+          "failed delete: the lock is not deleted while the autosave and the meta remain");
+    check(sessionFilesExist(dir, id) && !lockFreeToAnotherInstance(state, id),
+          "failed delete: the files remain and the lock stays held, so no other instance offers "
+          "them");
+    check(session.tick(doc.at(101.0)) == AutosaveTickResult::Off && sessionFilesExist(dir, id) &&
+              session.ownFilesMayRemain(),
+          "failed delete: a retry that fails again leaves the files and keeps trying");
+    writable();
+    check(session.tick(doc.at(101.5)) == AutosaveTickResult::Off && sessionFilesExist(dir, id),
+          "failed delete: no retry sooner than kRecheckSeconds after the last");
+    check(session.tick(doc.at(102.0)) == AutosaveTickResult::Off && !anySessionFile(dir, id) &&
+              !session.ownFilesMayRemain(),
+          "failed delete: the retry at the next kRecheckSeconds deletes everything");
+    check(doc.serializes == 1, "failed delete: no retry tick serialized anything");
+    session.finish();
+  }
+  // Tried once more at finish().
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    AutosaveSession session;
+    check(session.start(state, 0.0, error), "failed delete, finish: start: " + error);
+    const std::string id = session.sessionId();
+    check(session.tick(doc.at(61.0)) == AutosaveTickResult::Queued && waitIdle(session),
+          "failed delete, finish: an autosave is on disk");
+    readOnly();
+    check(session.setCrashRecovery(false, 100.0, error) && session.ownFilesMayRemain() &&
+              sessionFilesExist(dir, id),
+          "failed delete, finish: the delete fails");
+    writable();
+    session.finish();
+    check(!anySessionFile(dir, id) && !session.ownFilesMayRemain(),
+          "failed delete, finish: finish() tries once more and nothing is left");
+  }
+  // Switching on with a leftover still there: the session takes it back under its id and the
+  // normal rules delete it.
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    AutosaveSession session;
+    check(session.start(state, 0.0, error), "failed delete, on: start: " + error);
+    const std::string id = session.sessionId();
+    check(session.tick(doc.at(61.0)) == AutosaveTickResult::Queued && waitIdle(session),
+          "failed delete, on: an autosave is on disk");
+    readOnly();
+    check(session.setCrashRecovery(false, 100.0, error) && session.ownFilesMayRemain(),
+          "failed delete, on: the delete fails");
+    check(session.setCrashRecovery(true, 100.2, error) && session.enabled() &&
+              !session.ownFilesMayRemain() && sessionFilesExist(dir, id) &&
+              fileNames(dir).size() == 3,
+          "failed delete, on: switching on keeps the session's own lock and files, one of each: " +
+              error);
+    writable();
+    FakeDocument clean;
+    check(session.tick(clean.at(200.0)) == AutosaveTickResult::Clean &&
+              !fs::exists(dir / cryostudio::autosaveFileName(id)) &&
+              !fs::exists(dir / cryostudio::autosaveMetaFileName(id)),
+          "failed delete, on: the leftover autosave goes by the clean-check rule");
+    session.finish();
+    check(fileNames(dir).empty(), "failed delete, on: a clean exit leaves nothing");
+  }
+}
+#endif
+
 void autosave() {
   namespace fs = std::filesystem;
   const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -1989,6 +2623,15 @@ void autosave() {
   autosaveStaleAfterUndo(root);
 #ifndef _WIN32
   posixLockDetails(root);
+#endif
+  crashRecoverySetting(root);
+  crashRecoveryStartedOff(root);
+  crashRecoverySwitchOff(root);
+  crashRecoverySwitchOn(root);
+  crashRecoveryRecoverOff(root);
+  crashRecoveryMenuBinding(root);
+#ifndef _WIN32
+  crashRecoveryFailedDelete(root);
 #endif
 }
 
