@@ -28,6 +28,17 @@ copy has a single place to read from.
   still choose Adaptive in Plate Lab. This replaces the exception that the E17 1D.9 entry below
   describes.
 
+- **Crash recovery can be turned off (E17 1A.9, native app only).** **File** > **Autosave for crash
+  recovery** is on by default and works as before: a copy of a modified design is written to the
+  state folder about once a minute and offered after a crash. Turned off, Cryo Studio deletes this
+  session's autosave files at once and writes nothing of the open design there, so a crash leaves
+  nothing of the session behind and unsaved work is lost. The choice is kept for later sessions in
+  `crash-recovery.txt` in the state folder. Copies left by an earlier crash are still offered at
+  startup, and Recover deletes them once the design is open. The recent-files list, the run history
+  file beside a saved design, the files a Save writes and the crash report (on Windows a minidump
+  under `%APPDATA%\CryoStudio\crashes`, which can hold parts of an open design) are not covered.
+  The Windows side is compiled but not yet run on Windows.
+
 - **Help opens the guides in Notepad on a PC with no program for Markdown files (E17 1D.13, native
   app only).** **Help** > **Getting started guide** and **Exporting from SolidWorks** now open the
   packaged guide in Notepad, as plain text, when Windows has no program for `.md` files; before,

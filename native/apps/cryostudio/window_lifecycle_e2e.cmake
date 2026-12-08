@@ -150,6 +150,15 @@ cmake_path(NORMAL_PATH OPEN_DESIGN OUTPUT_VARIABLE _recent_expected)
 if(NOT _recent_count EQUAL 1 OR NOT "${_recent_path}" STREQUAL "${_recent_expected}")
   message(FATAL_ERROR "Staged Open did not record its path in the state override: ${_recent_json}")
 endif()
+# E17 1A.9: with no crash-recovery.txt the option is on, as before the option existed: the
+# session made its autosave folder (for its lock), a clean exit left it empty, and nothing wrote
+# the setting.
+file(GLOB _recent_autosave_left "${_recent_override}/autosave/*")
+if(NOT IS_DIRECTORY "${_recent_override}/autosave" OR NOT "${_recent_autosave_left}" STREQUAL ""
+   OR EXISTS "${_recent_override}/crash-recovery.txt")
+  message(FATAL_ERROR "open_with_recent_state: expected an empty autosave folder and no "
+                      "crash-recovery.txt, found: ${_recent_autosave_left}")
+endif()
 file(REMOVE_RECURSE "${_recent_root}")
 
 # E17 1A.4 (spec 1A acceptance test 9, recovery case). An orphan triple (autosave, meta, lock) of
@@ -179,8 +188,11 @@ set(_orphan_files
 foreach(_file IN LISTS _orphan_files)
   file(SHA256 "${_autosave_dir}/${_file}" "_hash_${_file}")
 endforeach()
+# E17 1A.9: no crash-recovery.txt here, so the option is on ("crash recovery is on").
+set(_recovery_scan_required "crash recovery is on" "recovery: 1 candidate"
+    "close: unsaved prompt" "rendered 8 frames" "shutdown clean")
 run_window_close_case(recovery_scan
-                      "recovery: 1 candidate;close: unsaved prompt;rendered 8 frames;shutdown clean"
+                      "${_recovery_scan_required}"
                       "close: clean exit;autosave:"
                       --open "${OPEN_DESIGN}" --mesh "${OPEN_MESH}" --frames 8 --simulate-close-at 2
                       --state-dir "${_autosave_state}")
@@ -201,6 +213,32 @@ run_window_close_case(recovery_clean
                       "close: unsaved prompt;rendered 8 frames;recovery:"
                       --open "${OPEN_DESIGN}" --frames 8 --simulate-close-at 2)
 file(REMOVE_RECURSE "${_autosave_root}")
+# E17 1A.9 ([F] ruling 61): crash-recovery.txt says off. A modified design (--open --mesh) in a
+# --state-dir with no autosave folder: the scan finds nothing, no autosave folder is created, and
+# the setting file is left as it was.
+string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef _off_id)
+set(_off_root "${CMAKE_CURRENT_BINARY_DIR}/window-crash-off-${_off_id}")
+set(_off_state "${_off_root}/état off")
+if(EXISTS "${_off_root}")
+  message(FATAL_ERROR "Crash recovery fixture path already exists: ${_off_root}")
+endif()
+file(MAKE_DIRECTORY "${_off_state}")
+file(WRITE "${_off_state}/crash-recovery.txt" "off")
+set(_off_required "crash recovery is off" "recovery: 0 candidates" "rendered 2 frames"
+    "shutdown clean")
+run_window_close_case(crash_recovery_off
+                      "${_off_required}"
+                      "autosave:"
+                      --open "${OPEN_DESIGN}" --mesh "${OPEN_MESH}" --frames 2
+                      --state-dir "${_off_state}")
+if(EXISTS "${_off_state}/autosave")
+  message(FATAL_ERROR "crash_recovery_off: the autosave folder was created with the option off")
+endif()
+file(READ "${_off_state}/crash-recovery.txt" _off_setting)
+if(NOT "${_off_setting}" STREQUAL "off")
+  message(FATAL_ERROR "crash_recovery_off: crash-recovery.txt changed: '${_off_setting}'")
+endif()
+file(REMOVE_RECURSE "${_off_root}")
 # No case, frame-limited without --state-dir, may have written a recent list or an autosave folder
 # at any default state location. The folder itself may exist: on Windows the crash handler and the
 # ImGui settings file always create %APPDATA%\CryoStudio (crashes/, imgui.ini).

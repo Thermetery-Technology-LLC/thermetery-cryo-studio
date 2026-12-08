@@ -58,6 +58,25 @@ ignored). A selected entry whose file is gone is reported and dropped without th
 `--state-dir <dir>` to use a different folder. Window smoke tests using `--frames` access the list
 only when given `--state-dir`.
 
+**File ▸ Autosave for crash recovery** is on by default. While it is on, Cryo Studio writes a copy
+of a modified design to the `autosave` folder in the same state folder about once a minute, and
+offers that copy the next time it starts after a crash. The copy is a whole design file, so it can
+hold imported geometry. When you turn the item off, Cryo Studio deletes this session's copy, its
+information file and its lock file at once, and writes nothing of the open design there until you
+turn it on again. A crash, a forced quit or a power cut then leaves nothing of the session in that
+folder, and unsaved work is lost. If a file cannot be deleted at once (on Windows another program
+can hold it open), a banner names the folder, and Cryo Studio keeps trying while it runs and once
+more when it closes. The choice is stored in `crash-recovery.txt` in the state folder and applies
+to later sessions too; it is not part of any design and cannot be undone with Edit ▸ Undo. With the
+item off, a copy left by an earlier crash is still offered at startup, because it may be the only
+copy; Recover then opens the design and deletes that copy. The item is unavailable when there is no
+state folder (a `--frames` run without `--state-dir`).
+
+The item does not cover four things, and none of them changes when you turn it off: the Open Recent
+list (`recent.json`), the run history file beside a saved design (`<design>.cryoruns`), the files a
+Save writes, and the crash report. On Windows a crash writes a text report and a minidump to
+`%APPDATA%\CryoStudio\crashes`, and the minidump can hold parts of the open design.
+
 **File ▸ Export** writes a result to a file, after Save As. Its items are *Cycle state points (CSV)*,
 *Cycle summary (CSV)*, *Plate summary (CSV)*, *Coolant channel march (CSV)*, *Per-source results
 (CSV)*, *Temperature field for ParaView (VTK)* and *Transient march (CSV)*. An item is enabled only
