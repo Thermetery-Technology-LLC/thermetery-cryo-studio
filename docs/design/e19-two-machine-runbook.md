@@ -146,7 +146,7 @@ until the owner confirms branch name and full base SHA, or α's start, in the DG
 | W5 review | hub, then owner | W3, W3c, W4 | W7 | findings; owner's number, merge target and PR choice | blocking finding: back to W3 |
 | W6 E19 α a1-a4 | DGX; 10900K timings | owner confirms α's start in the DGX chat | W7 | command evidence per item | run-to-run byte difference above 600,000 cells |
 | E19.a5 | hub | W6 | none | review, amendments drafted from evidence | none |
-| W7 O52 follow-up | 10900K | W1 | W3, W5, W6 | parity repeat counts, P18 hashes, kept dumps | data only; never mint or re-mint |
+| W7 O52 follow-up | 10900K; W7b on both | W1 | W3, W5, W6 | parity repeat counts, P18 hashes, kept dumps; W7b build identity, coolant table, libm source | data only; never mint or re-mint |
 
 ## 6. Per-step instructions
 
@@ -201,9 +201,19 @@ be confirmed: PowerShell 5.1 can turn stderr into errors, O58,
 O52f on this machine. The 2026-11-27 record has them passing on an RTX 5080 at a2ebb58 and 0782eeb.
 b4f1046 is 14 commits later, with the same shaders and references but changes to the Vulkan host
 code (`libs/conduction/src/vk`) and the single-phase couple (`git diff --stat 0782eeb b4f1046`).
-b4f1046 has no Windows run on record, and none of these tests has run on this GPU. A parity failure here is a recurrence of O52f on a second device: report it with
-its first failure text and keep going (it stops nothing on the CPU path). Read the gate JSON's
-`status`: `skipped` also exits 0.
+b4f1046 has no Windows run on record, and none of these tests has run on this GPU since the fix
+(this GPU passed the parity check in August, `validation/reports/couple-gpu-parity-c7c7c83.txt`,
+and failed it 20 of 20 on 2026-11-25). Classify a parity result by its FAIL text, never by exit
+code: the byte checks print "GPU self-rerun byte-identical" and the like; the two perf checks
+(`couple_gpu_parity_test.cpp:271-273`, GPU under 25 s and not slower than CPU) also fail the exit
+code, and a perf-only FAIL on this downclocked machine is a time, not a determinism failure (9.8).
+A byte FAIL here is a recurrence of O52f on a second device: report it with its first failure text
+and keep going (it stops nothing on the CPU path). Read the gate JSON's `status`: `skipped` also
+exits 0. Also record: `CRYO_SPV_DIR` (expected unset); whether a `shaders\compiled` folder exists
+beside `cryostudio.exe` and, if so, the SHA-256 of its `cg_*` and `mg_*` modules against
+`native\shaders\compiled` (`shader::fp_contract` checks only the source folder, and the app may
+load the folder beside the exe, `libs/conduction/src/vk/context.cpp:193-218`); and the P9 outcome:
+a byte match, or the SHA-256 of `plate-sp-waterblock.actual.json`.
 
 ### W2 Run-to-run byte repeat probe above 600,000 cells (both, before any cap edit)
 
@@ -340,11 +350,30 @@ $env:CRYO_HOST_THREADS=<n>; build\dev-w64devkit-full\apps\cryostudio\cryostudio.
 - O52d, its P18 part: the last line of each of seven dumps, with `<n>` 1 and again 4. Names,
   heat-arm scratch copy and expected hashes: `docs/design/e17-e18-windows-handoff.md:432-448`. Five
   differed on 2026-11-25 and have no Windows pin; a2ebb58 adds none.
-- A first-divergence trace (intermediate values dumped on both machines until the single-phase
-  results first differ) runs only if the owner asks (10.9); the E17/E18 session offered the Linux
-  half.
+- Classify each parity FAIL by its text, as in W1; a perf-only FAIL is a time.
 - Keep `plate_e2e_generator_1.json`, any `plate-sp-waterblock.actual.json` and the loop dumps outside
   the repository; the DGX keeps its W1 generator dump. Only the owner can move files for a byte diff.
+
+W7b, where the pins first differ (both machines; no build, no code change; seconds of machine time).
+The committed references already narrow it: the earliest differing value in the single-phase dumps
+is `channels[i].h[0]`, the heat-transfer coefficient of the first bin, exactly 1 ULP apart in all
+five channels, while the bin's fluid temperature (300 K) and pressure are bit-identical. That value
+depends on the knot-0 water properties and the laminar duct-Nu correlation, and on no conduction
+result, so the first difference lies before the first solve: in a CoolProp property call or in the
+`cbrt`/`pow` calls of the duct correlation (`docs/design/e19-o52-experiment-plan.md`, section A).
+Stages A0 to A2 of that plan are W7b:
+- A0: `git -C native/third_party/CoolProp rev-parse HEAD`, `git submodule status --recursive`,
+  `git -C native/third_party/CoolProp status --porcelain`, and the SHA-256 of the generated CoolProp
+  headers in the build (they are regenerated only when missing, `native/cmake/CoolProp.cmake:100-106`).
+- A1: `cryostudio --check-coolant-table <in> <out>` with `<in>` holding
+  `{"fluid":{"kind":"coolprop","name":"Water"},"pressure":200000,"tLo":300,"tHi":310}`; report the
+  SHA-256 of `<out>` and keep it. The hub compares the two machines' files knot by knot.
+- A2: on Windows, `objdump -p` of `cryostudio.exe`, the lines naming the DLL that supplies `pow`,
+  `exp`, `log` and `cbrt`; on Linux, `ldd` of `cryostudio` and `ldd --version`.
+
+The plan's later stages (A1b, A3 to A6, and B2 to B7: temporary instrumentation on an
+`agent/investigate/<topic>` branch, builds of older commits on the 10900K, validation layers) run
+only if the owner asks (10.9). The E17/E18 session offered the Linux half of a trace.
 
 ## 7. Evidence block
 
@@ -433,8 +462,13 @@ Each ruling a worker acts on is given in that worker's own chat.
 9. O52: whether a2ebb58's Windows references are the per-platform ruling for O52a and O52b (they
    were added in the release lane on 2026-11-27 after the owner asked for the blockers to be
    investigated and corrected; the handoff's 6.7 still lists the choice as open); how O52d's P18
-   part (manual, no ctest, no Windows pin) is handled; whether a first-divergence trace is wanted;
-   O52f after W7. O58 fixed (a `scripts/` change runs both batteries) or worked around; any release
+   part (manual, no ctest, no Windows pin) is handled; whether the plan's later stages run
+   (`docs/design/e19-o52-experiment-plan.md`); O52f after W7. The plan's decision rule, for the
+   owner to adopt or not: if the first difference is a library call that gets identical argument
+   bits and returns different result bits, it is platform math and per-platform pins are the honest
+   choice; anything else is a defect to fix before a pin is chosen. If W7b's A2 shows the Windows
+   math coming from an operating-system DLL, a Windows reference may not hold on another Windows
+   build. O58 fixed (a `scripts/` change runs both batteries) or worked around; any release
    lane, `-Publish`, `-ByteReference` or msvc run.
 10. After W3c: the default solid-cell number, 5,000,000 as ruled or a lower one, before the cap
     change merges.
