@@ -2026,6 +2026,10 @@ void crashRecoverySetting(const std::filesystem::path& root) {
   check(loadCrashRecoverySetting(state), "setting: other content reads as on");
   writeFileBytes(file, "OFF");
   check(loadCrashRecoverySetting(state), "setting: \"OFF\" is other content and reads as on");
+  writeFileBytes(file, "off\n");
+  check(loadCrashRecoverySetting(state), "setting: \"off\" with a newline is other content (on)");
+  writeFileBytes(file, "offline");
+  check(loadCrashRecoverySetting(state), "setting: \"offline\" is other content and reads as on");
   writeFileBytes(file, "off" + std::string(4096, ' '));
   check(loadCrashRecoverySetting(state), "setting: an oversized file reads as on");
   fs::remove(file);
@@ -2253,13 +2257,13 @@ void crashRecoverySwitchOff(const std::filesystem::path& root) {
         "finish after off: no file of this session, every file of the others byte-for-byte");
   check(lockFreeToAnotherInstance(state, crashed),
         "finish after off: the candidate is released for a later launch");
+  check(session.tick(doc.at(5000.0)) == AutosaveTickResult::Disabled,
+        "finish after off: the session is finished (Disabled, not Off)");
   check(session.scan() == 0 && lockFreeToAnotherInstance(state, crashed),
         "finish after off: a finished session scans nothing and holds nothing");
   check(session.setCrashRecovery(true, 6000.0, error) && !session.enabled() &&
             !anySessionFile(dir, id),
         "finish after off: switching on after finish() creates nothing");
-  check(session.tick(doc.at(5000.0)) == AutosaveTickResult::Disabled,
-        "finish after off: the session is finished");
 
   // A write held in flight at the moment of the switch: the switch waits for it, and no autosave
   // or meta exists afterwards.
