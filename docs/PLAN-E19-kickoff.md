@@ -1,14 +1,16 @@
-# E19 kickoff — Resolved single-phase coolant flow coupled to voxel conduction (draft proposal)
+# E19 kickoff — Resolved single-phase coolant flow coupled to voxel conduction
 
-Status: Draft proposal, not adopted. Written on 2026-12-03 on branch `agent/e19/kickoff-draft` at
-`b4f1046`. Nothing in this document is built, and no step starts until the owner adopts it through
-the dated PLAN-v2 amendment proposed in the
-[appendix](#appendix-proposed-plan-v2-amendment-text-not-applied) (D-E19-2). Under the reading key
-of [SCOPE-STATUS.md](SCOPE-STATUS.md) this document is a "Draft proposal" (SCOPE-STATUS.md:15-16)
-for work in the category "Requires new physics or architecture" (SCOPE-STATUS.md:11-12).
+Status: Adopted on 2026-12-08 through the PLAN-v2 amendment "2026-12-08 — E19 adopted: resolved
+single-phase laminar coolant flow (F2-SP)" (D-E19-2; see the
+[appendix](#appendix-plan-v2-adoption-amendment)). Drafted on 2026-12-03 on branch
+`agent/e19/kickoff-draft` at `b4f1046`. Nothing in this document is built. α may run as a spike that
+merges nothing; it has not started, and no other milestone has. Each decision's Status line gives
+the owner's ruling. Under the reading key of [SCOPE-STATUS.md](SCOPE-STATUS.md) this is an adopted
+epic for work in the category "Requires new physics or architecture" (SCOPE-STATUS.md:11-12).
 
-Status table: `docs/design/e19-sp-flow-field-status.md`. It does not exist yet and is created on
-adoption, with command-verified rows. Plan ledger: [PLAN-v2.md](PLAN-v2.md). Scope key:
+Status table: [e19-sp-flow-field-status.md](design/e19-sp-flow-field-status.md), created at
+adoption with every row NOT STARTED; a row leaves that state only with command-verified evidence.
+Plan ledger: [PLAN-v2.md](PLAN-v2.md). Scope key:
 [SCOPE-STATUS.md](SCOPE-STATUS.md). The 1-D model this epic is checked against:
 [sp-duct-model.md](design/sp-duct-model.md) and [PLAN-E18-kickoff.md](PLAN-E18-kickoff.md) (spec
 2D). The precedent for a solver-class epic: [PLAN-E16-kickoff.md](PLAN-E16-kickoff.md). Reference
@@ -22,9 +24,8 @@ single-phase couple, not `channels/couple.cpp`.
 
 **What the owner asked for.** A resolved 3-D velocity field for single-phase coolant in cold-plate
 channels, coupled to the existing voxel conduction solve (conjugate heat transfer, CHT). The first
-deliverable is this draft kickoff. The work is native only: `src/` (the web app) is frozen.
-Two-phase CFD is F3, which stays a durable boundary. Everything else here is a proposal for the
-owner to accept, amend or reject.
+deliverable was this kickoff, drafted on 2026-12-03 and adopted on 2026-12-08. The work is native
+only: `src/` (the web app) is frozen. Two-phase CFD is F3, which stays a durable boundary.
 
 Work-item tiers are the three tiers defined in the header of section 4 of [PLAN-v2.md](PLAN-v2.md)
 (PLAN-v2.md:345-347), used as E18 uses them: [S] is the first tier, [O] the second and [F] the top
@@ -73,7 +74,9 @@ it priced; the bottom-up sums were frozen before the comparison, though its R-L2
 to 3 ED of the synthesis per item. Several items this draft added or widened were priced by no
 pass, and E19.a5 re-prices them: the E19.b2 mutator and the E19.z3 control (see gate ζ), the
 tightened G7 driver of E19.t3, the reporting-only 1-D marches of D-E19-10, the 1/4 mm masks of
-E19.a1, and the release-script and guide-page work of E19.k1. No reconciled figure is offered. The earlier rough guess of 90 to 300 ED for the whole epic is replaced by the per-option
+E19.a1, the release-script and guide-page work of E19.k1, and two additions made at adoption: the
+fluid-cell admission cap (D-E19-19) and the repeat-run byte check of E19.a2. No reconciled figure is
+offered. The earlier rough guess of 90 to 300 ED for the whole epic is replaced by the per-option
 ranges in [Regime options](#regime-options).
 
 ## Outcome and scope
@@ -149,18 +152,18 @@ architecture" (SCOPE-STATUS.md:11-12).
 Several records say full CFD is not implied or promised: PLAN-v2.md:1181 (E16), PLAN-v2.md:1229
 ("arbitrary CAD repair/CFD" outside the first Adaptive release), PLAN-E16-kickoff.md:26 and :243,
 README.md:46 ("F3 full CFD, out of scope", without the word two-phase) and
-reference-case-ansys-twin.md:37 ("Cryo Studio has no 3-D flow field"). The proposed amendment
+reference-case-ansys-twin.md:37 ("Cryo Studio has no 3-D flow field"). The adoption amendment
 reconciles them for single-phase laminar flow only; it changes nothing about two-phase CFD.
 
-**Proposed PLAN-v2 amendment (summary; full text in the appendix, not applied).** On adoption
-(D-E19-2), one dated amendment headed E19:
+**PLAN-v2 amendment (summary; applied on 2026-12-08, see the appendix).** On adoption (D-E19-2),
+one dated amendment headed E19:
 
 - inserts a named rung, "F2-SP: 3-D single-phase laminar CHT (opt-in, Uniform, CPU f64)", beside
   F2 and not inside it, because the moat is defined as two-phase;
 - restates F3 (any two-phase or boiling CFD) as a durable boundary;
 - supersedes, for single-phase laminar flow only, the lines above that say full CFD is not implied
   or promised, and lists README.md:46 and the twin sheet's line 37 for the same reconciliation;
-- records the owner's rulings on the decisions marked "Outstanding for the owner";
+- records the owner's rulings on the decisions that were outstanding for the owner;
 - opens the status table `docs/design/e19-sp-flow-field-status.md`;
 - asks for a SCOPE-STATUS refresh, since that page is current only through 2026-10-30
   (SCOPE-STATUS.md:3).
@@ -283,9 +286,10 @@ transport on R-T2 (increments +30 to 60, +25 to 50, +30 to 65). Not offered by a
 in a duct is intermittent and depends on inlet disturbances the app cannot know, so a steady answer
 misleads, and there is no anchor and no data. The E15 fixtures that sit in this band are 1 mm plates
 inside loops (three at fixed flow, one on a pump curve that runs 40 probes,
-`secondary_loop.cpp:89`), so they would not qualify anyway. The recommendation is a permanent
-refusal, CFD_REGIME_TRANSITIONAL (gate Reynolds number above 2,300 up to 4,000), for steady models,
-at no extra ED inside β. The E15 designs stay on the 1-D model with its 25 % transition band
+`secondary_loop.cpp:89`), so they would not qualify anyway. The recommendation, as ruled, is a
+temporary refusal, CFD_REGIME_TRANSITIONAL (gate Reynolds number above 2,300 up to 4,000), for
+steady models, at no extra ED inside β. It stands until a separately adopted phase admits the band;
+none is proposed. The E15 designs stay on the 1-D model with its 25 % transition band
 (`singlePhase/duct.hpp:110`).
 
 **R-D.** Moves shipped defaults into the laminar band: new serpentines at 4 g/s and a new
@@ -580,27 +584,30 @@ solve on one thread, and hundreds of pseudo-steps make tens of minutes per run (
 reduce it). Memory: about 400 to 600 bytes per fluid cell, so 29 to 43 MB for the parallel plate at
 0.5 mm, 229 to 344 MB for it at 1/4 mm, and about 235 to 353 MB for the serpentine at 1/4 mm.
 
-**Codes E19 registers (proposed).** E19.b3 registers this set in
+**Codes E19 registers.** E19.b3 registers this set in
 `libs/core/src/warnings_registry.cpp`, with these severities (the registry already carries two
 severities per code, for example `warnings_registry.cpp:129`). The set is frozen at gate β; later
 additions need an [F] ruling, as D-E7-10 froze the single-phase set (`warnings_registry.cpp:246`).
 In Coupled mode every code is a warning on the result. In Diagnostic mode only the configuration
 refusals enter the result's warnings; every other code is a note inside `flow`, which the diagnostic
-invariant (D-E19-5) requires. Four names are marked "proposed name" for the owner to approve.
+invariant (D-E19-5) requires. On 2026-12-08 the owner approved the four names first marked
+"proposed name" (CFD_ADAPTIVE_UNSUPPORTED, CFD_PHASE_UNSUPPORTED, CFD_REGIME_LAMINAR_MARGIN and
+CFD_RESOLUTION_MARGINAL). CFD_FLUID_CELLS_EXCEEDED (D-E19-19) is a proposed name awaiting approval.
 
 | Code | Raised when | Coupled mode | Diagnostic mode | Tested by |
 | --- | --- | --- | --- | --- |
-| CFD_ADAPTIVE_UNSUPPORTED (proposed name) | `cfd` on the Adaptive grid (`adaptivePlateCapabilityIssue`) | Critical | Critical | E19.b3 |
-| CFD_PHASE_UNSUPPORTED (proposed name) | `cfd` with any phase other than SinglePhase | Critical | Critical | E19.b3 |
+| CFD_ADAPTIVE_UNSUPPORTED | `cfd` on the Adaptive grid, from its own raising site (a refusal returned through `adaptivePlateCapabilityIssue` is raised as E16_ADAPTIVE_UNAVAILABLE, `adaptive_plate.cpp:561`) | Critical | Critical | E19.b3 |
+| CFD_PHASE_UNSUPPORTED | `cfd` with any phase other than SinglePhase | Critical | Critical | E19.b3 |
 | CFD_TEC_UNSUPPORTED | `cfd` with a TEC, until ι (lifted in Coupled mode by E19.i3) | Critical | Critical | E19.b3, E19.i3 |
 | CFD_TRANSIENT_UNSUPPORTED | `cfd` in a transient, until ι (lifted in Coupled mode by E19.i3) | Critical | Critical | E19.b3, E19.i3 |
 | CFD_SOLVEFOR_UNSUPPORTED | `cfd` in solve-for, until ι (lifted in Coupled mode by E19.i3) | Critical | Critical | E19.b3, E19.i3 |
 | LOOP_CFD_UNSUPPORTED | `cfd` on a plate loop, secondary loop or curve pump, before any solve | Critical | Critical | E19.b3 |
-| CFD_REGIME_LAMINAR_MARGIN (proposed name) | gate Reynolds number above 2,000 and up to 2,300 (laminar by the 1-D limits, but without margin for turns) | Critical | `flow.status` Refused | E19.b4 |
-| CFD_REGIME_TRANSITIONAL | gate Reynolds number above 2,300 and up to 4,000 (permanent for steady models) | Critical | `flow.status` Refused | E19.b3, E19.b4 |
+| CFD_REGIME_LAMINAR_MARGIN | gate Reynolds number above 2,000 and up to 2,300 (laminar by the 1-D limits, but without margin for turns) | Critical | `flow.status` Refused | E19.b4 |
+| CFD_REGIME_TRANSITIONAL | gate Reynolds number above 2,300 and up to 4,000 (temporary for steady models, D-E19-1) | Critical | `flow.status` Refused | E19.b3, E19.b4 |
 | CFD_REGIME_TURBULENT | gate Reynolds number above 4,000 | Critical | `flow.status` Refused | E19.b4 |
 | CFD_RESOLUTION_LOW | fewer than 8 cells across the short side | Critical | `flow.status` Refused | E19.b4 |
-| CFD_RESOLUTION_MARGINAL (proposed name) | 8 to 11 cells across the short side | Warning | note | E19.b4 |
+| CFD_RESOLUTION_MARGINAL | 8 to 11 cells across the short side | Warning | note | E19.b4 |
+| CFD_FLUID_CELLS_EXCEEDED (proposed name) | more fluid cells than the fluid-cell admission cap (D-E19-19) | Critical | `flow.status` Refused | E19.b4 |
 | CFD_PORT_UNRESOLVED | the port-face rule of D-E19-9 fails | Critical | `flow.status` Refused | E19.b4 |
 | CFD_UNSTEADY_SUSPECTED | the momentum solve stalls or oscillates over the monitor window | Critical | `flow.status` NotConverged | E19.d1 |
 | CFD_NOT_CONVERGED | the momentum or energy solve reaches its cap | Critical | `flow.status` NotConverged | E19.d1 |
@@ -618,8 +625,8 @@ The three Reynolds-number codes name the largest admissible mass flow at the run
 **Build machine.** Linux aarch64 with the `dev-linux-gcc` preset (CoolProp on, build directory
 `native/build/dev-linux-gcc`), as in E18. It is the Linux build that [CLAUDE.md](../CLAUDE.md)
 describes under "Native on Linux"; the owner's Windows machine is the other supported build. The
-native ctest baseline at `b4f1046` was not run for this draft; the adopting session
-records it in the status table before α (see [Not verified](#not-verified)).
+native ctest baseline at `b4f1046` has not been run, at adoption either. It is recorded in the
+status table on the build machine before α's first measurement (see [Not verified](#not-verified)).
 
 **Gates of record.** The native ctest battery gates every E19 change, run locally. Cloud CI is not
 dispatched and `npm install` is never run. E19 touches no file under `native/shaders/**` or
@@ -631,10 +638,9 @@ under `src/` changes. A change under `validation/`, which both trees read, also 
 test counts that directory and expects 48 cases (`src/engine/validation/goldens.test.ts:66-72`).
 CFD fixture inputs are native fixtures under `native/tests/fixtures/`. The CFD self-golden's
 expected file is additive under a new `validation/golden/expected/native-sp-cfd/` (beside the 2D.5
-precedent `native-sp/`), so the steps that add it run both batteries; if the owner prefers fewer
-`validation/` changes, it lives under `native/tests/fixtures/` instead (D-E19-18), and κ's report
-under `validation/reports/` still runs both batteries. `validation/` changes stay additive within the
-epic, except for the deviation D-E19-18 proposes: an expected file that E19 itself minted may be
+precedent `native-sp/`), so the steps that add it run both batteries; the owner chose this
+location on 2026-12-08 (D-E19-18). `validation/` changes stay additive within the epic, except for
+the deviation D-E19-18 records as accepted: an expected file that E19 itself minted may be
 regenerated inside E19 when the E19 constant is bumped.
 
 **Byte pins.** Native byte pins first minted on Linux aarch64 are listed for confirmation on the
@@ -703,7 +709,7 @@ sets it; `flow` carries its own version. A step that changes CFD output bumps th
 (an E19-F1 row) and regenerates the CFD golden in the same commit, by delete and `--gen` as E18 2D.8
 did for `native-sp/plate-sp-waterblock.json`.
 
-**Branches and pull requests (proposed).** One pull request per work item from a branch named
+**Branches and pull requests.** One pull request per work item from a branch named
 `agent/e19/<item-id-lowercase>-<short-slug>`, for example `agent/e19/e19.b2-cfd-persistence`, into
 an integration branch `agent/e19-integration`. Nothing merges to main without the owner. An agent
 changes only the files its item names, stops and reports when the kickoff and the code disagree,
@@ -719,8 +725,8 @@ close-out amendment and phase-wide review always come last and cover every miles
 
 ## Decisions of record
 
-None of these decisions is accepted. "Outstanding for the owner" means the owner rules on it before
-or at adoption, or, where its status says so, at a named gate. "Proposed" means it is adopted with the kickoff unless the owner amends it. A
+The owner ruled on these decisions on 2026-12-08, at adoption. Each Status line gives the ruling; a
+part marked open is ruled at the gate it names. A
 step builds what its decision says; an agent whose step needs an answer this document does not give
 stops and reports.
 
@@ -731,10 +737,12 @@ stops and reports.
   temperature, re-checked after the solve at each bore's outflow mixing-cup temperature; at least 8
   cells across the short side; and a steady-convergence refusal as a backstop. A gate Reynolds
   number above 2,000 and up to 2,300 (laminar by the 1-D limits, but without margin for turns) is
-  refused with CFD_REGIME_LAMINAR_MARGIN (proposed name), above 2,300 and up to 4,000 with
-  CFD_REGIME_TRANSITIONAL, and above 4,000 with CFD_REGIME_TURBULENT; the last two are permanent for
-  steady models, and all three messages name the largest admissible mass flow. The SST estimate tier
-  (R-T1) would be a separately adopted later phase, decided on κ's measured laminar turn-loss share.
+  refused with CFD_REGIME_LAMINAR_MARGIN, above 2,300 and up to 4,000 with
+  CFD_REGIME_TRANSITIONAL, and above 4,000 with CFD_REGIME_TURBULENT; the last two refusals are
+  temporary for steady models, and all three messages name the largest admissible mass flow. The
+  turbulent refusal stands until a separately adopted later phase admits turbulent flow: the SST
+  estimate tier (R-T1), decided on κ's measured laminar turn-loss share. The transitional refusal
+  stands until a phase admits that band; none is proposed (R-X is not offered).
   As shipped, R-L1 admits only the generated parallel plate. Every other shipped single-phase
   default is refused at its shipped flow, and the serpentine is reached only at 2 to 4 g/s (10 to
   20 % of the shipped 0.02 kg/s).
@@ -749,7 +757,8 @@ stops and reports.
   margin for turns. Ranges are the synthesis pass; all three passes are in [Regime
   options](#regime-options).
 - Blocks: β (admission codes), every later milestone, the amendment text.
-- Status: Outstanding for the owner.
+- Status: Ruled 2026-12-08: R-L1. In the owner's wording, the transitional and turbulent refusals
+  are temporary, not permanent.
 
 ### D-E19-2 — Positioning on the fidelity ladder, and adoption
 
@@ -762,7 +771,7 @@ stops and reports.
   misread the moat.
 - Alternatives: fold E19 into F2; keep it off the ladder as a tool feature.
 - Blocks: adoption, and so every milestone.
-- Status: Outstanding for the owner.
+- Status: Ruled 2026-12-08: adopted, with the drafted amendment text and the rulings filled in.
 
 ### D-E19-3 — Admission thresholds
 
@@ -793,7 +802,8 @@ stops and reports.
   refuse below 12 cells, which needs 1/3 mm and a solid-cap override (about 1.05 million cells) on
   the generated plates.
 - Blocks: E19.b4, E19.k1.
-- Status: Outstanding for the owner, ruled at gate α (a condition of closing it).
+- Status: Open; the owner rules on it at gate α (a condition of closing the gate). The fluid-cell
+  admission cap is a separate decision, D-E19-19.
 
 ### D-E19-4 — Shipped template default flows
 
@@ -810,7 +820,7 @@ stops and reports.
   E17 and E18 baselines.
 - Alternatives: R-D (+3 to 6 ED).
 - Blocks: E19.b4 (refusal text), E19.k1 (examples).
-- Status: Outstanding for the owner.
+- Status: Ruled 2026-12-08: keep every shipped default flow and load.
 
 ### D-E19-5 — Diagnostic and Coupled modes, landing in value order
 
@@ -828,7 +838,7 @@ stops and reports.
 - Alternatives: Coupled only (a smaller contract, later value); Diagnostic only (does not meet the
   CHT direction).
 - Blocks: E19.b1, δ, η, θ.
-- Status: Outstanding for the owner.
+- Status: Ruled 2026-12-08: both modes, Diagnostic landing first.
 
 ### D-E19-6 — Numerical method and pressure-velocity coupling
 
@@ -848,7 +858,8 @@ stops and reports.
   `O(Ma^2)` density error on long paths, a thermal variant is infeasible here, and it gives no exact
   face fluxes for the ledgers).
 - Blocks: γ, δ.
-- Status: Proposed.
+- Status: Adopted as proposed (2026-12-08). The projection or SIMPLEC choice and the Poisson
+  contingency are made at gate α.
 
 ### D-E19-7 — Conjugate seam
 
@@ -873,7 +884,8 @@ stops and reports.
   conductance by `\frac{k_f}{k_s}` (about 0.16 % on copper, about 4 % on stainless, about 300 % on a
   0.2 W/(m K) polymer); a monolithic solve from the start.
 - Blocks: E19.a3, η, θ.
-- Status: Proposed.
+- Status: Adopted as proposed (2026-12-08). The monolithic contingency is decided at gate α or θ, as
+  stated above.
 
 ### D-E19-8 — Dispatch and code placement
 
@@ -899,7 +911,7 @@ stops and reports.
   proven by the goldens (+2 to 4 ED); a dispatch into a new translation unit with the body
   untouched, rejected as infeasible for the reason above.
 - Blocks: E19.d2, E19.t1.
-- Status: Proposed.
+- Status: Adopted as proposed (2026-12-08).
 
 ### D-E19-9 — Port faces and boundary conditions
 
@@ -921,17 +933,17 @@ stops and reports.
 - Rationale: every shipped cavity is closed (`cold_plate_generator.cpp:557-562`; the preset's caps
   sit inside its 1.5 to 4 mm inlet band). The rule reproduces TW-R's end-face inflow and stays
   robust when the eight-pass serpentine puts both bands at `x = 5` mm.
-- Proposed deviation (to be recorded as "Recorded, accepted: ..." if adopted): the 1-D path gives
-  inlet-port walls the developed h (`singlePhase/couple.cpp:296-304`); the CFD path makes the two
-  cap faces adiabatic. Both caps together are about 2.8 % of a TW-R bore's wetted area.
+- Recorded, accepted (2026-12-08): the 1-D path gives inlet-port walls the developed h
+  (`singlePhase/couple.cpp:296-304`); the CFD path makes the two cap faces, the inlet cap and the
+  outlet cap, adiabatic. Both caps together are about 2.8 % of a TW-R bore's wetted area.
 - Alternatives: remove the caps from the Robin set; a distributed mass source over the band cells; a
   plenum model.
 - Blocks: E19.b4.
-- Status: Proposed.
+- Status: Adopted as proposed, with its deviation accepted (2026-12-08).
 
 ### D-E19-10 — Which pressure drop the plate publishes
 
-- Decision: (recommended) `ChannelResult.dP` is the resolved core drop plus the modelled port terms.
+- Decision: `ChannelResult.dP` is the resolved core drop plus the modelled port terms.
   The core drop is the area-mean static pressure on the inflow faces minus that on the outflow
   faces; it includes friction, development and turns. The port terms are the same still-plenum terms
   the 1-D march charges (`K_{in}` 0.5 and `K_{out}` 1.0 on the channel mass flux `G_c`,
@@ -955,7 +967,8 @@ stops and reports.
   rejected because it overloads a field that the pressure-drop split row of the results panel (E18
   step 2D.7) displays.
 - Blocks: E19.t2, E19.z4.
-- Status: Outstanding for the owner.
+- Status: Ruled 2026-12-08: the resolved core drop plus the modelled port terms, with the parts
+  shown separately. Loops keep the 1-D drop in E19.
 
 ### D-E19-11 — Where the flow may run, and the energy-only reuse milestone
 
@@ -967,7 +980,7 @@ stops and reports.
   1-D split, run once with the seed duty before the momentum hoist and before the bootstrap
   evaluation (D-E19-8), which fixes the per-bore mass flow for the run; it never becomes `2N` flow
   solves (the split caps at 12 iterations, `singlePhase/flowSplit.cpp:26`). Strict Picard and TEC are
-  allowed with energy only per evaluation. Recommended: include ι (FlowFieldCache with TEC,
+  allowed with energy only per evaluation. Ruled: include ι (FlowFieldCache with TEC,
   transient and solve-for as energy-only consumers), which can be separated without touching other
   milestones (R-L0).
 - Rationale: a curve pump runs exactly 40 probes (`secondary_loop.cpp:89`), and a transient re-runs
@@ -977,7 +990,7 @@ stops and reports.
 - Alternatives: refuse TEC, transient and solve-for for all of E19 (R-L0); admit curve pumps now (up
   to `40 \times 20` momentum solves); the R-L2 loop route later.
 - Blocks: E19.b3, ι.
-- Status: Outstanding for the owner.
+- Status: Ruled 2026-12-08: include ι. It lands last, so a later ruling can still defer it.
 
 ### D-E19-12 — Properties and buoyancy
 
@@ -1009,7 +1022,8 @@ stops and reports.
   lagged `\mu(T)` in E19 (+6 to 10 ED; loses the cache); a gravity vector with a Boussinesq term (+4
   to 8 ED; cannot be validated against the twin).
 - Blocks: E19.h1, θ, ι.
-- Status: Outstanding for the owner.
+- Status: Ruled 2026-12-08: accepted, together with the constant-property TW-R02 repeat of
+  D-E19-17, which separates solver error from the frozen-viscosity difference.
 
 ### D-E19-13 — Result, stamp and golden shape
 
@@ -1026,7 +1040,7 @@ stops and reports.
 - Alternatives: a tenth `ResultProvenance` member (moves the pin and both adapters); full-field JSON
   (about 150 MB at the caps).
 - Blocks: E19.b1, ε.
-- Status: Proposed.
+- Status: Adopted as proposed (2026-12-08).
 
 ### D-E19-14 — Value case
 
@@ -1041,7 +1055,10 @@ stops and reports.
   value, and boiling onset at 200 W); a 1 g/s flow step at 200 W (a 48 K bulk rise and a viscosity ratio
   near 0.45, rejected).
 - Blocks: E19.a4, κ.
-- Status: Outstanding for the owner.
+- Status: Ruled 2026-12-08, provisionally: VC-1 as decided, its results labelled "shown, not
+  validated". The published flow step is confirmed at gate α from E19.a4's steadiness map. VC-1
+  shows turn losses at low flow; it does not correct the shipped 0.02 kg/s serpentine, whose 1-D
+  pressure drop stays a lower bound.
 
 ### D-E19-15 — Tier semantics and gate cadence
 
@@ -1056,7 +1073,8 @@ stops and reports.
   1.5 ED; E18's pattern keeps one phase-wide review and the β absent-path proof, so the saving is
   part of that).
 - Blocks: every milestone.
-- Status: Outstanding for the owner.
+- Status: Ruled 2026-12-08: as decided, one [F] gate preceded by an adversarial review at every
+  milestone.
 
 ### D-E19-16 — Runtime and memory envelope for VC-1
 
@@ -1067,7 +1085,10 @@ stops and reports.
 - Alternatives: the 45 s and 512 MiB repeat budget of the waterblock preset (E18 spec 2D, acceptance
   test 10), likely too tight on CPU; accept batch runs that take minutes.
 - Blocks: gate α, κ.
-- Status: Outstanding for the owner, ruled at gate α (a condition of closing it).
+- Status: Open; the owner rules on the envelope, run time and memory, at gate α (a condition of
+  closing the gate). On 2026-12-08 the owner accepted a memory budget of up to 24 GB for the default
+  voxel caps (the PLAN-v2 cap amendment of that date); that is a ceiling, and the proposed 512 MiB
+  stays the VC-1 figure until gate α.
 
 ### D-E19-17 — Additions to the ANSYS twin sheet before it is sent
 
@@ -1079,7 +1100,9 @@ stops and reports.
   `R_{jc}`, with property variation confounding the comparison.
 - Alternatives: send the sheet as drafted.
 - Blocks: nothing in E19 (the validation track only).
-- Status: Outstanding for the owner.
+- Status: Ruled 2026-12-08: ask for the additions, attached to TW-R02, whose inlet matches E19's. If
+  the twin's solver time is short, keep at least the constant-property TW-R02 repeat. The live twin
+  sheet has not been edited yet.
 
 ### D-E19-18 — Cross-platform byte policy and location of the new goldens
 
@@ -1088,10 +1111,9 @@ stops and reports.
   owner chooses between a per-platform pin and the `CRYO_GOLDEN_BYTE_REFERENCE` tolerance tier.
   Never re-mint on Windows. Golden inputs live under `native/tests/fixtures/`; each expected file
   goes additively under `validation/golden/expected/native-sp-cfd/`, one file per case, and its
-  steps run both batteries. Proposed deviation (to be recorded as "Recorded, accepted: ..." if
-  adopted): an expected file that E19 itself minted under
-  `validation/golden/expected/native-sp-cfd/` may be regenerated inside E19 when the E19 constant is
-  bumped (first at E19.h2); no file that predates E19 changes.
+  steps run both batteries. Recorded, accepted (2026-12-08): an expected file that E19 itself
+  minted under `validation/golden/expected/native-sp-cfd/` may be regenerated inside E19 when the
+  E19 constant is bumped (first at E19.h2); no file that predates E19 changes.
 - Rationale: matches E18's practice for native pins minted on this machine; keeps the frozen web
   case count intact. Diagnostic rung (ii) changes the bytes of the rung (i) golden minted at ε, so
   without the deviation `validation/` would not stay additive.
@@ -1099,7 +1121,24 @@ stops and reports.
   `native/tests/fixtures/` until gate κ, so fewer `validation/` files change and no deviation is
   needed (κ's report under `validation/reports/` still runs both batteries).
 - Blocks: E19.e3, E19.h2, E19.t4.
-- Status: Outstanding for the owner.
+- Status: Ruled 2026-12-08: expected files under `validation/golden/expected/native-sp-cfd/`, with
+  the deviation accepted. If a platform splits, the choice between a per-platform pin and the
+  tolerance tier stays the owner's; the same choice is already pending for three existing pins
+  outside E19.
+
+### D-E19-19 — Fluid-cell admission cap
+
+- Decision: refuse a CFD run whose fluid domain has more cells than a fluid-cell admission cap, with
+  CFD_FLUID_CELLS_EXCEEDED (proposed name): Critical in Coupled mode, `flow.status` Refused in
+  Diagnostic mode, evaluated in β's admission beside the resolution check (E19.b4). The cap is sized
+  at gate α from the measured run time per fluid cell. Until then the placeholder is 0.6 to 1
+  million fluid cells, which admits the 1/4 mm serpentine (587,776 fluid cells, derived).
+- Rationale: the owner's ruling of 2026-12-08 raises the default solid and total voxel caps, in a
+  separate change before E19 (the PLAN-v2 amendment of that date). Under a 10 million total cap
+  nothing else limits the fluid domain, and a large one could run for hours on CPU.
+- Alternatives: no fluid cap, relying on the total cap; a value fixed now, before α's measurements.
+- Blocks: E19.b4.
+- Status: Ruled 2026-12-08 that the cap exists. Its value and the code name are ruled at gate α.
 
 ## Milestones
 
@@ -1110,15 +1149,13 @@ adversarial review that precedes it is closed, with findings fixed or recorded. 
 ends with the milestone's ED from the three sizing passes. Nothing below is built; every box is
 open.
 
-α starts after adoption, because the status table it writes to is created on adoption. If the owner
-wants α's measurements before deciding on adoption, the owner can authorise α as a pre-adoption
-spike; its evidence then goes into a revision of this draft (see
-[Outstanding for the owner](#outstanding-for-the-owner)).
+α starts after adoption, because the status table it writes to is created on adoption. The owner
+adopted E19 and authorised α as a spike on 2026-12-08; α has not started.
 
 ### α — Spike and measured baseline (nothing merged into the libraries)
 
 - [ ] [O] E19.a1 — Prototype — a test-only target, not under `native/libs`: a MAC projection and a minimal BiCGStab on fluid masks cut from the generated parallel plate and the serpentine at 0.5, 1/3 and 1/4 mm (1/4 mm with both the total and the solid cap override); a fluid-energy prototype with a Robin exchange loop against the real `ConductionBackend`, which E19.a3 needs, with no outer cap so that counts above 30 are observable; a SIMPLEC `p'` variant on one straight bore. Tests: command evidence only; nothing merged. Needs: adoption (or the owner's authorisation of a pre-adoption spike).
-- [ ] [O] E19.a2 — Cost measurements — on Linux aarch64, and on the owner's Windows machine where available: pseudo-steps to steady; Jacobi-PCG iterations per Poisson solve, cold and warm, against the derived 2,006 on the serpentine path; BiCGStab iterations; wall time and peak RSS. Decide whether the coarse-correction or multigrid contingency is needed. Tests: rows with commands in the status table. Needs: E19.a1.
+- [ ] [O] E19.a2 — Cost measurements — on Linux aarch64, and on the owner's Windows machine where available: pseudo-steps to steady; Jacobi-PCG iterations per Poisson solve, cold and warm, against the derived 2,006 on the serpentine path; BiCGStab iterations; wall time and peak RSS. Decide whether the coarse-correction or multigrid contingency is needed. A repeat-run byte check: every prototype run above 600,000 cells is repeated ten times, at one thread and at the default thread count, and its outputs are compared byte for byte, because run-to-run variation recorded at 1.84 million cells has no recorded fix (PLAN-v2.md:927-935); a difference is recorded and reported to the owner, never toleranced. Tests: rows with commands in the status table. Needs: E19.a1.
 - [ ] [O] E19.a3 — Seam measurement — outer-iteration counts of the partitioned exact-conductance seam at the lowest flow step (2 g/s) and the finest `\Delta x` (0.25 mm), on copper and on a low-conductivity solid (about 15 W/(m K)), with and without fluid-temperature under-relaxation, against the strict outer cap of 30 (`singlePhase/couple.cpp:336`). Tests: recorded counts and measured contraction factors; a count above 30 triggers the D-E19-7 contingency decision. Needs: E19.a1.
 - [ ] [O] E19.a4 — Steadiness map — the serpentine turns at 2, 3, 4 and 5 g/s. With `\rho` and `\mu` frozen at `T_{in}` and no buoyancy the flow field does not depend on power, so the 100 and 200 W axis only moves the admission gate temperature; it is computed, not re-solved. Every flow step that stalls is re-run with pure first-order upwind (no deferred correction); a flow step that is steady under upwind but stalls with the limiter is recorded as a numerical stall, not CFD_UNSTEADY_SUSPECTED. Record the highest steady flow step, which fixes VC-1's published point. Tests: the recorded map. Needs: E19.a1.
 - [ ] [F] E19.a5 — Re-baseline and review — adversarial review of the measurements; amend the ED table and the threshold and envelope proposals (D-E19-3, D-E19-16) from the evidence, each change recorded as "Recorded, accepted: ..."; price the items no pass priced (listed at the top of this document); draft the first status-table rows. Tests: review findings recorded. Needs: E19.a2 to E19.a4.
@@ -1135,9 +1172,9 @@ prototype.
 ### β — Opt-in contract, admission, refusals and port faces (no physics)
 
 - [ ] [O] E19.b1 — Contract types — `ChannelCfdSpec` {`schemaVersion`, `mode` (Diagnostic or Coupled), `inletProfile` (Plug, or Developed for verification only), optional caps} and a trailing `std::optional<ChannelCfdSpec> cfd{}` after `inletTemperature` in `ChannelFlowSpec` (`libs/core/include/cryo/types.hpp:1076-1096`). It is not a `ChannelPhase`, so the phase switches stay untouched. `PlateFlowField` declared with its members (listed under E19.e1), not populated and not yet a member of `PlateSimResult`. The single definition of `E19_SP_CFD_ENGINE_VERSION` and its `knownEngineVersions` entry. Writes the E19 "(NO BUMP)" entry after the last entry in the `types.hpp` movement ledger (`types.hpp:397-407`). E19-F1 rows. Tests: `export_stamp_test` (the list has no duplicates; the 9-member pin is unchanged); the registry test. Needs: D-E19-1, D-E19-5, D-E19-13.
-- [ ] [O] E19.b2 — JSON, persistence and the user mutator — `writeOpt`/`readOpt` in `to_json`/`from_json` of `ChannelFlowSpec` (`libs/core/src/json_adapters.cpp:681-710`, absent key means `nullopt`, never null); `PlateChannelsUI` (`libs/app/include/cryo/app/app_state.hpp:142`; a trailing `cfd` after `fluid`, `:179`); `channelsToOjson` (`libs/app/src/app_state.cpp:153`), present only when set, which is the only edit the plate key needs, because `copyPlateAuthoring` (`:883`) copies `channels` whole (`:892`) and `plateSectionToOjson` (`:602`) writes it through `channelsToOjson` (`:806`); `ChannelsUIView` (`libs/core/src/design_file.hpp:107`) and its parse; design load and `effectiveChannelSpec`; the single-phase lowering in `libs/plate/src/design_lower.cpp:436-458`; the document patch (`libs/app/src/plate_document_patch.cpp:466-471`); an `AppState` mutator that sets or clears `cfd`, calls `markUserEdit` with a step label (proposed "Edit resolved flow") inside `beginDocumentEdit` to `commitDocumentEdit`, and calls `markPlateInputChanged`. E19-F1 rows. Tests: JSON round-trip with `cfd` absent and present; a `document_revision_test` row that makes the edit inside a transaction and checks `documentDirty()` and `canUndo()`; a pinned plate fingerprint without `cfd` unchanged and one with `cfd` different. Needs: E19.b1.
-- [ ] [O] E19.b3 — Refusal arms — refuse Adaptive (`adaptivePlateCapabilityIssue`, `libs/plate/src/adaptive_plate.cpp:480`); any phase other than SinglePhase; until ι, TEC, transient (beside TRANSIENT_UNSUPPORTED_MODE, `libs/plate/src/transient.cpp:163-172`) and solve-for (`libs/plate/src/simulate.cpp:635`); loops, in `LoopRun::validate` (`plate_loop.cpp:120-122`) and `validateSecondary` (`secondary_loop.cpp:156`), plus the defensive check in the couple; the permanent CFD_REGIME_TRANSITIONAL. Register every code in the table "Codes E19 registers" (Numerical method) in `libs/core/src/warnings_registry.cpp`, with the severities given there; `singlePhase/warnings.cpp` already hosts a native-only code (`warnings_registry.cpp:253`). Tests: one ctest per refusal arm; a loop refusal with `plateSolves` 0; the registry test. Needs: E19.b1, the owner's approval of the proposed code names.
-- [ ] [O] E19.b4 — Admission, port faces and dormant wiring — gate temperature and per-bin Reynolds number (CFD_REGIME_LAMINAR_MARGIN, CFD_REGIME_TRANSITIONAL, CFD_REGIME_TURBULENT), cells across (CFD_RESOLUTION_LOW, CFD_RESOLUTION_MARGINAL), port-face derivation (D-E19-9, CFD_PORT_UNRESOLVED), messages that name the largest admissible mass flow. Byte-neutral wiring in `simulate.cpp`: the `cancelled` hook is passed whenever `cfd` is present (today only with a TEC, `simulate.cpp:301-304`); the TEC failure arm that returns a grid result (`:366-369`) and the missing-table branch (`:370-377`) are extended to Coupled `cfd`. Audit every consumer of `ChannelResult.h` for NaN. Tests: the parallel plate selects exactly the `x = 5` and `x = 75` mm caps; the eight-pass serpentine selects both caps at `x = 5` mm; the waterblock preset selects `x = 2` mm; a mid-bore box and a snapped sphere refuse; golden plate-sp-waterblock gets CFD_RESOLUTION_LOW; the waterblock preset at 0.02 kg/s refuses (hand check: Reynolds number 5,204 at 300 K); a gate Reynolds number between 2,000 and 2,300 gets CFD_REGIME_LAMINAR_MARGIN; the selected port faces are unchanged when the plate is translated or an IHS layer moves `grid.origin`. Needs: E19.b3.
+- [ ] [O] E19.b2 — JSON, persistence and the user mutator — `writeOpt`/`readOpt` in `to_json`/`from_json` of `ChannelFlowSpec` (`libs/core/src/json_adapters.cpp:681-710`, absent key means `nullopt`, never null); `PlateChannelsUI` (`libs/app/include/cryo/app/app_state.hpp:142`; a trailing `cfd` after `fluid`, `:179`); `channelsToOjson` (`libs/app/src/app_state.cpp:153`), present only when set, which is the only edit the plate key needs, because `copyPlateAuthoring` (`:883`) copies `channels` whole (`:892`) and `plateSectionToOjson` (`:602`) writes it through `channelsToOjson` (`:806`); `ChannelsUIView` (`libs/core/src/design_file.hpp:107`) and its parse; design load and `effectiveChannelSpec`; the single-phase lowering in `libs/plate/src/design_lower.cpp:436-458`; the document patch (`libs/app/src/plate_document_patch.cpp:466-471`); an `AppState` mutator that sets or clears `cfd`, calls `markUserEdit` with a step label ("Edit resolved flow", approved 2026-12-08) inside `beginDocumentEdit` to `commitDocumentEdit`, and calls `markPlateInputChanged`. E19-F1 rows. Tests: JSON round-trip with `cfd` absent and present; a `document_revision_test` row that makes the edit inside a transaction and checks `documentDirty()` and `canUndo()`; a pinned plate fingerprint without `cfd` unchanged and one with `cfd` different. Needs: E19.b1.
+- [ ] [O] E19.b3 — Refusal arms — refuse Adaptive with CFD_ADAPTIVE_UNSUPPORTED from its own raising site, because a refusal returned through `adaptivePlateCapabilityIssue` (`libs/plate/src/adaptive_plate.cpp:480`) is raised as E16_ADAPTIVE_UNAVAILABLE (`:561`); any phase other than SinglePhase; until ι, TEC, transient (beside TRANSIENT_UNSUPPORTED_MODE, `libs/plate/src/transient.cpp:163-172`) and solve-for (`libs/plate/src/simulate.cpp:635`); loops, in `LoopRun::validate` (`plate_loop.cpp:120-122`) and `validateSecondary` (`secondary_loop.cpp:156`), plus the defensive check in the couple; the temporary CFD_REGIME_TRANSITIONAL refusal. Register every code in the table "Codes E19 registers" (Numerical method) in `libs/core/src/warnings_registry.cpp`, with the severities given there; `singlePhase/warnings.cpp` already hosts a native-only code (`warnings_registry.cpp:253`). Tests: one ctest per refusal arm; a loop refusal with `plateSolves` 0; the registry test. Needs: E19.b1. Four of the code names were approved on 2026-12-08; CFD_FLUID_CELLS_EXCEEDED, which E19.b4 raises, waits for gate α.
+- [ ] [O] E19.b4 — Admission, port faces and dormant wiring — gate temperature and per-bin Reynolds number (CFD_REGIME_LAMINAR_MARGIN, CFD_REGIME_TRANSITIONAL, CFD_REGIME_TURBULENT), cells across (CFD_RESOLUTION_LOW, CFD_RESOLUTION_MARGINAL), the fluid-cell admission cap (D-E19-19, CFD_FLUID_CELLS_EXCEEDED once its name is approved), port-face derivation (D-E19-9, CFD_PORT_UNRESOLVED), messages that name the largest admissible mass flow. Byte-neutral wiring in `simulate.cpp`: the `cancelled` hook is passed whenever `cfd` is present (today only with a TEC, `simulate.cpp:301-304`); the TEC failure arm that returns a grid result (`:366-369`) and the missing-table branch (`:370-377`) are extended to Coupled `cfd`. Audit every consumer of `ChannelResult.h` for NaN. Tests: the parallel plate selects exactly the `x = 5` and `x = 75` mm caps; the eight-pass serpentine selects both caps at `x = 5` mm; the waterblock preset selects `x = 2` mm; a mid-bore box and a snapped sphere refuse; golden plate-sp-waterblock gets CFD_RESOLUTION_LOW; the waterblock preset at 0.02 kg/s refuses (hand check: Reynolds number 5,204 at 300 K); a gate Reynolds number between 2,000 and 2,300 gets CFD_REGIME_LAMINAR_MARGIN; a fluid domain one cell over the cap is refused and one at the cap is admitted; the selected port faces are unchanged when the plate is translated or an IHS layer moves `grid.origin`. Needs: E19.b3.
 - [ ] [F] E19.b5 — Contract review and absent-path proof — review the contract-header diffs; adversarial review of the "(NO BUMP)" ledger entry beside the existing ones in `types.hpp` and of the dump-SHA matrix over every committed fixture and self-golden (phase x TEC x transient x loop x backend, `cfd` absent). Tests: dump-SHA matrix and submission fingerprints unchanged. Needs: E19.b1 to E19.b4.
 
 Gate β ([F]): with `cfd` absent, every native golden, the dump-SHA matrix and the fingerprints are
@@ -1257,8 +1294,9 @@ Both sizers price higher: the 1/4 mm serpentine is 3,072,000 total cells, over t
 with about 588,000 fluid cells (587,776, derived), and the 5 % GCI gate on turn flow carries retry
 risk. The bottom-up
 pass judges the Poisson contingency likely for the 1/4 mm level and suggests limiting G9 to 1/2 and
-1/3 mm, which would break the three-level rule of G9; that choice is the owner's (see [Outstanding
-for the owner](#outstanding-for-the-owner)).
+1/3 mm, which would break the three-level rule of G9. The owner kept the 1/4 mm level on
+2026-12-08, with the default caps raised by a separate change before E19 (the PLAN-v2 amendment of
+that date); until that change lands, 1/4 mm needs both cap overrides.
 
 ## Validation track
 
@@ -1426,43 +1464,45 @@ No rows yet: nothing in E19 is built.
 
 ## Outstanding for the owner
 
-- Decide whether to adopt E19, and approve or amend the amendment text in the appendix (D-E19-2).
-- Decide D-E19-1, the regime scope. Recommendation: R-L1.
-- Decide whether α may run as a pre-adoption spike, with its evidence written into a revision of
-  this draft, or only after adoption.
-- At gate α, rule on the D-E19-3 thresholds (Reynolds number 2,000 at the gate temperature;
-  refuse below 8 cells, warn below 12) and the D-E19-16 envelope, and on each contingency
-  (monolithic seam, Poisson coarse correction or multigrid).
-- At gate θ, decide whether the monolithic seam contingency applies (a Coupled run on TW-R or VC-1
-  that does not converge within 30 outer iterations). For κ's 1/4 mm grid level, decide whether to
-  re-open the Poisson contingency.
-- Accept or reject the D-E19-9 deviation: the CFD path makes the two inlet-port cap faces adiabatic
-  where the 1-D path gives them the developed h (about 2.8 % of a TW-R bore's wetted area).
-- Decide D-E19-4 (keep the shipped default flows) and D-E19-14 (the VC-1 ladder at 100 W; VC-2
-  deferred).
-- Decide D-E19-5 (Diagnostic and Coupled modes) and D-E19-15 (per-milestone [F] gates, or E18's
-  single phase-wide review).
-- Decide D-E19-10, the published pressure drop: core plus modelled ports, or core only.
-- Decide D-E19-11: include ι in E19, or defer it and take R-L0.
-- Decide D-E19-12: the second table, frozen viscosity, and no gravity input.
-- Decide D-E19-17, the twin-sheet additions, before the sheet is sent.
-- Decide the G9 levels: keep 1/4 mm (both cap overrides, likely the Poisson contingency) or limit
-  the study to 1/2 and 1/3 mm, which leaves G9 with two levels and below its own three-level rule.
-- Choose where the CFD self-golden's expected files live (D-E19-18): under `validation/` (both
-  batteries run) or under `native/tests/fixtures/` until κ. Accept or reject the D-E19-18 deviation
-  (expected files that E19 minted may be regenerated by delete and `--gen` when the E19 constant
-  bumps, first at E19.h2).
-- Approve the user-visible label of the opt-in control (proposed "Resolved flow"), its mode names
-  (Off, Diagnostic, Coupled) and the undo step label (proposed "Edit resolved flow").
-- Approve the four proposed warning code names (CFD_ADAPTIVE_UNSUPPORTED, CFD_PHASE_UNSUPPORTED,
-  CFD_REGIME_LAMINAR_MARGIN, CFD_RESOLUTION_MARGINAL; see the codes table under Numerical method).
-- On adoption, reconcile the records that read as "no CFD" without the word two-phase: README.md:46,
-  PLAN-v2.md:1229 and reference-case-ansys-twin.md:37 (the last stays true until δ lands a
-  Diagnostic flow field).
+Ruled on 2026-12-08 and recorded in the adoption amendment in PLAN-v2.md:
+
+- E19 adopted (D-E19-2), and α authorised as a spike that merges nothing.
+- D-E19-1: R-L1, with the transitional and turbulent refusals temporary.
+- D-E19-4, D-E19-5, D-E19-10, D-E19-11 (ι included), D-E19-12, D-E19-14 (provisionally),
+  D-E19-15, D-E19-17 and D-E19-18 with its deviation, each as its Status line gives it.
+- D-E19-6 to D-E19-9 and D-E19-13 as proposed, with the D-E19-9 deviation (the inlet and outlet
+  cap faces adiabatic).
+- A fluid-cell admission cap (D-E19-19). A memory budget of up to 24 GB for the default voxel caps,
+  a ceiling that the D-E19-16 envelope sits under.
+- G9 keeps its 1/4 mm level. The default voxel caps rise to 5,000,000 solid and 10,000,000 total
+  cells, in a separate change before E19 (its own PLAN-v2 amendment of the same date).
+- The control label "Resolved flow", the saved mode values Off, Diagnostic and Coupled, the undo
+  step label "Edit resolved flow", and the four code names first proposed.
+- The records reconciled on adoption: README.md:46, SCOPE-STATUS.md and PLAN-v2.md.
+
+Still open:
+
+- At gate α: the D-E19-3 thresholds (Reynolds number 2,000 at the gate temperature; refuse below 8
+  cells, warn below 12), the D-E19-16 envelope (run time and memory), the value of the fluid-cell
+  cap and the name CFD_FLUID_CELLS_EXCEEDED (D-E19-19), the published VC-1 flow step (D-E19-14),
+  and each contingency (monolithic seam, Poisson coarse correction or multigrid).
+- At gate θ, whether the monolithic seam contingency applies (a Coupled run on TW-R or VC-1 that
+  does not converge within 30 outer iterations). For κ's 1/4 mm grid level, whether to re-open the
+  Poisson contingency.
+- The D-E19-17 additions are ruled but not yet made in the live twin sheet, which is outside this
+  repository.
 - Confirm on the Windows build every byte pin first minted on Linux aarch64 (D-E19-18); do not
-  re-mint on Windows.
-- Later, on κ's evidence, decide whether to open R-T1, the SST estimate tier, as a separate phase.
-- At gate κ, accept or reject the value case.
+  re-mint on Windows. If a platform splits, choose between a per-platform pin and the tolerance
+  tier; the same choice is already pending for three existing pins outside E19.
+- Two suggestions made at adoption that were not part of any decision and are not ruled: whether
+  the screen avoids the bare word "Coupled", which the app already uses for cycle coupling (for
+  example by adding "(laminar)" to the control label), before ζ; and whether ε and ζ share one
+  adversarial review instead of one each, which no sizing pass priced.
+- At gate κ, accept or reject the value case. Suggested at adoption, not ruled: a rejection means
+  the example and its claims do not ship and the opt-in solver stays.
+- Later, on κ's evidence, whether to open R-T1, the SST estimate tier, as a separate phase. Weigh
+  it against a cheaper 1-D turn-loss coefficient (not priced) and a turbulent twin run first.
+- When δ lands a Diagnostic flow field, reconcile reference-case-ansys-twin.md:37.
 
 ## Not verified
 
@@ -1507,58 +1547,10 @@ No rows yet: nothing in E19 is built.
   sites named in the items above were not re-read, and a citation not re-read in review may have
   drifted.
 
-## Appendix: proposed PLAN-v2 amendment text (not applied)
+## Appendix: PLAN-v2 adoption amendment
 
-Proposed text, not applied. On adoption it is appended to [PLAN-v2.md](PLAN-v2.md) with the
-adoption date, the owner's rulings in place of the bracketed notes, and the decisions that the owner
-amended changed to match. Nothing in this appendix is in PLAN-v2.md today.
-
-> ## Amendment [adoption date] — E19 adopted: resolved single-phase laminar coolant flow (F2-SP)
->
-> E19 is adopted. Its kickoff is [PLAN-E19-kickoff.md](PLAN-E19-kickoff.md) and its status table is
-> `docs/design/e19-sp-flow-field-status.md`, created today with command-verified rows. The owner
-> directed a resolved 3-D velocity field for single-phase coolant in cold-plate channels, coupled to
-> the voxel conduction solve, native only.
->
-> **The fidelity ladder.** A named rung is added beside F2 and not inside it: **F2-SP — 3-D
-> single-phase laminar CHT (opt-in, Uniform, CPU f64).** F2, the moat, stays defined as 3-D
-> conduction coupled to a 1-D two-phase flow network. F3 is restated: any two-phase or boiling CFD
-> stays a durable research boundary. For single-phase laminar flow only, this amendment supersedes
-> the statements that full CFD is not implied or promised (the E16 amendment, PLAN-v2.md:1181 and
-> :1229; PLAN-E16-kickoff.md:26 and :243). README.md:46 is to read "F3 full 3D two-phase CFD", and
-> the twin sheet's statement that the app has no 3-D flow field is updated when the Diagnostic flow
-> field (milestone δ) lands.
->
-> **Scope.** Opt-in through `channels.cfd`; absent, every result and fingerprint is byte-identical.
-> Uniform grid, single-phase liquid, CPU f64. Admission: Reynolds number at most 2,000 at the gate
-> temperature and at least 8 cells across, as proposed in D-E19-3, until the owner rules on D-E19-3
-> at gate α [replace with that ruling], and a steady-convergence backstop. As shipped, only the
-> generated parallel plate is admitted at its shipped flow; every other shipped single-phase default
-> is refused at its shipped flow, and a Reynolds-number refusal names the largest admissible mass
-> flow.
-> Refused: turbulent and transitional flow, Adaptive, loops and curve pumps, two-phase and
-> supercritical runs, and [TEC, transient and solve-for until milestone ι, or for the epic under
-> R-L0]. No shipped default changes [D-E19-4 ruling]. The web app is untouched.
->
-> **Rulings.** D-E19-1 [ruling]; D-E19-3 [ruled at gate α]; D-E19-4 [ruling]; D-E19-5 [ruling];
-> D-E19-10 [ruling]; D-E19-11 [ruling]; D-E19-12 [ruling]; D-E19-14 [ruling]; D-E19-15 [ruling];
-> D-E19-16 [ruled at gate α]; D-E19-17 [ruling]; D-E19-18 [ruling, and its deviation accepted or
-> rejected]. D-E19-6 to D-E19-9 and D-E19-13 are adopted as proposed [or as amended]; the D-E19-9
-> deviation (adiabatic cap faces) is [accepted or rejected].
->
-> **Versions and determinism.** A new constant `E19_SP_CFD_ENGINE_VERSION` has one definition in
-> `types.hpp` and is listed in `knownEngineVersions`; `E7_SP_ENGINE_VERSION` does not move.
-> Determinism rules apply unchanged: fixed-shape reductions, FP contraction off, byte identity at
-> every thread count. Byte pins minted on Linux aarch64 await confirmation on the Windows build.
->
-> **Validation basis.** Analytical anchors, closure and grid convergence only. Results with no
-> analytical anchor, the per-turn losses of the value case among them, are labelled "shown, not
-> validated". Roadmap gate 2 is unchanged and stays open.
->
-> **Scope status.** SCOPE-STATUS.md, current through 2026-10-30, is refreshed to list E19 as an
-> adopted epic and F2-SP as a rung in progress, with F3 unchanged.
-
-Proposed SCOPE-STATUS line (not applied): "**E19 resolved single-phase laminar coolant flow
-(F2-SP)** is an adopted epic ([PLAN-E19-kickoff.md](PLAN-E19-kickoff.md)): opt-in, Uniform grid,
-CPU f64, laminar admission. It is not F2 and not F3; full 3-D two-phase CFD remains a durable
-boundary."
+Applied on 2026-12-08. The text of record is the amendment "2026-12-08 — E19 adopted: resolved
+single-phase laminar coolant flow (F2-SP)" in [PLAN-v2.md](PLAN-v2.md). It is the text drafted
+here, with the owner's rulings in place of the bracketed notes. The drafted text, with its
+bracketed notes, is in this file at `7a3bb1a`. The SCOPE-STATUS line drafted here was applied the
+same day under "Current roadmap state" in [SCOPE-STATUS.md](SCOPE-STATUS.md).

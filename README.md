@@ -43,8 +43,8 @@ For engineers using the native app (`cryostudio.exe`). They also open from the a
   (coupled to physics from day one), an opt-in line-loss / refrigerant-charge model (byte-
   identical to v1 when absent), and the F0–F3 cold-plate fidelity ladder (F0 uniform-h → F1
   per-channel two-phase march → F2 coupled 3D-conduction/1D-flow-network CHT, GPU-accelerated →
-  F3 full CFD, out of scope). F-numbers (physics fidelity) are distinct from E-numbers
-  (execution epics below) despite sharing digits.
+  F3 full 3D two-phase CFD, out of scope). F-numbers (physics fidelity) are distinct from
+  E-numbers (execution epics below) despite sharing digits.
 - [`docs/PLAN-v2.md`](docs/PLAN-v2.md) — the dated planning ledger of record; per-epic kickoff
   docs live alongside it (from `docs/PLAN-E1-native.md` through `docs/PLAN-E15-kickoff.md`) next to the
   version-milestone ledgers (`docs/PLAN-v0.4-batch.md`, `PLAN-v0.5-coupled.md`,

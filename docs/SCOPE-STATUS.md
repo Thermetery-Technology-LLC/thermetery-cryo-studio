@@ -37,6 +37,12 @@ must not be read as the current roadmap by themselves.
   not been run, so nothing of the panel has been seen on screen. Evidence is in
   [e15-coolant-loop-status.md](design/e15-coolant-loop-status.md).
 
+- **E19 resolved single-phase laminar coolant flow (F2-SP) is an adopted epic**
+  ([PLAN-E19-kickoff.md](PLAN-E19-kickoff.md), adopted 2026-12-08): opt-in, Uniform grid, CPU f64,
+  laminar admission; turbulent and transitional flow are refused for now. It is not F2 and not F3;
+  full 3-D two-phase CFD remains a durable boundary. Nothing is built yet. Evidence goes in
+  [e19-sp-flow-field-status.md](design/e19-sp-flow-field-status.md).
+
 - Adopted execution epics **E1–E5** and **E7–E10** are closed.
 - **E6 is an unadopted, unimplemented product draft.** It now proposes only RP-948-qualified
   capillary characterization; the earlier broad inverse-HVAC plan is superseded. It has no

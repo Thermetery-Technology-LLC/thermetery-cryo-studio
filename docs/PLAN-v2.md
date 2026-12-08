@@ -1767,3 +1767,129 @@ wanted while the web app is frozen (D-E18-8 is superseded, ruling 46).
 evidence log for 2B.6, marked NOT RUN), and every use of the two tools, the fields and the status
 lines in a window: no run on this build machine has opened the window. The `_WIN32` side of 2B is
 compile-checked only.
+
+## Amendment 2026-12-08 — E19 adopted: resolved single-phase laminar coolant flow (F2-SP)
+
+E19 is adopted. Its kickoff is [PLAN-E19-kickoff.md](PLAN-E19-kickoff.md) and its status table is
+[e19-sp-flow-field-status.md](design/e19-sp-flow-field-status.md), created today with every row
+NOT STARTED; a row leaves that state only with command-verified evidence. The owner directed a
+resolved 3-D velocity field for single-phase coolant in cold-plate channels, coupled to the voxel
+conduction solve, native only. Nothing is built. Milestone α may run as a spike that merges
+nothing.
+
+**The fidelity ladder.** A named rung is added beside F2 and not inside it: **F2-SP — 3-D
+single-phase laminar CHT (opt-in, Uniform, CPU f64).** F2, the moat, stays defined as 3-D
+conduction coupled to a 1-D two-phase flow network. F3 is restated: any two-phase or boiling CFD
+stays a durable research boundary. For single-phase laminar flow only, this amendment supersedes
+the statements that full CFD is not implied or promised (the E16 amendment, PLAN-v2.md:1181 and
+:1229; PLAN-E16-kickoff.md:26 and :243). README.md:46 now reads "F3 full 3D two-phase CFD", and
+the twin sheet's statement that the app has no 3-D flow field is updated when the Diagnostic flow
+field (milestone δ) lands.
+
+**Scope.** Opt-in through `channels.cfd`; absent, every result and fingerprint is byte-identical.
+Uniform grid, single-phase liquid, CPU f64. Admission: Reynolds number at most 2,000 at the gate
+temperature and at least 8 cells across, as proposed in D-E19-3, until the owner rules on D-E19-3
+at gate α; a fluid-cell admission cap (D-E19-19), sized at gate α; and a steady-convergence
+backstop. As shipped, only the generated parallel plate is admitted at its shipped flow; every
+other shipped single-phase default is refused at its shipped flow, and a Reynolds-number refusal
+names the largest admissible mass flow. Refused: turbulent and transitional flow (temporarily,
+D-E19-1), Adaptive, loops and curve pumps, two-phase and supercritical runs, and TEC, transient
+and solve-for until milestone ι lifts them in Coupled mode. No shipped default flow or load
+changes. The web app is untouched.
+
+**Rulings.**
+
+- D-E19-1: R-L1, laminar-only steady CFD. In the owner's wording, the transitional and turbulent
+  refusals are temporary, not permanent. Turbulent flow waits for a separately adopted phase (the
+  SST estimate tier, R-T1, decided on κ's evidence); no phase for the transitional band is proposed.
+- D-E19-3: ruled at gate α.
+- D-E19-4: keep every shipped default flow and load.
+- D-E19-5: Diagnostic and Coupled modes, Diagnostic landing first.
+- D-E19-10: the published plate drop is the resolved core drop plus the modelled port terms, with
+  the parts shown separately and the port part labelled as modelled. Loops keep the 1-D drop in
+  E19.
+- D-E19-11: ι is included (the FlowFieldCache, with TEC, transient and solve-for as energy-only
+  consumers in Coupled mode). It lands last, so a later ruling can still defer it.
+- D-E19-12: the second property table, viscosity and density frozen at the inlet temperature in
+  momentum, and no gravity input; accepted together with the constant-property TW-R02 repeat of
+  D-E19-17.
+- D-E19-14: VC-1, provisionally, its results labelled "shown, not validated"; the published flow
+  step is confirmed at gate α.
+- D-E19-15: one [F] gate preceded by an adversarial review at every milestone.
+- D-E19-16: the VC-1 envelope, run time and memory, is ruled at gate α. The 24 GB memory budget
+  the owner accepted for the default voxel caps (the amendment below) is a ceiling for it; the
+  proposed 512 MiB stays the VC-1 figure until then.
+- D-E19-17: the additions are asked for, attached to TW-R02; if the twin's solver time is short,
+  the constant-property TW-R02 repeat is the one kept.
+- D-E19-18: expected files under `validation/golden/expected/native-sp-cfd/`, minted on Linux
+  aarch64. Recorded, accepted: an expected file that E19 itself minted may be regenerated inside
+  E19 when the E19 constant bumps; no file that predates E19 changes. If a platform splits, the
+  owner chooses between a per-platform pin and the tolerance tier.
+- D-E19-19, added at adoption: a fluid-cell admission cap, its value and its code name ruled at
+  gate α.
+- D-E19-6 to D-E19-9 and D-E19-13 are adopted as proposed. Recorded, accepted (D-E19-9): the CFD
+  path makes the inlet and outlet cap faces adiabatic where the 1-D path gives inlet-port walls the
+  developed h; both caps together are about 2.8 % of a TW-R bore's wetted area.
+- Approved for β and ζ: the control label "Resolved flow", the saved mode values Off, Diagnostic
+  and Coupled, the undo step label "Edit resolved flow", and the code names
+  CFD_ADAPTIVE_UNSUPPORTED, CFD_PHASE_UNSUPPORTED, CFD_REGIME_LAMINAR_MARGIN and
+  CFD_RESOLUTION_MARGINAL. CFD_ADAPTIVE_UNSUPPORTED gets its own raising site, because a refusal
+  returned through `adaptivePlateCapabilityIssue` is raised as E16_ADAPTIVE_UNAVAILABLE.
+- G9 keeps its 1/4 mm level. It depends on the default-cap amendment below; until that change
+  lands, the 1/4 mm runs need both cap overrides.
+
+**Versions and determinism.** A new constant `E19_SP_CFD_ENGINE_VERSION` has one definition in
+`types.hpp` and is listed in `knownEngineVersions`; `E7_SP_ENGINE_VERSION` does not move.
+Determinism rules apply unchanged: fixed-shape reductions, FP contraction off, byte identity at
+every thread count. Byte pins minted on Linux aarch64 await confirmation on the Windows build. The
+run-to-run variation recorded at 1.84 million cells (amendment 2026-08-15, "Recorded, found and
+handed off — NOT accepted") has no recorded fix, so α repeats every prototype run above 600,000
+cells and compares the bytes before any CFD pin at those sizes is trusted.
+
+**Validation basis.** Analytical anchors, closure and grid convergence only. Results with no
+analytical anchor, the per-turn losses of the value case among them, are labelled "shown, not
+validated". Roadmap gate 2 is unchanged and stays open.
+
+**Scope status.** SCOPE-STATUS.md lists E19 as an adopted epic, with F3 unchanged.
+
+**Open for the owner.** The gate rulings above; the D-E19-17 additions in the live twin sheet,
+which are ruled but not made; and the Windows confirmation of byte pins. The kickoff's
+"Outstanding for the owner" section lists them, with two suggestions made at adoption that are not
+ruled.
+
+## Amendment 2026-12-08 — the default voxel caps rise (ruled, not built)
+
+The owner ruled that the 600,000 solid-cell default (D-V4-7, `docs/PLAN-v0.4-batch.md`) is a
+legacy of the web-era latency guard and is to be raised. The native defaults become 5,000,000 solid
+cells (`MAX_SOLID_CELLS`) and 10,000,000 total cells (`MAX_TOTAL_CELLS`), superseding the default
+values of D-V4-7 and D-V4-2 natively. The structural ceiling (`MAX_STRUCTURAL_CELLS`,
+`2^{31} - 1` cells) is a correctness limit and does not move. Per-design overrides stay as they
+are. The web engine's caps do not change, because the web app is frozen. The Adaptive setting of
+600,000, saved per design, does not change.
+
+**Why these values.** The owner accepted a default memory budget of up to 24 GB. Run time binds
+first, so the defaults are set by run time. At 5 million solid cells a steady CPU run on the Linux
+build machine is estimated at about 25 s, scaled from a measured 20.7 s at about 4.34 million
+cells, with about 1.8 to 2.0 GB of host memory and about 0.9 GB of GPU memory (derived, not
+measured). Around 75 million solid cells, which 24 GB would allow, one run is estimated at 8.5 to
+17 minutes (unmeasured). A user can discard a running steady Uniform solve's result, but the solver
+stays busy until the run ends (`solver_thread.hpp:32`).
+
+**What the change must carry,** as one step before E19, built and tested before the defaults move:
+
+- A repeat-run byte test above 600,000 cells. Every rig in the battery sits under 600,000 today, so
+  no test sees the run-to-run variation recorded at 1.84 million cells (amendment 2026-08-15, NOT
+  accepted). If the variation reproduces, the change stops and the owner is told. No tolerance is
+  added.
+- The pre-run void check for generated cold plates voxelizes with the default caps and ignores a
+  design's raised caps (`libs/app/src/app_state.cpp:1766`, used at `:1962` and `:2212`). It is
+  fixed in the same change. This was found by reading the code, not by a run.
+- The tests that pin the default values or depend on what the defaults refuse are re-pinned:
+  `voxelize_test`, `voxel_advisor_test` and `plate_panel_model_test`. The waterblock preset keeps
+  its authored 1.2 million cap (its tests in `app_state_test` and `e16_defaults_test`); dropping it
+  is a separate choice.
+
+No golden file is expected to change, and the battery must confirm that. The change is estimated at
+3.5 to 7.5 ED (an estimate made at adoption, not one of the E19 sizing passes). Until it lands, the
+shipped defaults stay at 600,000 solid and 2,500,000 total cells, and the E19 kickoff's cap figures
+describe them. E19's G9 grid level at 1/4 mm (3,072,000 total cells) needs it, or both overrides.
