@@ -68,6 +68,7 @@ int exactSumSign(std::initializer_list<double> terms) {
   for(size_t i=size;i-->0;)if(expansion[i]!=0)return expansion[i]>0?1:-1;
   return 0;
 }
+}  // namespace
 bool exceedsTarget(const Box& domain,uint32_t level,double target) {
   // Resolution decisions use the logical dyadic edge, never a subtraction of
   // individually reconstructed world faces. Endpoint rounding also contributes
@@ -92,6 +93,7 @@ bool exceedsTarget(const Box& domain,uint32_t level,double target) {
   }
   return false;
 }
+namespace {
 void leaves(const std::vector<Node>& nodes, uint32_t id, std::vector<uint32_t>& out) {
   if (nodes[id].leaf()) { out.push_back(id); return; }
   for (uint32_t child : nodes[id].child) leaves(nodes, child, out);

@@ -459,27 +459,6 @@ std::string thinRefusalSuffix(const ThinFeatureMeasurement& m,double minCellSize
   const auto& g=*nearest;
   return " Nearest thin feature: a "+thinMm(g.thickness,3)+" mm "+thinKind(g.kind)+" at "+thinLocation(g.location)+"; a minimum cell size of "+thinResolves(g);
 }
-// E17 1D.12 ([F] ruling 61 (c)): the tree level at which buildMesh stops refining for a target of
-// minCellSize in this domain. buildMesh splits a leaf for a region target when its own exact test
-// (exceedsTarget, private to libs/conduction) holds, and that test depends on the domain, the
-// leaf's level and the target only, never on the leaf's position. So the mesher itself is asked:
-// a region at one corner of the same domain, with the floor as its target, is refined down to
-// the first level the test refuses, and every cell at that level or deeper cannot be refined by a
-// request whose target is the floor. No tolerance is chosen here. Nullopt when the probe cannot
-// be built; then no cell counts as being at the floor, as before this step.
-std::optional<uint32_t> meshFloorLevel(const ad::Box& domain,double minCellSize) {
-  ad::MeshPolicy probe;probe.domain=domain;probe.minCellSize=minCellSize;probe.maxCellSize=minCellSize;
-  for(size_t d=0;d<3;++d)probe.maxCellSize=std::max(probe.maxCellSize,domain.max[d]-domain.min[d]);
-  probe.maxCells=int64_t{1}<<20;
-  ad::Box corner{domain.min,domain.min};
-  for(size_t d=0;d<3;++d)corner.max[d]=std::nextafter(domain.min[d],std::numeric_limits<double>::infinity());
-  probe.regions={{"floor-probe",corner,minCellSize}};
-  const auto built=ad::buildMesh(probe);
-  if(!built.ok())return std::nullopt;
-  uint32_t level=0;
-  for(const auto& cell:built.mesh.cells)level=std::max(level,cell.level);
-  return level;
-}
 } // namespace
 
 std::optional<PlateSourceAttachment> describePlateSourceAttachment(const HeatSourceRect& source,
@@ -1180,16 +1159,20 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
     // E17 1D.8: marking may sit below the assessed target (markingFraction,
     // absent means 1); the levels are still assessed against the tolerance.
     const double markingThreshold=policy.markingFraction.value_or(1.0)*policy.temperatureTolerance;
-    // E17 1D.12 ([F] ruling 61 (c)): a cell at the floor makes no request. Its width, a subtraction
-    // of two reconstructed faces, can come out a rounding step above the floor and pass the size
-    // test, but the mesher would not split it, so the request would refine nothing and only use
-    // up the budget. Whether a floor target refines a cell is the mesher's decision (meshFloorLevel),
-    // asked only when a marked cell's target is the floor.
-    std::optional<std::optional<uint32_t>> floorLevel;
+    // E17 1D.12 ([F] rulings 61 (c) and 63): a marked cell that the mesher would not split makes
+    // no request. Its width, a subtraction of two reconstructed faces, can come out a rounding
+    // step above the floor and pass the size test, but a request whose target is the floor then
+    // refines nothing and only used up the budget. Whether it refines is asked of buildMesh's own
+    // test, ad::exceedsTarget, for the solved mesh's domain and the cell's tree level, so the two
+    // agree by construction; no tolerance is chosen here. A target above the floor goes through
+    // untouched. The test is confined to a level built with the floor as its minimum cell, the
+    // level the loop ends on: a tree for the same minimum has the same domain, so the request's
+    // box is that very leaf. A level above the floor has a domain sized for its own minimum, and
+    // there every request is kept as before.
+    const bool floorLevel=current.minCellSize==policy.minCellSize;
     const auto refinable=[&](size_t c,double target) {
-      if(target>policy.minCellSize)return true;
-      if(!floorLevel)floorLevel=meshFloorLevel(solvedMesh.domain,policy.minCellSize);
-      return !*floorLevel || solvedMesh.cells[c].level<**floorLevel;
+      return target>policy.minCellSize || !floorLevel ||
+          ad::exceedsTarget(solvedMesh.domain,solvedMesh.cells[c].level,target);
     };
     for(size_t c:marks) {
       if(indicator[c]<=markingThreshold)break;

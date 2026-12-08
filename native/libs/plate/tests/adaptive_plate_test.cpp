@@ -923,6 +923,9 @@ void floorSizedRequests() {
       ", coarser cells marked "<<coarserMarked<<", requests per level";
   for(const auto& level:full.adaptive->levels)std::cout<<' '<<level.markedCells;
   std::cout<<'\n';
+  // Pin (E17 1D.12, ruling 63): the floor level stores 68 requests, the 64 of the earlier levels
+  // and its 4 marked coarser cells. Before this step it stored 132, 64 of them floor-sized.
+  check(full.adaptive->levels.back().markedCells==68,"the floor level of the fixture stores 68 requests");
   check(floorPassing>0,"the fixture marks floor cells whose width is a rounding step above the floor");
   check(coarserMarked>0,"the fixture marks cells coarser than the floor at the floor level");
   // A: those cells make no request. A cell marked and requested at an earlier level is refined at
