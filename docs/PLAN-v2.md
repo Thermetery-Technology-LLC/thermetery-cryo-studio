@@ -1888,6 +1888,16 @@ stays busy until the run ends (`solver_thread.hpp:32`).
   `voxelize_test`, `voxel_advisor_test` and `plate_panel_model_test`. The waterblock preset keeps
   its authored 1.2 million cap (its tests in `app_state_test` and `e16_defaults_test`); dropping it
   is a separate choice.
+- A measurement before the defaults merge. E17 ruling 58 (c) (`docs/PLAN-E17-kickoff.md`) read the
+  owner's "we expect more capable machines" as a yes in principle and asked that a default above
+  the 2,000,000 [F] proposed be measured first: nothing between about 1.5 million and 11.9 million
+  cells had been measured. The records scale differently: the Waterblock at 0.125 mm took 20.4 to
+  20.7 s at 4,341,760 solid cells, and the 404a template 19 to 28 s at 1,484,800 solid voxels and
+  216 s and 2.1 GB at 0.125 mm (`docs/design/e17-document-workflow-status.md`). So, with the change
+  built, the shipped templates are run on the Linux build machine, without other heavy load, at
+  voxel sizes that bring them near 5,000,000 solid cells, and wall time and peak memory are
+  recorded. The owner then confirms 5,000,000 or names a lower number before the change merges. The
+  steps are W3c and W5 of `docs/design/e19-two-machine-runbook.md`.
 
 No golden file is expected to change, and the battery must confirm that. The change is estimated at
 3.5 to 7.5 ED (an estimate made at adoption, not one of the E19 sizing passes). Until it lands, the
