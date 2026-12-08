@@ -38,34 +38,52 @@ constexpr double kWaterblockExitBandK=0.02;
 // depend on the raised cap (542,720 solid voxels, under the default 600,000).
 constexpr const char* kWaterblockDefaultSolidCap="waterblock-default-solid-cap";
 constexpr int64_t kWaterblockTemplateMaxSolidCells=1200000;
+// E17 1D.11 ([F] ruling 61 (a); owner decision of 2026-12-08, relayed): the 404a pool template is
+// a Uniform template too, at 0.25 mm, with an authored solid-cell cap of 2,000,000 (1,484,800 solid
+// voxels, above the default 600,000; ruling 61 (b): the default cap rises in E19).
+constexpr const char* k404a="thermetery-2hp-404a-14900k";
+constexpr int64_t k404aTemplateMaxSolidCells=2000000;
 bool uniformTemplate(const std::string& id){
-  return id=="waterblock" || id=="cold-plate-parallel" || id==kWaterblockDefaultSolidCap;
+  return id=="waterblock" || id=="cold-plate-parallel" || id==kWaterblockDefaultSolidCap || id==k404a;
 }
 double uniformTemplateVoxel(const std::string& id){return id=="cold-plate-parallel"?.0005:.00025;}
 std::optional<int64_t> uniformTemplateSolidCap(const std::string& id){
+  if(id==k404a)return k404aTemplateMaxSolidCells;
   return id=="waterblock"?std::optional<int64_t>(kWaterblockTemplateMaxSolidCells):std::nullopt;
 }
 // The Waterblock's former authored Adaptive policy (minimum cell 0.5 mm, 4 passes, defaults
 // otherwise), kept in the battery as an explicit-policy case so the E16 qualification of Adaptive
 // coupling on a channel plate is not lost when the template turns Uniform.
 constexpr const char* kWaterblockExplicitAdaptive="waterblock-explicit-adaptive";
+// The 404a's former authored policy (Adaptive, minimum cell 0.25 mm, 4 passes, no marking
+// fraction, no cell cap, the voxel size of a fresh state), kept in the battery as an explicit-policy
+// case (E17 1D.11) the way the Waterblock's is.
+constexpr const char* k404aExplicitAdaptive="404a-explicit-adaptive";
 }
 int main(int argc,char** argv) {
   const std::vector<std::string> presets=argc>1?std::vector<std::string>{argv[1]}:
       std::vector<std::string>{"ln2-pot","dry-ice-pot","waterblock",kWaterblockDefaultSolidCap,"novec-immersion",
-                               "water-vacuum-bath","thermetery-2hp-404a-14900k","cold-plate-parallel",
-                               kWaterblockExplicitAdaptive};
+                               "water-vacuum-bath",k404a,"cold-plate-parallel",
+                               kWaterblockExplicitAdaptive,k404aExplicitAdaptive};
   const double trialMinimum=argc>2?std::strtod(argv[2],nullptr):.00025;
   if(!std::isfinite(trialMinimum)||trialMinimum<=0||trialMinimum>.004)return 2;
   cryostudio::SolverThread worker;int failures=0;
   for(const auto& id:presets) {
-    const bool explicitAdaptive=id==kWaterblockExplicitAdaptive;
+    const bool explicit404a=id==k404aExplicitAdaptive;
+    const bool explicitAdaptive=id==kWaterblockExplicitAdaptive||explicit404a;
     const bool defaultSolidCap=id==kWaterblockDefaultSolidCap;
     cryo::app::AppState app;
     if(id=="cold-plate-parallel")app.createColdPlate(cryo::plate::ColdPlatePattern::Parallel);
-    else app.loadPlateDesignPreset(explicitAdaptive||defaultSolidCap?"waterblock":id,
+    else app.loadPlateDesignPreset(explicit404a?k404a:explicitAdaptive||defaultSolidCap?"waterblock":id,
                                    cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
-    if(explicitAdaptive) {
+    if(explicit404a) {
+      // The former 404a template: the default Adaptive policy (0.25 mm floor, 4 passes, no marking
+      // fraction), no cell-cap override and the voxel size of a fresh state.
+      cryo::AdaptiveDiscretizationPolicy former;former.minCellSize=.00025;
+      app.plate.discretization=cryo::DiscretizationSpec{1,cryo::DiscretizationMode::Adaptive,former};
+      app.plate.voxelSize=cryo::app::PlateLabState{}.voxelSize;
+      app.plate.maxSolidCells.reset();
+    } else if(explicitAdaptive) {
       // The former template had no cell-cap override either.
       cryo::AdaptiveDiscretizationPolicy former;former.minCellSize=.0005;
       app.plate.discretization=cryo::DiscretizationSpec{1,cryo::DiscretizationMode::Adaptive,former};
@@ -83,7 +101,8 @@ int main(int argc,char** argv) {
     if(argc>2&&input)input->discretization=cryo::DiscretizationSpec{1,cryo::DiscretizationMode::Adaptive,cryo::AdaptiveDiscretizationPolicy{}};
     if(argc>2&&input)input->discretization->adaptive->minCellSize=trialMinimum;
     // E17 1D.8 ([F] ruling 51): the four bath templates author a 0.125 mm minimum cell, 5 passes
-    // and a marking fraction of 0.5; the 404a 0.25 mm, 4 passes and no fraction, as before. The
+    // and a marking fraction of 0.5; the 404a's former policy (0.25 mm, 4 passes, no fraction) is
+    // the explicit case 404a-explicit-adaptive since E17 1D.11. The
     // Waterblock is Uniform since E17 1D.9; its former 0.5 mm Adaptive policy is only the explicit
     // case waterblock-explicit-adaptive. A trial override carries the default policy and no fraction.
     const bool bath=id=="ln2-pot" || id=="dry-ice-pot" || id=="novec-immersion" || id=="water-vacuum-bath";
@@ -93,7 +112,7 @@ int main(int argc,char** argv) {
     // template authors (1,200,000 for the Waterblock, the default for the parallel plate; the
     // default-cap Waterblock case has its override removed above).
     const bool uniform=authored&&uniformTemplate(id);
-    const double minimum=!authored?trialMinimum:bath?.000125:(explicitAdaptive?.0005:.00025);
+    const double minimum=!authored?trialMinimum:bath?.000125:(explicit404a?.00025:explicitAdaptive?.0005:.00025);
     const int64_t passes=authored&&bath?5:4;
     const std::optional<double> fraction=authored&&bath?std::optional<double>(.5):std::nullopt;
     if(uniform) {
@@ -133,7 +152,9 @@ int main(int argc,char** argv) {
           std::cout<<" poolConverged="<<audit.converged<<" outerIterations="<<audit.iterations<<
               " outerCap="<<audit.cap<<" wallResidualK="<<audit.residual;
         }
-        valid=valid&&audited&&std::isfinite(result.energyBalance.relError)&&result.energyBalance.relError<=1e-3;
+        // E17 1D.11: the OuterCHT audit is the Adaptive pool engine's; the Uniform flooded-pool
+        // run (the 404a as created) publishes none. Its energy balance is still checked.
+        valid=valid&&(audited||uniform)&&std::isfinite(result.energyBalance.relError)&&result.energyBalance.relError<=1e-3;
         std::cout<<" energyRel="<<result.energyBalance.relError;
       }
       // E17 ruling 39 (a): the 1D test 7 checks below are nested in the channel guards, which skip
@@ -146,7 +167,7 @@ int main(int argc,char** argv) {
         else if(result.adaptive || result.T.empty()){std::cerr<<id<<": the result is not a Uniform field, so the 1D test 7 checks cannot run on the Uniform default\n";valid=false;}
       }
       // The explicit-policy case keeps the Adaptive coupling checks it had as the template default.
-      if(explicitAdaptive&&(!input->channels || !result.channels || !result.adaptive)) {
+      if(explicitAdaptive&&!explicit404a&&(!input->channels || !result.channels || !result.adaptive)) {
         std::cerr<<id<<": the explicit Adaptive Waterblock run lacks channels or the Adaptive field\n";valid=false;
       }
       if(input->channels) {
@@ -246,7 +267,11 @@ int main(int argc,char** argv) {
       if(argc<=2) {
         if(id=="ln2-pot" || id=="dry-ice-pot" || id=="novec-immersion" || id=="water-vacuum-bath")
           valid=valid&&unresolved==0;
-        if(id=="thermetery-2hp-404a-14900k")
+        // E17 1D.11: at 0.25 mm the same 2 mm wall is 8 cells across, so the Uniform 404a as created
+        // reports no unresolved thin wall (observed: no THIN_FEATURE_UNRESOLVED warning at all).
+        if(id==k404a)valid=valid&&unresolved==0;
+        // The former 404a policy, as an explicit case: the 2 mm wall is unresolved at 2 mm leaves.
+        if(explicit404a)
           valid=valid&&unresolved==1&&unresolvedText.find("a 2 mm wall")!=std::string::npos&&
               unresolvedText.find("spans fewer than 2 cells at a cell size of 2 mm")!=std::string::npos;
       }
@@ -260,6 +285,33 @@ int main(int argc,char** argv) {
 #endif
     std::cout<<" processCases="<<presets.size()<<" qualified="<<valid<<std::endl;
     if(!valid)++failures;
+  }
+  // E17 1D.11: unlike the Waterblock, the Uniform 404a cannot run under the default solid-cell cap.
+  // With its authored cap removed it is refused for its solid-cell count (1,484,800 against 600,000).
+  // Ruling 61 (b): when the default cap rises in E19 this fails, and the step re-pins it.
+  if(argc<=1) {
+    cryo::app::AppState app;
+    app.loadPlateDesignPreset(k404a,cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+    app.plate.maxSolidCells.reset();
+    const auto input=app.plateInput();
+    bool refused=false;
+    if(input) {
+      worker.submitPlateAuto(*input,std::nullopt,app.plate.channels.fluid);
+      const auto start=std::chrono::steady_clock::now();
+      std::optional<cryostudio::SolverThread::Done> done;
+      while(!done && std::chrono::steady_clock::now()-start<std::chrono::minutes(5)) {
+        done=worker.takePlateAutoResult();if(!done)std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      refused=done&&done->result&&!done->result->ok&&done->result->error&&
+          done->result->error->find("solid voxels")!=std::string::npos;
+      std::cout<<k404a<<" default-solid-cap refused="<<refused;
+      if(done&&done->result&&done->result->error)std::cout<<" error="<<*done->result->error;
+      std::cout<<std::endl;
+    }
+    if(!refused) {
+      std::cerr<<k404a<<": with its authored solid-cell cap removed the Uniform template is not refused for its solid-cell count\n";
+      ++failures;
+    }
   }
   // Excluded template compositions must retain an explicit method choice.
   for(const auto& id:{"tec-cold-plate","thermetery-2hp-404a-14900k-jet","sco2-block"}) {

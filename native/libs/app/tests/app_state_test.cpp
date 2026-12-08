@@ -7021,12 +7021,12 @@ void run() {
         fresh.serializeDesign()==legacyBytes && !fresh.plate.creationMethodNotice,
         "legacy open clears authored creation default and preserves absent serialization bytes");
     for(const auto* id:{"ln2-pot","dry-ice-pot","novec-immersion",
-                        "water-vacuum-bath","thermetery-2hp-404a-14900k"}) {
+                        "water-vacuum-bath"}) {
       AppState preset;preset.plate.voxelSize=.003;
       preset.loadPlateDesignPreset(id,PlateCreationPolicy::NativeQualifiedDefaults);
       // E17 1D.8 ([F] ruling 51): the four bath templates author a 0.125 mm minimum cell, 5 passes
-      // and markingFraction 0.5; the 404a (0.25 mm) is as before, with 4 passes and no
-      // markingFraction. The Waterblock is Uniform since E17 1D.9 (checked below).
+      // and markingFraction 0.5. The Waterblock is Uniform since E17 1D.9 and the 404a since
+      // E17 1D.11 (both checked below).
       const std::string preset_id(id);
       const bool bath=preset_id=="ln2-pot" || preset_id=="dry-ice-pot" || preset_id=="novec-immersion" ||
           preset_id=="water-vacuum-bath";
@@ -7126,6 +7126,57 @@ void run() {
       check(legacy.plate.voxelSize==.0007 && legacy.plate.maxSolidCells==std::optional<int64_t>(900'000) &&
             legacy.plate.maxTotalCells==std::optional<int64_t>(2'000'000),
             "a LegacyUniform preset load keeps the state's voxel size and cell caps");
+    }
+    {
+      // E17 1D.11 ([F] ruling 61 (a); owner decision of 2026-12-08, relayed): the 404a pool template
+      // is created Uniform at 0.25 mm with no adaptive policy, whatever voxel size the state held,
+      // and its notice states the measured accuracy and that a Uniform run has no Resolution check.
+      // The cap: 1,484,800 solid voxels at 0.25 mm are above the default 600,000, so the template
+      // authors 2,000,000 (ruling 61 (b): the default rises in E19); no total-cell cap (the box is
+      // 240 x 240 x 32 = 1,843,200 cells).
+      AppState preset;preset.plate.voxelSize=.003;
+      preset.loadPlateDesignPreset("thermetery-2hp-404a-14900k",PlateCreationPolicy::NativeQualifiedDefaults);
+      const std::string notice=preset.plate.creationMethodNotice.value_or("");
+      check(preset.plate.discretization && preset.plate.discretization->mode==DiscretizationMode::Uniform &&
+            !preset.plate.discretization->adaptive && preset.plate.voxelSize==.00025 && !preset.plate.result,
+            "the 404a template is created Uniform at 0.25 mm",std::to_string(preset.plate.voxelSize));
+      check(notice.find("Uniform/manual at 0.25 mm")!=std::string::npos &&
+            notice.find("Against a refinement series from 1 mm to 0.125 mm")!=std::string::npos &&
+            notice.find("source mean was measured about 0.03 K above the estimated limit")!=std::string::npos &&
+            notice.find("hottest cell about 0.2 K below it")!=std::string::npos &&
+            notice.find("A Uniform run has no Resolution check, so no resolution warning appears and the result carries no evidence of its own accuracy.")!=
+              std::string::npos &&
+            notice.find("Adaptive did not reach its 0.2 K target on this plate within the default budgets.")!=
+              std::string::npos,
+            "the 404a notice states the voxel size, the measured accuracy, the absent check and Adaptive's miss",
+            notice);
+      const auto plateJson=nlohmann::json::parse(preset.serializeDesign())["plate"];
+      check(plateJson["discretization"]==nlohmann::json({{"version",1},{"mode","uniform"}}) &&
+            plateJson["voxelSize"]==.00025,
+            "the 404a template's authored discretization JSON is exact (Uniform, no adaptive policy)",
+            plateJson["discretization"].dump());
+      check(preset.plate.maxSolidCells==std::optional<int64_t>(2'000'000) && !preset.plate.maxTotalCells &&
+            plateJson.contains("maxSolidCells") && plateJson["maxSolidCells"]==2000000 &&
+            !plateJson.contains("maxTotalCells"),
+            "the 404a template authors maxSolidCells 2,000,000 and no total-cell cap",
+            plateJson.value("maxSolidCells",nlohmann::json()).dump());
+      const auto input=preset.plateInput();
+      check(input && input->maxSolidCells==std::optional<int64_t>(2'000'000) && !input->maxTotalCells,
+            "the 404a template's solver input carries the authored solid-cell cap");
+      const std::string bytes=preset.serializeDesign();
+      AppState reopened;
+      check(reopened.loadDesign(bytes).ok && reopened.plate.maxSolidCells==std::optional<int64_t>(2'000'000) &&
+            !reopened.plate.maxTotalCells && reopened.serializeDesign()==bytes && !reopened.documentDirty() &&
+            reopened.plate.voxelSize==.00025,
+            "a design created from the 404a template round-trips with its solid-cell cap");
+      reopened.beginPlateEdit();
+      reopened.plate.maxSolidCells.reset();
+      reopened.markPlateInputChanged();
+      check(reopened.commitPlateEdit() && reopened.documentDirty(),
+            "removing the 404a template's solid-cell cap is a plate edit that reads modified");
+      check(reopened.undoPlateEdit() && reopened.plate.maxSolidCells==std::optional<int64_t>(2'000'000) &&
+            !reopened.documentDirty() && reopened.serializeDesign()==bytes,
+            "undo restores the 404a template's solid-cell cap and reads clean");
     }
     for(const auto* id:{"tec-cold-plate","thermetery-2hp-404a-14900k-jet","sco2-block"}) {
       AppState preset;preset.loadPlateDesignPreset(id,PlateCreationPolicy::NativeQualifiedDefaults);
