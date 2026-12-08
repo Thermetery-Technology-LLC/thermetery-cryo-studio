@@ -9,6 +9,22 @@ copy has a single place to read from.
 
 ## Unreleased
 
+- **An Adaptive run that has built its finest level ends with its resolution result (E17 1D.12,
+  native app only; the Adaptive algorithm version moves to `adaptive-hmm-0.1.3`).** An Adaptive
+  run that had already built and solved the level at its minimum cell size could still end with
+  the warning "Physical refinement request budget exhausted; all earlier requests and the latest
+  completed level are retained.", because cells already at the minimum size kept asking to be
+  refined and used up the request budget. Those cells no longer ask, and such a run now ends with
+  its Resolution check: either met, or the warning "A complete field is available, but the
+  requested inter-level temperature target was not established." with its reason. A run that
+  runs out of budget above its minimum cell size still ends with the budget warning. No other
+  Adaptive result changes: the meshes, temperatures and warnings are the same, and only the count
+  of stored refinement requests per level in the exported result (`markedCells`) is lower where
+  cells at the minimum size used to be counted. Adaptive results now carry the algorithm version
+  `adaptive-hmm-0.1.3`, so the run history marks an Adaptive run made before this release
+  "stale: engine updated" and explains "This run was solved by an engine version this build does
+  not have (…). Run it again to compare with this build."
+
 - **The 2hp single-stage 404A + 14900K die template is a Uniform template (E17 1D.11, native app
   only).** A new design from this template (the pool variant, not the jet-array one) is now
   created with Uniform/manual at a voxel size of 0.25 mm and no Adaptive policy, as the Waterblock

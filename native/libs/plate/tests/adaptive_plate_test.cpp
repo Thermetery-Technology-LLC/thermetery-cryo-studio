@@ -864,8 +864,113 @@ void adaptiveUniformThinParity() {
   }
 }
 }
+namespace cryo::plate::detail {
+// E17 1D.12 test seam, defined in adaptive_plate.cpp and declared in no header: the level loop's
+// request limit (the public entry point fixes it at 8,192, before the source and seal requests).
+PlateSimResult simulateAdaptivePlateWithRequestLimit(const PlateSimInput& input,size_t requestLimit);
+} // namespace cryo::plate::detail
+namespace {
+// E17 1D.12 ([F] ruling 61 (c); ruling 57 (d)). A 16 x 16 x 8 mm box at an origin that is not
+// dyadic, so the widths of the floor cells, computed as box.max - box.min, come out a rounding step
+// above or below the 1 mm floor. Three levels (4, 2, 1 mm); a 10 K target marks the cells around
+// the 4 mm source, so the floor level holds marked floor cells and marked coarser cells.
+cryo::PlateSimInput floorRequestFixture() {
+  auto input=fixture();auto& policy=*input.discretization->adaptive;
+  policy.maxCellSize=.004;policy.minCellSize=.001;policy.maxRefinementPasses=2;
+  const std::array<double,3> origin{.0013,.0021,.0007};
+  input.mesh=cryo::plate::makeBoxMesh(origin,{origin[0]+.016,origin[1]+.016,origin[2]+.008});
+  input.load.sources={{.006,.006,.004,.004,10,"localized",0}};
+  policy.temperatureTolerance=10;
+  return input;
+}
+bool hasWarning(const cryo::PlateSimResult& r,const char* code) {
+  return std::any_of(r.warnings.begin(),r.warnings.end(),[&](const auto& w){return w.code==code;});
+}
+void floorSizedRequests() {
+  const auto input=floorRequestFixture();const auto& policy=*input.discretization->adaptive;
+  const size_t sourceRequests=1;  // the source footprint request of the level loop's capacity
+  const auto full=cryo::plate::detail::simulateAdaptivePlateWithRequestLimit(input,8192);
+  const auto pub=cryo::plate::simulatePlate(input,std::nullopt);
+  check(full.ok && full.adaptive && pub.ok && pub.adaptive &&
+        full.adaptive->meshFingerprint==pub.adaptive->meshFingerprint && full.Tmax==pub.Tmax &&
+        full.adaptive->levels.back().markedCells==pub.adaptive->levels.back().markedCells,
+        "the request-limit seam at 8,192 is the public entry point");
+  check(full.adaptive->levels.size()==3 && full.adaptive->minCellSize<=policy.minCellSize*(1+1e-12) &&
+        full.adaptive->resolution!=cryo::AdaptiveResolutionState::TargetMet &&
+        hasWarning(full,"E16_RESOLUTION_UNMET") && !hasWarning(full,"E16_RESOURCE_LIMIT"),
+        "the floor-request fixture builds its 1 mm floor level and does not meet the target");
+  // The defect needs marked floor cells whose computed width passes the old size test
+  // max(floor, width/2) < width by a rounding step. Recompute the floor level's marking.
+  const auto& cells=full.adaptive->cells;
+  std::vector<double> activity(cells.size(),0);
+  for(const auto& face:full.adaptive->patches)if(face.b>=0) {
+    const size_t a=face.a,b=static_cast<size_t>(face.b);
+    double jump=0;
+    for(size_t d=0;d<3;++d)jump=std::hypot(jump,(*cells[a].heatFlux)[d]/input.material.k-(*cells[b].heatFlux)[d]/input.material.k);
+    for(size_t c:{a,b}) {
+      double width=0;for(size_t d=0;d<3;++d)width=std::max(width,cells[c].max[d]-cells[c].min[d]);
+      activity[c]=std::max(activity[c],jump*width);
+    }
+  }
+  size_t floorMarked=0,floorPassing=0,coarserMarked=0;
+  for(size_t c=0;c<cells.size();++c)if(activity[c]>policy.temperatureTolerance) {
+    double width=0;for(size_t d=0;d<3;++d)width=std::max(width,cells[c].max[d]-cells[c].min[d]);
+    if(width>policy.minCellSize*(1+1e-9)){++coarserMarked;continue;}
+    ++floorMarked;floorPassing+=std::max(policy.minCellSize,width*.5)<width;
+  }
+  const size_t requests=full.adaptive->levels.back().markedCells;
+  std::cout<<"floor-sized requests: floor cells marked "<<floorMarked<<", passing the old size test "<<floorPassing<<
+      ", coarser cells marked "<<coarserMarked<<", requests per level";
+  for(const auto& level:full.adaptive->levels)std::cout<<' '<<level.markedCells;
+  std::cout<<'\n';
+  // Pin (E17 1D.12, ruling 63): the floor level stores 68 requests, the 64 of the earlier levels
+  // and its 4 marked coarser cells. Before this step it stored 132, 64 of them floor-sized.
+  check(full.adaptive->levels.back().markedCells==68,"the floor level of the fixture stores 68 requests");
+  check(floorPassing>0,"the fixture marks floor cells whose width is a rounding step above the floor");
+  check(coarserMarked>0,"the fixture marks cells coarser than the floor at the floor level");
+  // A: those cells make no request. A cell marked and requested at an earlier level is refined at
+  // the next one, so every marked coarser cell of the floor level is a new request, and nothing else is.
+  check(requests==full.adaptive->levels[1].markedCells+coarserMarked,
+        "the floor level's requests are its marked cells coarser than the floor; floor-sized cells make none");
+  // The budget is exactly the real requests: the run ends with its assessment, as at 8,192.
+  const auto exact=cryo::plate::detail::simulateAdaptivePlateWithRequestLimit(input,requests+sourceRequests);
+  check(exact.ok && exact.adaptive && exact.adaptive->levels.size()==3 &&
+        exact.adaptive->meshFingerprint==full.adaptive->meshFingerprint &&
+        exact.adaptive->levels.back().markedCells==requests && !hasWarning(exact,"E16_RESOURCE_LIMIT") &&
+        hasWarning(exact,"E16_RESOLUTION_UNMET") && exact.adaptive->resolutionReason==full.adaptive->resolutionReason &&
+        exact.Tmax==full.Tmax,
+        "a floor-sized cell makes no request: a budget of the real requests ends the floor level with its assessment");
+  // B: a budget that real requests exhaust at the floor level still ends with the assessment,
+  // because no level below the floor can use them.
+  const size_t floorLevelRequests=requests-full.adaptive->levels[1].markedCells;
+  check(floorLevelRequests>0,"the floor level makes real requests");
+  const auto short1=cryo::plate::detail::simulateAdaptivePlateWithRequestLimit(input,requests+sourceRequests-1);
+  const auto expected=cryo::plate::assessAdaptiveResolution(short1.adaptive?short1.adaptive->levels:
+      std::vector<cryo::AdaptiveResolutionLevel>{},policy.temperatureTolerance);
+  check(short1.ok && short1.adaptive && short1.adaptive->levels.size()==3 &&
+        short1.adaptive->meshFingerprint==full.adaptive->meshFingerprint &&
+        short1.adaptive->levels.back().markedCells==requests-1 && !hasWarning(short1,"E16_RESOURCE_LIMIT") &&
+        hasWarning(short1,"E16_RESOLUTION_UNMET") && short1.adaptive->resolutionReason==expected.reason &&
+        short1.adaptive->resolution==cryo::AdaptiveResolutionState::BudgetExhausted,
+        "a budget exhausted at the floor level ends with the Resolution assessment, not E16_RESOURCE_LIMIT");
+  // C: a budget exhausted above the floor still ends as a resource limit, with the latest
+  // completed level retained.
+  const size_t firstLevelRequests=full.adaptive->levels.front().markedCells;
+  check(firstLevelRequests>1,"the first level makes more than one request");
+  const auto above=cryo::plate::detail::simulateAdaptivePlateWithRequestLimit(input,firstLevelRequests+sourceRequests-1);
+  bool resourceLimit=false;
+  for(const auto& w:above.warnings)
+    resourceLimit=resourceLimit || (w.code=="E16_RESOURCE_LIMIT" &&
+        w.message=="Physical refinement request budget exhausted; all earlier requests and the latest completed level are retained.");
+  check(above.ok && above.adaptive && above.adaptive->levels.size()==1 && resourceLimit &&
+        above.adaptive->resolution==cryo::AdaptiveResolutionState::BudgetExhausted &&
+        above.adaptive->levels.front().markedCells==firstLevelRequests-1,
+        "a budget exhausted above the floor still ends E16_RESOURCE_LIMIT with the latest completed level");
+}
+} // namespace
 int main() {
   namespace ad=cryo::conduction::adaptive;
+  floorSizedRequests();
   thinFeatureAdaptive();
   thinFeatureMeasureOrder();
   adaptiveProbeCellWidths();

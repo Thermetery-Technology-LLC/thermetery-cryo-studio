@@ -1052,7 +1052,7 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
     const std::function<void(std::optional<double>,const std::string&)>& progress,
     const std::optional<LiquidPropTable>& liquidTable,const std::optional<SupercriticalPropTable>& scTable,
     const std::function<bool()>& cancel,std::optional<PlateSimResult>& last,conduction::ConductionBackend* backend,
-    ThinFeatureMeasurementCache* thinFeatureCache) {
+    ThinFeatureMeasurementCache* thinFeatureCache,size_t requestLimit) {
   if(!input.discretization || validateDiscretization(*input.discretization) ||
       input.discretization->mode!=DiscretizationMode::Adaptive)
     return refusal("E16_DISCRETIZATION_INVALID","Adaptive execution requires a valid explicit policy.");
@@ -1067,7 +1067,7 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
       [&](const auto& source){return policy.minCellSize<policy.maxCellSize && .5*std::min(source.w,source.d)<policy.maxCellSize;}));
   const size_t sealRequests=input.mesh.positions.size()%9==0 &&
       bathSealTarget(input,policy,meshBounds(input.mesh)).has_value()?1:0;
-  const size_t requestCapacity=8192-std::min<size_t>(8192,sourceRequests+sealRequests);
+  const size_t requestCapacity=requestLimit-std::min<size_t>(requestLimit,sourceRequests+sealRequests);
   const auto retainFailure=[&](const PlateSimResult& failure) {return retainAdaptiveFailure(last,failure);};
   // Spec 2C: the plate mesh is fixed for the whole run, so it is measured at most once. Not here:
   // the first pass that classifies a preparation or writes a refusal suffix measures, and every
@@ -1159,12 +1159,27 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
     // E17 1D.8: marking may sit below the assessed target (markingFraction,
     // absent means 1); the levels are still assessed against the tolerance.
     const double markingThreshold=policy.markingFraction.value_or(1.0)*policy.temperatureTolerance;
+    // E17 1D.12 ([F] rulings 61 (c) and 63): a marked cell that the mesher would not split makes
+    // no request. Its width, a subtraction of two reconstructed faces, can come out a rounding
+    // step above the floor and pass the size test, but a request whose target is the floor then
+    // refines nothing and only used up the budget. Whether it refines is asked of buildMesh's own
+    // test, ad::exceedsTarget, for the solved mesh's domain and the cell's tree level, so the two
+    // agree by construction; no tolerance is chosen here. A target above the floor goes through
+    // untouched. The test is confined to a level built with the floor as its minimum cell, the
+    // level the loop ends on: a tree for the same minimum has the same domain, so the request's
+    // box is that very leaf. A level above the floor has a domain sized for its own minimum, and
+    // there every request is kept as before.
+    const bool floorLevel=current.minCellSize==policy.minCellSize;
+    const auto refinable=[&](size_t c,double target) {
+      return target>policy.minCellSize || !floorLevel ||
+          ad::exceedsTarget(solvedMesh.domain,solvedMesh.cells[c].level,target);
+    };
     for(size_t c:marks) {
       if(indicator[c]<=markingThreshold)break;
       const auto& box=solvedMesh.cells[c].bounds;double width=0;
       for(size_t d=0;d<3;++d)width=std::max(width,box.max[d]-box.min[d]);
       const double target=std::max(policy.minCellSize,width*.5);
-      if(target<width) {
+      if(target<width && refinable(c,target)) {
         const RegionKey key{box.min,box.max};const auto found=refinementTargets.find(key);
         if(found!=refinementTargets.end())found->second=std::min(found->second,target);
         else {
@@ -1183,9 +1198,11 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
     f->resolution=target?AdaptiveResolutionState::TargetMet:AdaptiveResolutionState::BudgetExhausted;
     f->resolutionReason=assessment.reason;
     result.adaptive=std::move(f);
-    if(!target && requestBudgetExhausted)
-      return retainFailure(refusal("E16_RESOURCE_LIMIT","Physical refinement request budget exhausted; all earlier requests and the latest completed level are retained."));
+    // E17 1D.12 ([F] ruling 61 (c)): the floor level ends with its assessment. Requests it could
+    // not store were for a level below the floor, which no pass builds.
     if(target || current.minCellSize==policy.minCellSize)break;
+    if(requestBudgetExhausted)
+      return retainFailure(refusal("E16_RESOURCE_LIMIT","Physical refinement request budget exhausted; all earlier requests and the latest completed level are retained."));
   }
   if(!last)return refusal("E16_GEOMETRY_UNRESOLVED","No complete adaptive level could be prepared within the requested limits.");
   if(last->adaptive->resolution!=AdaptiveResolutionState::TargetMet)
@@ -1194,13 +1211,17 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
   return std::move(*last);
 }
 
-PlateSimResult simulateAdaptivePlate(const PlateSimInput& input,const std::optional<SatTable>& table,
+// The level loop's request capacity before the source and seal requests are taken from it. The
+// preparation (physicalRegions) and AdaptiveGeometryLimits::maxPhysicalRegions hold the same 8,192.
+constexpr size_t kAdaptiveRequestLimit=8192;
+
+static PlateSimResult simulateAdaptivePlateLimited(const PlateSimInput& input,const std::optional<SatTable>& table,
     const std::function<void(std::optional<double>,const std::string&)>& progress,
     const std::optional<LiquidPropTable>& liquidTable,const std::optional<SupercriticalPropTable>& scTable,
     const std::function<bool()>& cancel,conduction::ConductionBackend* backend,
-    ThinFeatureMeasurementCache* thinFeatureCache) {
+    ThinFeatureMeasurementCache* thinFeatureCache,size_t requestLimit) {
   std::optional<PlateSimResult> last;
-  try {return simulateAdaptivePlateImpl(input,table,progress,liquidTable,scTable,cancel,last,backend,thinFeatureCache);}
+  try {return simulateAdaptivePlateImpl(input,table,progress,liquidTable,scTable,cancel,last,backend,thinFeatureCache,requestLimit);}
   catch(const std::bad_alloc&) {
     auto failure=refusal("E16_RESOURCE_LIMIT","Adaptive solve allocation failed; any last complete level is retained.");
     if(last)return retainAdaptiveFailure(last,failure);
@@ -1211,4 +1232,23 @@ PlateSimResult simulateAdaptivePlate(const PlateSimInput& input,const std::optio
     return failure;
   }
 }
+
+PlateSimResult simulateAdaptivePlate(const PlateSimInput& input,const std::optional<SatTable>& table,
+    const std::function<void(std::optional<double>,const std::string&)>& progress,
+    const std::optional<LiquidPropTable>& liquidTable,const std::optional<SupercriticalPropTable>& scTable,
+    const std::function<bool()>& cancel,conduction::ConductionBackend* backend,
+    ThinFeatureMeasurementCache* thinFeatureCache) {
+  return simulateAdaptivePlateLimited(input,table,progress,liquidTable,scTable,cancel,backend,thinFeatureCache,
+                                      kAdaptiveRequestLimit);
+}
+
+namespace detail {
+// Test seam (E17 1D.12), in no header: the level loop's request limit, which the public entry
+// point fixes at kAdaptiveRequestLimit. Only adaptive_plate_test.cpp declares and calls it, to
+// reach the budget with a small case. It does not raise the two preparation limits of 8,192.
+PlateSimResult simulateAdaptivePlateWithRequestLimit(const PlateSimInput& input,size_t requestLimit);
+PlateSimResult simulateAdaptivePlateWithRequestLimit(const PlateSimInput& input,size_t requestLimit) {
+  return simulateAdaptivePlateLimited(input,std::nullopt,{},std::nullopt,std::nullopt,{},nullptr,nullptr,requestLimit);
+}
+} // namespace detail
 } // namespace cryo::plate

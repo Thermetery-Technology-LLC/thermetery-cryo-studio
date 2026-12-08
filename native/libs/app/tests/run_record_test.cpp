@@ -361,13 +361,13 @@ void testExtraction() {
 
   // ---- status ----
   {
-    const std::vector<std::string> known = {"native-0.1.0", "e1-0.3.0", "adaptive-hmm-0.1.2"};
+    const std::vector<std::string> known = {"native-0.1.0", "e1-0.3.0", "adaptive-hmm-0.1.3"};
     RunRecord r = a;
     check(runRecordStatus(r, r.inputFp, known) == RunStatus::Current, "status: current");
     check(runRecordStatus(r, "fnv1a64:ffffffffffffffff", known) == RunStatus::InputsChanged,
           "status: inputs changed");
     check(runRecordStatus(r, "", known) == RunStatus::InputsChanged, "status: no current hash");
-    r.engineStamp = "e1-0.3.0;adaptive=adaptive-hmm-0.1.2";
+    r.engineStamp = "e1-0.3.0;adaptive=adaptive-hmm-0.1.3";
     check(runRecordStatus(r, r.inputFp, known) == RunStatus::Current, "status: keyed components");
     r.engineStamp = "e1-0.3.0;channels=e7-sp-native-9.9.9";
     check(runRecordStatus(r, r.inputFp, known) == RunStatus::EngineUpdated,
