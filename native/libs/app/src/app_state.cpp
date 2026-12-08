@@ -1181,21 +1181,31 @@ NativePlateCreationMethod nativePlateTemplateCreationMethod(const PlateSimInput&
   // the default budgets, and Uniform at these sizes is closer to a finer run and far faster. The
   // notice states the measured accuracy and that a Uniform run has no Resolution check, which is
   // the only reason the first run carries no resolution warning.
+  // E17 1D.11 ([F] ruling 61 (a); owner decision of 2026-12-08, relayed; option (2) of ruling 57):
+  // "thermetery-2hp-404a-14900k" (the pool template, not the "-jet" variant) is created Uniform at
+  // 0.25 mm too (loadPlateDesignPreset), for the same reason: the Adaptive default stops its first
+  // run on the request budget (E16_RESOURCE_LIMIT) and a budget alone does not meet the target
+  // (ruling 57). Uniform at 0.25 mm runs in the time of today's stopped run and was measured close
+  // to the estimated limit. The four bath templates stay Adaptive.
   const bool serpentine=presetId=="cold-plate-serpentine";
   const bool waterblock=presetId=="waterblock";
   const bool parallel=presetId=="cold-plate-parallel";
-  if(issue || presetId=="sco2-block" || serpentine || waterblock || parallel) {
+  const bool pool404a=presetId=="thermetery-2hp-404a-14900k";
+  if(issue || presetId=="sco2-block" || serpentine || waterblock || parallel || pool404a) {
     result.discretization=DiscretizationSpec{1,DiscretizationMode::Uniform,std::nullopt};
     result.notice=issue?"This new template uses Uniform/manual: "+*issue:
         serpentine?"This new serpentine cold plate uses Uniform/manual at 0.5 mm: Adaptive coupling does not qualify a multi-pass channel, so the solve is coarser and slower than a parallel-bore plate's. Its pressure drop leaves out the turn losses and is a lower bound.":
         waterblock?"This new waterblock uses Uniform/manual at 0.25 mm. Its peak temperature was measured about 0.2 K below a run at half the voxel size (0.125 mm), and the finer run is not the limit either. A Uniform run has no Resolution check, so no resolution warning appears and the result carries no evidence of its own accuracy. Adaptive did not reach its 0.2 K target on this plate within the default budgets.":
+        pool404a?"This new 404A pool template uses Uniform/manual at 0.25 mm. Against a refinement series from 1 mm to 0.125 mm its source mean was measured about 0.03 K above the estimated limit and its hottest cell about 0.2 K below it. A Uniform run has no Resolution check, so no resolution warning appears and the result carries no evidence of its own accuracy. Adaptive did not reach its 0.2 K target on this plate within the default budgets.":
         parallel?"This new parallel cold plate uses Uniform/manual at 0.5 mm. Its peak temperature was measured about 0.15 K below a run at half the voxel size (0.25 mm), and the finer run is not the limit either. A Uniform run has no Resolution check, so no resolution warning appears and the result carries no evidence of its own accuracy. Adaptive did not reach its 0.2 K target on this plate within the default budgets.":
         "This new experimental supercritical CO2 template uses Uniform/manual: its operating point has not qualified Adaptive coupling within the default budgets. Explicit Adaptive remains available for qualified operating points.";
   } else {
     AdaptiveDiscretizationPolicy policy;
     // E17 1D.8 ([F] ruling 51): the four bath templates mark at half the target, to a 0.125 mm
     // floor in 5 passes, so their first run meets the Resolution check. By preset id, not by
-    // wetted mode: the 404a is a pool template too and keeps today's policy.
+    // wetted mode: the 404a is a pool template too, but since E17 1D.11 it is created Uniform and
+    // never reaches this branch. What does reach it and is not a bath template ("-jet", the
+    // tec-cold-plate, the sample plate) keeps the default policy.
     if(presetId=="ln2-pot" || presetId=="dry-ice-pot" || presetId=="novec-immersion" ||
         presetId=="water-vacuum-bath") {
       policy.minCellSize=.000125;policy.maxRefinementPasses=5;policy.markingFraction=.5;
@@ -1818,6 +1828,14 @@ constexpr double kWaterblockTemplateVoxelSize = 0.25e-3;
 // that it may exceed the cap. The template does not depend on the raised cap: its first run is
 // also accepted at the default (cryostudio::e16_defaults).
 constexpr int64_t kWaterblockTemplateMaxSolidCells = 1'200'000;
+// E17 1D.11 ([F] ruling 61 (a)): the 404a pool template's Uniform voxel size, m.
+constexpr double k404aTemplateVoxelSize = 0.25e-3;
+// E17 1D.11: the 404a template's authored solid-cell cap. At 0.25 mm it has 1,484,800 solid voxels,
+// above the default MAX_SOLID_CELLS of 600,000 (voxelize.hpp), so unlike the Waterblock it cannot
+// run under the default cap. Ruling 61 (b): the default cap rises in E19, and this authored value
+// is needed until then. No total-cell cap is authored: the bounding box is 240 x 240 x 32 =
+// 1,843,200 cells, under MAX_TOTAL_CELLS of 2,500,000.
+constexpr int64_t k404aTemplateMaxSolidCells = 2'000'000;
 // E17 1D.9 (third part; ruling 55): the voxel size of a fresh state, which every plate design
 // preset other than the Waterblock created Uniform authors. Read from the member initializer so
 // the value is written once.
@@ -1937,6 +1955,12 @@ void AppState::loadPlateDesignPreset(const std::string& id,PlateCreationPolicy c
       if(id=="waterblock" && plate.discretization->mode==DiscretizationMode::Uniform) {
         plate.voxelSize=kWaterblockTemplateVoxelSize;
         plate.maxSolidCells=kWaterblockTemplateMaxSolidCells;
+      }
+      // E17 1D.11 ([F] ruling 61 (a)): the 404a pool template runs Uniform at 0.25 mm with its own
+      // solid-cell cap, set the way the Waterblock's is.
+      if(id=="thermetery-2hp-404a-14900k" && plate.discretization->mode==DiscretizationMode::Uniform) {
+        plate.voxelSize=k404aTemplateVoxelSize;
+        plate.maxSolidCells=k404aTemplateMaxSolidCells;
       }
     } else {
       plate.discretization=DiscretizationSpec{1,DiscretizationMode::Uniform,std::nullopt};

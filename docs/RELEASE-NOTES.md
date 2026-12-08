@@ -9,6 +9,25 @@ copy has a single place to read from.
 
 ## Unreleased
 
+- **The 2hp single-stage 404A + 14900K die template is a Uniform template (E17 1D.11, native app
+  only).** A new design from this template (the pool variant, not the jet-array one) is now
+  created with Uniform/manual at a voxel size of 0.25 mm and no Adaptive policy, as the Waterblock
+  is, so it is no longer the exception to the rule that a template's first run ends without a
+  resolution warning. Before, its first run stopped on the refinement request budget with the
+  warning "Physical refinement request budget exhausted"; now it ends with no resolution warning.
+  It ends without one only because a Uniform run has no Resolution check, and the template's
+  notice under **Discretization** says so: the result carries no evidence of its own accuracy. The
+  notice gives the measured accuracy: against a refinement series from 1 mm to 0.125 mm, the source
+  mean is about 0.03 K above the estimated limit and the hottest cell about 0.2 K below it (the
+  limit is an estimate from the series, not a measurement). The first run takes about as long as
+  before, about 20 s on the Linux aarch64 build machine. The template also sets **Solid cell cap**
+  to 2,000,000: at 0.25 mm it has 1,484,800 solid voxels, above the default of 600,000, so unlike
+  the Waterblock it is refused with "Too many solid voxels" if you remove the cap. The default cap
+  is planned to rise in a later release. The "peak pool flux is 100.64% of Zuber CHF" caution of
+  the pool model still shows. A design saved earlier keeps its own discretization, and you can
+  still choose Adaptive in Plate Lab. This replaces the exception that the E17 1D.9 entry below
+  describes.
+
 - **Autosave hardening (E17 1A.8, native app only).** If an undo takes a design back to its saved
   state, its autosave is deleted at the next autosave check (usually within a minute), so a crash
   after that no longer offers the undone edits. The next edit is autosaved again. On Windows, the
