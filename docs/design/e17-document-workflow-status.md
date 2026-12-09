@@ -2871,3 +2871,42 @@ Who did what:
 For the Windows machine: the handoff document, "After wave 31".
 
 Not verified here: anything on Windows, the thirteen Windows cases of `cryostudio::crash_dump` among them; whether dbghelp keeps the requested bits in the header's `Flags`; whether the control dump holds the heap pattern; how a filtered dump of an executable built by GCC reads in a debugger.
+
+### After wave 31: the owner's answers of 2026-12-09 and the merge choice (2026-12-09, Linux aarch64)
+
+Ruling 69 records the answers and the choice. This commit changes records and the handoff document only. No build and no test ran, and no gate applies.
+
+The process. Before: started 2026-09-26 17:23, 73 days 23 hours of run time at 962 % of one core, `./build/dev-linux-gcc/apps/cryostudio/cryostudio --plate-demo tests/fixtures/plate-e13-loop-series-e0.design.json`, its executable deleted, its working folder in the scratch folder of an older session, its parent a shell of 2026-09-24, and no child process. The owner: "Yes, kill it". `kill` with the default signal at about 15:25 local time; the process was gone at the second check, 0.2 s later. `uptime` a minute later: load average 1.34, 6.18, 8.66.
+
+The branches on 2026-12-09, after `git fetch`:
+
+| Branch | Commit | What it is |
+|---|---|---|
+| `main` | `195252ed` | contained in every branch below |
+| `agent/e17-e18-integration` | `e1de999e` | contained in the three branches below; no pull request uses it |
+| `release/e17-e18-preview-20261127` | `781c0b07` | integration plus 5 commits; head of the draft pull request #173 into `main` |
+| `preview/plate-lab-redesign` | `b4f1046d` | integration plus 18 commits, 4 of them shared with the release branch; head of pull request #174 into the release branch, which has one commit that the preview branch lacks |
+| `agent/e17/wave30` | `13c7ee09` before this commit | the preview branch plus 33 commits; no pull request |
+| `agent/e19/kickoff-draft` | `e19a01bc` | the preview branch plus 6 commits of documents, by the E19 hub session |
+
+Test merges with `git merge-tree --write-tree`, which writes no checkout: the release branch with the wave, the E19 draft with the wave, the release branch with the preview branch. All three end with exit code 0, no conflict.
+
+What the wave changes against `b4f1046d`, as far as it matters to a Windows checkout:
+
+- Files that the wave and the owner's 14 commits (`0782eeb6..b4f1046d`) both change, 8: `native/apps/cryostudio/window_app.cpp`, `document_session.cpp`, `document_session.hpp`, `CMakeLists.txt`, `README.md` and `tests/document_session_test.cpp` in the same folder, `native/libs/app/src/app_state.cpp` and `native/libs/app/tests/app_state_test.cpp`. In `window_app.cpp` the wave adds 42 lines and removes 7: in `ShellState`, in the comment above `openHelpLink`, and in `autosaveTick`, `buildUi` and `runWindowSession`. The owner's commits changed three of those: `ShellState`, `buildUi` and `runWindowSession`. The wave touches nothing under `ui/platelab/`. The wave changes 24 files under `native/` in all.
+- No stored reference, fixture, `.sha256` pin file, shader, CMake preset, toolchain file or submodule pin: `git diff --name-only b4f1046d origin/agent/e17/wave30` lists none under `native/shaders`, `native/libs/conduction/src/vk`, `native/third_party`, `native/cmake`, any `fixtures` folder or `validation/`, and neither `.gitmodules` nor `native/CMakePresets.json`. The Windows references of 2026-11-27 are as Codex left them. The wave does change values that tests hold in their own sources, the pins of P8 in the handoff document: the Adaptive version, now `adaptive-hmm-0.1.3`, and what `cryostudio::e16_defaults` expects of the 404a template (steps 1D.11 and 1D.12).
+- `native/CMakeLists.txt` reads the commit hash once, at configure time, so a build folder that is kept across a checkout stamps the old hash until `cmake --preset` runs again.
+
+The check of the choice, run `wf_758a77c9-974`: two Opus agents at high effort, read-only, 269,493 subagent tokens, 62 tool calls. Each was asked to refute the choice of ruling 69 (c) and (f). Neither could. Their findings that [F] verified and used:
+
+- The handoff document on the integration, release and preview branches is one and the same file (blob `4a001581b1`), written before wave 30. It names the integration branch as the tree to fetch. No copy held a git command for taking the wave. Corrected on the wave branch: the section "Read this first".
+- A Windows checkout that takes the wave by a local merge on its preview branch gets it without a merge commit, and an ordinary push then moves the preview branch before any check has run. "Read this first" therefore takes the wave as a detached checkout.
+- The draft release "Cryo Studio 0.12.0 - Experimental E17/E18 Preview 1" points at `b4f1046d`, and its package `cryostudio-0.12.0-e17-e18-preview.1-b4f1046.zip` was uploaded on 2026-12-02 at 10:33 UTC, ten minutes after that commit was made. The text of #174 reports a Windows run of 311 tests at `896d8d6e`, the commit before. So a Windows machine was probably at work after 2026-11-27. Ten minutes are too short for a full release lane, where the package was built and uploaded from is not recorded, and the repository holds no record of a battery at `b4f1046d`.
+- Stale statements in the handoff document, corrected in this commit, by a dated addition each except in "After wave 31", where two lines were rewritten in place: the header and S1 (the tree to fetch), P1 (the count of tests and "no shader has changed", which holds for the integration branch only: 55 files under `native/shaders` and `native/libs/conduction/src/vk` differ between `main` and the preview branch), S10 and P8 (the Adaptive version, now `adaptive-hmm-0.1.3`), "After wave 31" (the commit, and a `ctest` command without its `--test-dir`), "What the Linux machine holds" (the base of the E19 work), O56 (the path to main), and the items O63 and O64.
+- For the base of the cap change: the commits `4a2f2630..13c7ee09` touch, under `native/`, only `crash_handler.cpp` and `.hpp`, `minidump_reader.cpp` and `.hpp`, `tests/crash_dump_test.cpp`, one block of `native/apps/cryostudio/CMakeLists.txt` and one paragraph of its `README.md`. The cap lives in `native/libs/plate/include/cryo/plate/voxelize.hpp` and the files that name it; none of them is in that list.
+
+The review of these records before the push, run `wf_0c823fb1-87a`: one Opus agent at high effort, read-only, 160,135 subagent tokens, 52 tool calls. Verdict "fix first", twelve findings, all confirmed by [F] and all taken. The ones that mattered: the first draft named the functions of `window_app.cpp` from the headers of the diff hunks, which name the function above a change and not the one that holds it; it said the wave changes no pin, where the pins of P8 are values in test sources that the wave does change; its one block of commands ran the checkout whatever the check of uncommitted work had printed, and its listing of local commits missed those of a detached checkout; its command for joining local work with the wave made the new branch from the wave itself; it gave the upload of the package as proof that a Windows machine was at work, which is an inference; and it said nothing was open in ruling 66, where the answer of 66 (a) is still a relayed one. The reviewer also named the other lines of the handoff document that still send a session to a claim commit, a pull request or the release lane; "Read this first" now lists them.
+
+Told to the E19 hub session, because they are its documents and not this session's: its runbook compares the battery of the cap change with a battery at `b4f1046d`, where `cryostudio::crash_dump` does not exist; `docs/RELEASE-NOTES.md` names the default of 600,000 in two places, and they become wrong when the cap change lands.
+
+Not verified: what the Windows checkout holds; which Windows machine returns; that anything of waves 30 and 31 compiles with GCC 16.1 or passes on Windows; that a battery ran on Windows at `b4f1046d`; the commands of "Read this first" on a Windows machine, which were written here and not run.
