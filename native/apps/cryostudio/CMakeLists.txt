@@ -824,6 +824,20 @@ if(CRYO_BUILD_TESTS)
     LABELS "cpu;app"
     ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
+  # E17 1A.10 ([F] ruling 66): the crash dump holds no design data. The dump type and the
+  # reading of a minidump's bytes are checked on every platform; on Windows the executable is
+  # also its own crashing child and searches the dumps it leaves (other platforms report those
+  # cases as skipped).
+  add_executable(cryostudio_crash_dump_test
+    tests/crash_dump_test.cpp
+    crash_handler.cpp
+    minidump_reader.cpp)
+  target_include_directories(cryostudio_crash_dump_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  cryo_target_warnings(cryostudio_crash_dump_test)
+  cryo_fp_strict(cryostudio_crash_dump_test)
+  add_test(NAME "cryostudio::crash_dump" COMMAND cryostudio_crash_dump_test)
+  set_tests_properties("cryostudio::crash_dump" PROPERTIES LABELS "cpu;app")
+
   # E18 2E.3: the run history session and its 1A hook handlers (spec 2E test 7). The controller
   # and what it compiles are here for the sweep that beforeDocumentReplace cancels.
   add_executable(cryostudio_run_history_session_test
