@@ -45,6 +45,40 @@ std::atomic<unsigned long> g_crashTid{0};
 // Scratch for the terminate handler's exception description (single-shot by the guard above).
 char g_terminateWhat[512] = "";
 
+// The numbers of crash_handler.hpp held to <dbghelp.h>, so the cross-compile check catches a
+// typo in either.
+static_assert(minidump::kNormal == static_cast<unsigned long long>(MiniDumpNormal));
+static_assert(minidump::kWithDataSegs == static_cast<unsigned long long>(MiniDumpWithDataSegs));
+static_assert(minidump::kWithFullMemory ==
+              static_cast<unsigned long long>(MiniDumpWithFullMemory));
+static_assert(minidump::kFilterMemory == static_cast<unsigned long long>(MiniDumpFilterMemory));
+static_assert(minidump::kWithUnloadedModules ==
+              static_cast<unsigned long long>(MiniDumpWithUnloadedModules));
+static_assert(minidump::kWithIndirectlyReferencedMemory ==
+              static_cast<unsigned long long>(MiniDumpWithIndirectlyReferencedMemory));
+static_assert(minidump::kWithProcessThreadData ==
+              static_cast<unsigned long long>(MiniDumpWithProcessThreadData));
+static_assert(minidump::kWithPrivateReadWriteMemory ==
+              static_cast<unsigned long long>(MiniDumpWithPrivateReadWriteMemory));
+static_assert(minidump::kWithThreadInfo ==
+              static_cast<unsigned long long>(MiniDumpWithThreadInfo));
+static_assert(minidump::kWithFullAuxiliaryState ==
+              static_cast<unsigned long long>(MiniDumpWithFullAuxiliaryState));
+static_assert(minidump::kWithPrivateWriteCopyMemory ==
+              static_cast<unsigned long long>(MiniDumpWithPrivateWriteCopyMemory));
+static_assert(kCrashDumpType ==
+              static_cast<unsigned long long>(MiniDumpNormal | MiniDumpWithThreadInfo |
+                                              MiniDumpWithUnloadedModules |
+                                              MiniDumpFilterMemory));
+static_assert(kFormerCrashDumpType ==
+              static_cast<unsigned long long>(MiniDumpNormal | MiniDumpWithThreadInfo |
+                                              MiniDumpWithUnloadedModules |
+                                              MiniDumpWithIndirectlyReferencedMemory));
+
+// The dump type of this process. Always kCrashDumpType in the app; only the child process of
+// cryostudio::crash_dump changes it, through detail::setMiniDumpTypeForTest.
+unsigned long long g_miniDumpType = kCrashDumpType;
+
 void boundedCopy(char* dst, size_t cap, const char* src) {
   size_t i = 0;
   for (; src != nullptr && src[i] != '\0' && i + 1 < cap; ++i) dst[i] = src[i];
@@ -226,9 +260,18 @@ void writeCrashReport(EXCEPTION_POINTERS* ex, const char* reason, const char* de
         mei.ThreadId = GetCurrentThreadId();
         mei.ExceptionPointers = ex;
         mei.ClientPointers = FALSE;
-        const auto type = static_cast<MINIDUMP_TYPE>(
-            MiniDumpNormal | MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules |
-            MiniDumpWithIndirectlyReferencedMemory);
+        // The dump type (E17 1A.10, [F] ruling 66: the dump holds no design data, whatever the
+        // crash recovery option says; this process is broken and reads no setting):
+        //  * MiniDumpNormal: the call stack of every thread, the modules and the exception.
+        //  * MiniDumpWithThreadInfo: thread state (times, start address, affinity), no memory.
+        //  * MiniDumpWithUnloadedModules: recently unloaded modules, a list of names.
+        //  * MiniDumpFilterMemory: stack memory is filtered down to the pointer values a stack
+        //    trace needs, so local variables (short strings and numbers of a design) are gone.
+        //  * Not MiniDumpWithIndirectlyReferencedMemory (written before 1A.10): it adds the
+        //    heap pages that stack values point to, where the geometry and arrays of an open
+        //    design live. Nor any other bit of kDumpProcessMemoryBits (data segments, full,
+        //    private read-write or write-copy memory, process/thread data, auxiliary state).
+        const auto type = static_cast<MINIDUMP_TYPE>(g_miniDumpType);
         const BOOL ok = writeDump(GetCurrentProcess(), pid, df, type,
                                   ex != nullptr ? &mei : nullptr, nullptr, nullptr);
         CloseHandle(df);
@@ -275,6 +318,14 @@ void onAbort(int) {
 }
 
 }  // namespace
+
+namespace detail {
+// Test seam (E17 1A.10), in no header: sets the dump type of this process. Only the child
+// process of cryostudio::crash_dump (tests/crash_dump_test.cpp, which declares it) may call it,
+// to write the control dump with kFormerCrashDumpType. The app never calls it.
+void setMiniDumpTypeForTest(unsigned long long type);
+void setMiniDumpTypeForTest(unsigned long long type) { g_miniDumpType = type; }
+}  // namespace detail
 
 void installCrashHandler(const char* buildTag) {
   boundedCopy(g_buildTag, sizeof(g_buildTag), buildTag);

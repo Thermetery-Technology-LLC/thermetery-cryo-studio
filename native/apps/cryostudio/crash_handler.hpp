@@ -9,12 +9,61 @@
 // the uncaught exception's type/what()), the last solver breadcrumb (see setBreadcrumb), and
 // a raw stack of module+offset frames decodable offline with addr2line against the exact exe.
 //
+// The minidump (kCrashDumpType) holds the call stack of every thread, each thread's registers,
+// the loaded and unloaded modules with their paths, and the exception. It holds no heap memory,
+// and its stack memory is filtered down to the pointer values a stack trace needs, so the values
+// of local variables are gone. Reason: E17 [F] ruling 66, the dump holds no design data,
+// whatever the crash recovery option says (step 1A.10).
+//
 // App-shell plumbing only — no solver library is touched, no web twin exists for this file
 // (the same category as gpu_window/win32_dialog). Non-Windows builds compile to no-ops.
 // ============================================================================================
 #pragma once
 
 namespace cryostudio::crash {
+
+/// MINIDUMP_TYPE bits, as plain numbers so a test on any platform can read them (values from
+/// Microsoft's MINIDUMP_TYPE documentation; crash_handler.cpp static_asserts each one against
+/// <dbghelp.h> on Windows). Only the bits this file names are listed.
+namespace minidump {
+inline constexpr unsigned long long kNormal = 0x0;
+inline constexpr unsigned long long kWithDataSegs = 0x1;
+inline constexpr unsigned long long kWithFullMemory = 0x2;
+inline constexpr unsigned long long kFilterMemory = 0x8;
+inline constexpr unsigned long long kWithUnloadedModules = 0x20;
+inline constexpr unsigned long long kWithIndirectlyReferencedMemory = 0x40;
+inline constexpr unsigned long long kWithProcessThreadData = 0x100;
+inline constexpr unsigned long long kWithPrivateReadWriteMemory = 0x200;
+inline constexpr unsigned long long kWithThreadInfo = 0x1000;
+inline constexpr unsigned long long kWithFullAuxiliaryState = 0x8000;
+inline constexpr unsigned long long kWithPrivateWriteCopyMemory = 0x10000;
+}  // namespace minidump
+
+/// The dump type the handler passes to MiniDumpWriteDump (E17 1A.10, [F] ruling 66).
+inline constexpr unsigned long long kCrashDumpType =
+    minidump::kNormal | minidump::kWithThreadInfo | minidump::kWithUnloadedModules |
+    minidump::kFilterMemory;
+
+/// The type written before step 1A.10, kept as the control of the crash_dump test.
+inline constexpr unsigned long long kFormerCrashDumpType =
+    minidump::kNormal | minidump::kWithThreadInfo | minidump::kWithUnloadedModules |
+    minidump::kWithIndirectlyReferencedMemory;
+
+/// The bits that put process memory (heap, globals, every writable page, provider state) into a
+/// dump. None of them may be set in kCrashDumpType.
+inline constexpr unsigned long long kDumpProcessMemoryBits =
+    minidump::kWithDataSegs | minidump::kWithFullMemory |
+    minidump::kWithIndirectlyReferencedMemory | minidump::kWithProcessThreadData |
+    minidump::kWithPrivateReadWriteMemory | minidump::kWithFullAuxiliaryState |
+    minidump::kWithPrivateWriteCopyMemory;
+
+/// True when a dump type (or a dump header's Flags) filters stack memory and sets no bit of
+/// kDumpProcessMemoryBits: the rule of ruling 66 for what a crash dump may hold.
+constexpr bool dumpTypeHoldsNoDesignMemory(unsigned long long type) {
+  return (type & minidump::kFilterMemory) != 0 && (type & kDumpProcessMemoryBits) == 0;
+}
+
+static_assert(dumpTypeHoldsNoDesignMemory(kCrashDumpType));
 
 /// Install the process-wide handlers. Call FIRST in main(), before any thread is spawned.
 /// `buildTag` is copied and included verbatim in every report.

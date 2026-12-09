@@ -9,6 +9,17 @@ copy has a single place to read from.
 
 ## Unreleased
 
+- **The Windows crash dump no longer holds the memory of an open design (E17 1A.10, native app
+  only).** On Windows a crash writes a text report and a minidump to
+  `%APPDATA%\CryoStudio\crashes`, whatever **File** > **Autosave for crash recovery** says. The
+  minidump no longer holds the heap memory that stack variables point to, where the geometry and
+  the arrays of an open design live, and its stack memory is filtered down to the pointer values a
+  call stack needs, so the values of local variables are gone too. It still holds the call stack
+  and registers of each thread, the loaded modules with their paths (which hold the name of the
+  Windows account), the exception, and stack values that look like pointers. The text report is
+  unchanged: its `detail:` line can quote the text of an uncaught exception. Compiled but not yet
+  run on Windows.
+
 - **An Adaptive run that has built its finest level ends with its resolution result (E17 1D.12,
   native app only; the Adaptive algorithm version moves to `adaptive-hmm-0.1.3`).** An Adaptive
   run that had already built and solved the level at its minimum cell size could still end with
@@ -51,8 +62,9 @@ copy has a single place to read from.
   nothing of the session behind and unsaved work is lost. The choice is kept for later sessions in
   `crash-recovery.txt` in the state folder. Copies left by an earlier crash are still offered at
   startup, and Recover deletes them once the design is open. The recent-files list, the run history
-  file beside a saved design, the files a Save writes and the crash report (on Windows a minidump
-  under `%APPDATA%\CryoStudio\crashes`, which can hold parts of an open design) are not covered.
+  file beside a saved design, the files a Save writes and the crash report (on Windows a text
+  report and a minidump under `%APPDATA%\CryoStudio\crashes`; see the E17 1A.10 entry for what
+  the minidump holds) are not covered.
   The Windows side is compiled but not yet run on Windows.
 
 - **Help opens the guides in Notepad on a PC with no program for Markdown files (E17 1D.13, native
