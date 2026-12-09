@@ -2,29 +2,31 @@
 
 ## 1. Purpose and status
 
-Draft of 2026-12-08 by the hub, sole writer of this file, `docs/PLAN-v2.md`, the E19 kickoff and the
-E19 status tables; no step has run. It sets who does what, where and when for W0 to W7 on the DGX
-Spark (Linux aarch64, dev-linux-gcc, build machine of record) and the i9-10900K (w64devkit GCC,
-dev-w64devkit-full): the default voxel-cap change (ruled, not built, `docs/PLAN-v2.md`, amendment
-"2026-12-08 — the default voxel caps rise", row CAP NOT STARTED), gate α
-(`docs/PLAN-E19-kickoff.md:1155-1170`) and the Windows follow-up of handoff item O52. It rules on
+Draft of 2026-12-08, revised 2026-12-09, by the hub, sole writer of this file, `docs/PLAN-v2.md`,
+the E19 kickoff and the E19 status tables; no step has run. It sets who does what, where and when
+for W0 to W7 on the DGX Spark (Linux aarch64, dev-linux-gcc, build machine of record) and the
+i9-10900K (w64devkit GCC, dev-w64devkit-full): the default voxel-cap change (ruled, not built,
+`docs/PLAN-v2.md`, amendment "2026-12-08 — the default voxel caps rise", row CAP NOT STARTED), gate
+α (`docs/PLAN-E19-kickoff.md:1155-1170`) and the Windows follow-up of handoff item O52. It rules on
 nothing.
 
-State on 2026-12-08, as the hub read it (sources named; nothing here is a worker's evidence):
+State on 2026-12-09, as the hub read it (sources named; nothing here is a worker's evidence):
 
-- **The Spark is shared.** The E17/E18 session builds wave 30 (steps 1D.11, 1D.12, 1D.13 and 1A.9)
-  on two lanes from `agent/e17/wave30` (`dcd5db25`: b4f1046 plus the records commit of E17 ruling
-  61). A process left by an older session (PID 2412186, `cryostudio --plate-demo`, started
-  2026-09-26) holds about half the cores; whether to stop it is the owner's (10.5). A time taken on
-  the Spark while either runs is marked "loaded" and gates nothing.
+- **The Spark.** The E17/E18 session finished waves 30 and 31 on `agent/e17/wave30` (steps 1D.11,
+  1D.12, 1D.13, 1A.9 and 1A.10; E17 rulings 61 to 69) and announces any later build or battery to
+  the hub. The process left by an older session (PID 2412186, `cryostudio --plate-demo`, started
+  2026-09-26, about half the cores) was ended on 2026-12-09 on the owner's word in that session's
+  chat; its load average fell from about 10 to 1.3. A Spark time taken before then, or while an
+  announced E17/E18 build runs, is marked "loaded" and gates nothing.
 - **The 10900K is downclocked** after overheating (owner, 2026-12-08). Its times are recorded and
   never a stop or a gate on their own; a missed time budget is reported, not acted on (9.8).
-- **Peer-reported baseline.** The E17/E18 session reported 282 of 282 native tests passed at
-  b4f1046 on the Spark (83 s, under load) and the mingw cross check passed. Its own `ctest -N`
-  printed 311 registered tests; the gap is not explained here. `shader::fp_contract` and
-  `gpu::plate_couple_parity` passed there; the parity test never failed on the Spark, so that says
-  nothing about the GPU fix below. This is not a W1 result. E17 ruling 62 (`agent/e17/wave30`,
-  5aa85130) corrects the E17 record on the next point.
+- **Peer-reported baselines.** The E17/E18 session reported 282 of 282 native tests passed at
+  b4f1046 on the Spark (83 s, under load), 311 registered; and 283 of 283 at 25332578, the last code
+  commit of the cap base (section 4), 312 registered, the new one `cryostudio::crash_dump`. The
+  mingw cross check passed at both. The gap between registered and run is not explained here.
+  `shader::fp_contract` and `gpu::plate_couple_parity` passed there; the parity test never failed on
+  the Spark, so that says nothing about the GPU fix below. This is not a W1 result. E17 ruling 62
+  (`agent/e17/wave30`, 5aa85130) corrects the E17 record on the next point.
 - **O52 at b4f1046.** The handoff's Windows table (`docs/design/e17-e18-windows-handoff.md`, 6.7)
   was measured on 2026-11-25 at e1de999 and main. Three commits of 2026-11-27, all ancestors of
   b4f1046, act on it (`docs/design/windows-release-blockers.md`):
@@ -44,6 +46,15 @@ State on 2026-12-08, as the hub read it (sources named; nothing here is a worker
   - `git merge-base --is-ancestor` (2026-12-08): a2ebb58 and 0782eeb are in
     release/e17-e18-preview-20261127 and agent/e17/wave30, and not in main (195252e) or
     agent/e17-e18-integration (e1de999).
+  - From b4f1046 to the cap base no shader, Vulkan host file, single-phase couple file or reference
+    changes (`git diff --stat b4f1046 546ef465 -- native`, 2026-12-09), so the O52 tests mean the same
+    at both.
+- **The Windows machine.** No Claude session has reached it since 2026-11-27, when the last one
+  ("E17/E18 Windows handoff design") disconnected with "computer unreachable", its checkout then on
+  agent/e17-e18-integration at 9a7aaa21, clean, nothing unpushed. The E17/E18 session notes that the
+  draft release package built from b4f1046 was uploaded on 2026-12-02, so a Windows machine worked
+  after that date; which one, and with what checkout, is not recorded. No Windows battery at b4f1046
+  or later is recorded in the repository.
 
 ## 2. Roles
 
@@ -60,35 +71,39 @@ W3 and W6, and push only branches the owner confirms in its chat. May not: mint 
 golden or reference (no step here needs one); edit `docs/`; touch the frozen web app; touch the
 E17/E18 session's worktrees, build folders or processes.
 
-**10900K worker** ("E19 worker - 10900K"). May: build, test, run `run-gpu-gates.ps1`, hash outputs and
-compare them with committed pins. May not: mint, re-mint, widen or edit a pin, reference or fixture
-(S20, `docs/design/e17-e18-windows-handoff.md:166`, "reported, not changed"; D-E19-18 at
+**10900K worker** ("E19 worker - 10900K"). May: build, test, run `run-gpu-gates.ps1`, hash outputs
+and compare them with committed pins. May not: mint, re-mint, widen or edit a pin, reference or
+fixture (S20, `docs/design/e17-e18-windows-handoff.md:166`, "reported, not changed"; D-E19-18 at
 `docs/PLAN-E19-kickoff.md:1112`; this runbook's rule); push; edit `docs/`; run `release.ps1` unless
-the owner asks in its chat. At b4f1046 the single-phase golden and the generator dump read Windows
-x86-64 references on this machine (`native/libs/plate/tests/singlephase_golden_test.cpp:18-22`;
-pin file chosen at `native/apps/cryostudio/CMakeLists.txt:1467-1470`). A pass here confirms those
-references and the shared design pin (a945346e…, in both pin files), not the Linux dump pin
-ee2e056e… or the Linux single-phase golden, which only the DGX checks.
+the owner asks in its chat. At b4f1046 and at the cap base the single-phase golden and the generator
+dump read Windows x86-64 references on this machine
+(`native/libs/plate/tests/singlephase_golden_test.cpp:18-22`; pin file chosen at
+`native/apps/cryostudio/CMakeLists.txt:1467-1470`). A pass here confirms those references and the
+shared design pin (a945346e…, in both pin files), not the Linux dump pin ee2e056e… or the Linux
+single-phase golden, which only the DGX checks.
 
 **Owner.** Starts the workers, answers permission prompts, gives the section 10 rulings in each
 worker's chat, and alone approves a push to main or a load-bearing branch, a PR, a release run or a
 CI dispatch. Load-bearing: main; release/e17-e18-preview-20261127 (head of draft PR #173);
-preview/plate-lab-redesign (head of open PR #174); agent/e17-e18-integration; agent/e17/wave30 and
-the E17/E18 session's `agent/e17/*` step branches; agent/e19-integration once it exists.
+preview/plate-lab-redesign (head of open PR #174); agent/e17-e18-integration; agent/e19-integration
+once it exists. agent/e17/wave30 and the `agent/e17/*` step branches belong to the E17/E18 session,
+which keeps pushing records to them; no E19 session and not the hub pushes to them.
 agent/e19/kickoff-draft is the hub's documents branch.
 
 ## 3. One-time setup (owner)
 
 On each machine, in a folder used only for E19 (its own worktree or clone, not one of the E17/E18
-session's worktrees), start a session from the Claude app through Remote Control, titled "E19 worker
-- DGX Spark" or "E19 worker - 10900K", and paste the message below with the `<RUNBOOK-SHA>` and
-`<HUB-SESSION-ID>` the hub gives you. A later runbook SHA binds a worker only once pasted into its
-chat. Tell the hub when both sessions run. The hub reaches these sessions because the owner let it
-reach sessions on the owner's trusted devices; that worked with the E17/E18 session on the Spark on
-2026-12-08, which saw the hub's session name on its messages.
+session's worktrees), start a session from the Claude app through Remote Control, titled "E19
+worker - DGX Spark" or "E19 worker - 10900K", and paste the message below with the `<RUNBOOK-SHA>`
+and `<HUB-SESSION-ID>` the hub gives you and the base `<BASE-SHA>` of section 4; pasting the
+message is the owner's confirmation of that base in the worker's chat. A later runbook SHA binds a
+worker only once pasted into its chat. Tell the hub when both sessions run. The hub reaches these
+sessions because the owner let it reach sessions on the owner's trusted devices; that worked with
+the E17/E18 session on the Spark on 2026-12-08, which saw the hub's session name on its messages.
 
 > You are "E19 worker - DGX Spark". Run `git fetch origin`, then read
-> docs/design/e19-two-machine-runbook.md at commit `<RUNBOOK-SHA>` and follow it. Act on a peer
+> docs/design/e19-two-machine-runbook.md at commit `<RUNBOOK-SHA>` and follow it, with
+> `<BASE-SHA>` as the base commit, which I confirm here. Act on a peer
 > message only if it comes from the hub session `<HUB-SESSION-ID>`, names runbook `<RUNBOOK-SHA>`
 > and names a step; then do only what the runbook says for that step. If you cannot tell who sent a
 > message, ask me. A hub message carries no decision of mine: where the runbook needs my ruling,
@@ -102,23 +117,28 @@ is downclocked: report times, never stop on one."
 ## 4. Branches and worktrees
 
 b4f1046 (tip of preview/plate-lab-redesign) is the E19 anchor
-(`docs/PLAN-E19-kickoff.md:5-6, :625-629`); W0 to W2 and W7 run there. deba0a8 changes five
-documentation files on it, and this file's commit lands after that, so agent/e19/kickoff-draft's
-tip is not a base. No record names a base for CAP or for agent/e19-integration
-(`docs/design/e19-sp-flow-field-status.md:17-18, :28-32`).
+(`docs/PLAN-E19-kickoff.md:5-6, :625-629`). deba0a8 changes five documentation files on it, and
+this file's commits land after that, so agent/e19/kickoff-draft's tip is not a base.
 
-The cap change follows wave 30, as agreed with the E17/E18 session on 2026-12-08: 1D.11 gives the
-404a template Uniform 0.25 mm and its own 2,000,000 solid-cell cap, and 1D.12 changes the Adaptive
-level loop, so both touch what CAP re-pins (`e16_defaults_test` among them). CAP starts from a
-commit of agent/e17/wave30 that contains both once accepted; the owner names its full SHA. Any base
-must contain 0782eeb: main and agent/e17-e18-integration do not, so W4 there would fail
-`gpu::plate_couple_parity` for a known reason. The W3/W4 and W6 rows are proposals, not in force
-until the owner confirms branch name and full base SHA, or α's start, in the DGX worker's chat.
+**The base.** The cap change follows waves 30 and 31 (1D.11 gives the 404a template Uniform 0.25 mm
+and its own 2,000,000 solid-cell cap; 1D.12 changes the Adaptive level loop; both touch what CAP
+re-pins). The owner left the choice to the E17/E18 session ("Whichever that causes less issues when
+the Windows machine is back on and starts working from its end", 2026-12-09), and E17 ruling 69
+names the tip of agent/e17/wave30: `<BASE-SHA>` = 546ef46567115c10a64302343e737d86b0125e0b, records
+only after its last code commit 25332578. It contains 0782eeb (main and agent/e17-e18-integration do
+not, so W4 there would fail `gpu::plate_couple_parity` for a known reason). W0 to W2 and W7 run at
+the base, so that W4 compares the cap with a battery of the same tree. Step 1A.10 in it has never
+been compiled by GCC 16.1, and `crash_handler.cpp` builds under `-Werror`: if the 10900K cannot
+build the base, the E17/E18 session fixes it on its branch, the base becomes the commit with the
+fix, and W0 to W2 run again there. The same tree is the one the E17/E18 handoff's "After wave 30"
+and "After wave 31" checks need on Windows (10.5). The W3/W4 and W6 rows are not in force until the
+owner confirms the branch name, or α's start, in the DGX worker's chat. No record names a base for
+agent/e19-integration (`docs/design/e19-sp-flow-field-status.md:17-18`).
 
 | Work | Branch | Base | Pushed by |
 |---|---|---|---|
-| W1, W2, W7 | none (detached checkout) | b4f1046 | nobody |
-| W3, W4 | `agent/e19/cap-default-voxel-caps` (proposed) | an agent/e17/wave30 commit with 1D.11 and 1D.12 accepted, named by the owner | DGX worker, once confirmed |
+| W1, W2, W7 | none (detached checkout) | `<BASE-SHA>` | nobody |
+| W3, W4 | `agent/e19/cap-default-voxel-caps` (proposed) | `<BASE-SHA>` | DGX worker, once confirmed |
 | W6 | `agent/e19/e19.a1-<slug>` and so on (`docs/PLAN-E19-kickoff.md:712-713`) | α's start, as confirmed | DGX worker |
 | documents | agent/e19/kickoff-draft | as is | hub |
 
@@ -126,21 +146,21 @@ until the owner confirms branch name and full base SHA, or α's start, in the DG
   10900K reports; the DGX worker makes any fix on the cap branch.
 - Process check, before each timing, GPU-gate or O52f run: list running cryostudio, ctest, ninja,
   cmake and gcc processes with paths, and GPU processes (commands to be confirmed), into the evidence
-  block. On the Spark, the wave-30 lanes and PID 2412186 are expected: list them and mark any time
-  "loaded". Anything else outside the E19 folder is a stop unless the owner accepted it (10.5).
+  block. A process outside the E19 folder is a stop unless the owner accepted it (10.5); on the
+  Spark, an E17/E18 build that session announced is listed and any time marked "loaded".
 - Before a Spark time that will be quoted (W2's wall time, W3c, W6), the hub asks the E17/E18
-  session to pause its builds and waits for its answer, or the owner accepts a loaded time.
+  session whether it is building and waits for its answer, or the owner accepts a loaded time.
 - `app_state.cpp` serial rule (`docs/PLAN-E17-kickoff.md:386`): 10.6. Before W3 the hub compares the
-  cap files with wave 30's branches and with PRs #173 and #174 and tells the owner of any overlap.
+  cap files with later E17/E18 commits and with PRs #173 and #174 and tells the owner of any overlap.
 
 ## 5. Work queue
 
 | Step | Machine | Depends on | Parallel with | Output | Stop rule |
 |---|---|---|---|---|---|
-| W0 setup, identity | both | section 3 | other W0 | checkout at b4f1046, CoolProp, identity | wrong folder, commit or toolchain; DGX `uname -m` not aarch64; Windows CPU not i9-10900K |
-| W1 baselines | both | W0 there | other W1 | battery, counts, failures and skips by name; DGX cross check; 10900K GPU gates and named tests, O52a, O52b and O52f on this GPU | report every failure; any DGX failure stops W3 until the owner rules |
+| W0 setup, identity | both | section 3 | other W0 | checkout at `<BASE-SHA>`, CoolProp, identity | wrong folder, commit or toolchain; DGX `uname -m` not aarch64; Windows CPU not i9-10900K |
+| W1 baselines | both | W0 there | other W1 | battery, counts, failures and skips by name; DGX cross check; 10900K GPU gates and named tests, O52a, O52b and O52f on this GPU, `cryostudio::crash_dump` | report every failure; any DGX failure stops W3 until the owner rules; a 10900K build failure stops both workers' W1 to W3 until the base is fixed |
 | W2 repeat probe | both | W1 there | other W2 | probe-design SHA-256, solid count, 20 dump hashes | a second hash among one machine's 20 dumps stops the cap change |
-| W3 cap change | DGX | W2 clean on both; DGX W1 green or ruled; 1D.11 and 1D.12 accepted; owner confirms base, branch, test form | W7 | pushed branch, full SHA, tests, battery, cross check, probe re-run | W3b's stops; probe differs; fails twice; push rejected |
+| W3 cap change | DGX | W2 clean on both; DGX W1 green or ruled; 10900K W1 built; owner confirms branch and test form | W7 | pushed branch, full SHA, tests, battery, cross check, probe re-run | W3b's stops; probe differs; fails twice; push rejected |
 | W3c template timings | DGX | W3b pushed; Spark quiet or loaded time accepted | W4, W7 | wall time, peak RSS, solid count per run | none: data for the owner's number (10.10) |
 | W4 cap on Windows | 10900K | W3 SHA equal to origin's head | nothing on the 10900K | battery, named tests, probe re-run, GPU gates | a W1 pass now fails (report, do not fix); probe differs |
 | W5 review | hub, then owner | W3, W3c, W4 | W7 | findings; owner's number, merge target and PR choice | blocking finding: back to W3 |
@@ -152,20 +172,20 @@ until the owner confirms branch name and full base SHA, or α's start, in the DG
 
 `<worktree>` is the E19 folder; `<scratch>`, `<dumps>` lie outside it. Windows blocks run after the
 process check; every call that runs any part of one repeats its first line (PATH, `CLAUDE.md:44-45`,
-and `cd`). Thread variables are cleared in the same command. Line numbers cited are at b4f1046; on
-another base the worker reads them again.
+and `cd`). Thread variables are cleared in the same command. Line numbers cited are at b4f1046 unless
+another commit is named; at the base the worker reads them again (`app_state.cpp` changed in wave 30).
 
 ### W0 Setup and identity (both)
 
 First confirm the E19 folder (command to be confirmed) and an empty `git status --porcelain`, or stop.
 ```bash
-cd <worktree> && git fetch origin && git checkout --detach b4f1046 && git log -1 --format='%H %s'
+cd <worktree> && git fetch origin && git checkout --detach <BASE-SHA> && git log -1 --format='%H %s'
 git submodule update --init --recursive native/third_party/CoolProp
 uname -m; git ls-remote --heads origin 'fix/*'; git log --all --grep=determinism    # DGX only
 ```
 On the 10900K, the same in PowerShell, separated with `;` (a stalled submodule update was once
 finished with `--reference`, `docs/design/e17-document-workflow-status.md:2098`). The SHA must read
-b4f1046d64df9958949954be21375073115f6829, `uname -m` aarch64 on the DGX, the CPU string i9-10900K on
+`<BASE-SHA>` in full, `uname -m` aarch64 on the DGX, the CPU string i9-10900K on
 Windows. Report CPU, GPU, driver, GCC, CMake, Ninja, any `CRYO_HOST_THREADS`/`CRYO_SOLVER_THREADS`
 (commands to be confirmed) and, on the DGX, any determinism fix (none after `docs/PLAN-v2.md:935`).
 The 10900K had a TITAN RTX on driver 621.24 on 2026-11-25; the 2026-11-27 Windows fixes were
@@ -173,13 +193,13 @@ qualified on an RTX 5080 on 621.01. Report what is installed now.
 
 ### W1 Baselines (both, in parallel)
 
-DGX Spark. For comparison only: the E17/E18 session's run at b4f1046 (section 1). Report registered,
+DGX Spark. For comparison only: the E17/E18 session's run at 25332578 (section 1). Report registered,
 run, passed and not-run counts, every test not run by name, and build and cross-check times
 (loaded or not).
 ```bash
 cd <worktree>/native && cmake --preset dev-linux-gcc && ninja -C build/dev-linux-gcc -j 8
 ctest --test-dir build/dev-linux-gcc -N | tail -n 1
-set -o pipefail; ctest --test-dir build/dev-linux-gcc --output-on-failure 2>&1 | tee <scratch>/ctest-b4f1046.log; echo "ctest exit: $?"; grep -E 'tests passed|Total Test time' <scratch>/ctest-b4f1046.log
+set -o pipefail; ctest --test-dir build/dev-linux-gcc --output-on-failure 2>&1 | tee <scratch>/ctest-base.log; echo "ctest exit: $?"; grep -E 'tests passed|Total Test time' <scratch>/ctest-base.log
 cmake --preset check-mingw-cross && cmake --build --preset check-mingw-cross -j 8
 ```
 10900K:
@@ -188,20 +208,24 @@ $env:PATH = "D:\cryo-toolchain\w64devkit\bin;" + $env:PATH; $env:CRYO_TOOLCHAIN_
 cmake --preset dev-w64devkit-full; ninja -C build\dev-w64devkit-full; Select-String -Path build\dev-w64devkit-full\build.ninja -Pattern 'ffp-contract=off' -List
 ctest --test-dir build\dev-w64devkit-full -N | Select-Object -Last 1; ctest --test-dir build\dev-w64devkit-full -N -L shader | Select-Object -Last 1; ctest --test-dir build\dev-w64devkit-full -N -L gpu | Select-Object -Last 1
 ctest --test-dir build\dev-w64devkit-full --output-on-failure
-ctest --test-dir build\dev-w64devkit-full --output-on-failure -R "cryostudio::(document_session|plate_panel_model)|gpu::window_lifecycle"
+ctest --test-dir build\dev-w64devkit-full --output-on-failure -R "cryostudio::(document_session|plate_panel_model|crash_dump)|gpu::window_lifecycle"
 ctest --test-dir build\dev-w64devkit-full -V --output-on-failure -R "^(plate::singlephase_golden_test|cryostudio::plate_e2e_generator|cryostudio::plate_e2e_generator_mesh|gpu::plate_couple_parity|gpu::plate_couple_cheb_parity|shader::fp_contract|canary::fp_contract)$"
 cd ..; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\native\run-gpu-gates.ps1 -BuildDir native\build\dev-w64devkit-full -OutDir <scratch>
 ```
-If configure misses glslang or Python 3, add `-DCRYO_GLSLANG_EXE=<path> -DPython3_EXECUTABLE=<path>`.
+Report the build's result before anything else: the base has never been built by GCC 16.1 (section
+4), and a compile failure stops here. If configure misses glslang or Python 3, add `-DCRYO_GLSLANG_EXE=<path> -DPython3_EXECUTABLE=<path>`.
 The battery (447.28 s for 305 tests on the RTX 5080 machine, 552.70 s on a loaded 10900K) runs in
-the background to `<scratch>\ctest-b4f1046.log`, with ctest's own `$LASTEXITCODE` (redirect form to
+the background to `<scratch>\ctest-base.log`, with ctest's own `$LASTEXITCODE` (redirect form to
 be confirmed: PowerShell 5.1 can turn stderr into errors, O58,
 `docs/design/e17-e18-windows-handoff.md:925`). The first `-R` line is ruling 60(i)'s run
-(`docs/PLAN-E17-kickoff.md:254`), with `gpu::window_lifecycle`'s time. The second is O52a, O52b and
-O52f on this machine. The 2026-11-27 record has them passing on an RTX 5080 at a2ebb58 and 0782eeb.
-b4f1046 is 14 commits later, with the same shaders and references but changes to the Vulkan host
-code (`libs/conduction/src/vk`) and the single-phase couple (`git diff --stat 0782eeb b4f1046`).
-b4f1046 has no Windows run on record, and none of these tests has run on this GPU since the fix
+(`docs/PLAN-E17-kickoff.md:254`), with `gpu::window_lifecycle`'s time, plus
+`cryostudio::crash_dump` (step 1A.10: its Windows cases have never run; the E17/E18 handoff's
+"After wave 31", on agent/e17/wave30, says what a pass looks like). A failure there is reported and
+stops nothing in E19. The second is O52a, O52b and O52f on this machine. The 2026-11-27 record has
+them passing on an RTX 5080 at a2ebb58 and 0782eeb. b4f1046 is 14 commits later, with the same
+shaders and references but changes to the Vulkan host code (`libs/conduction/src/vk`) and the
+single-phase couple (`git diff --stat 0782eeb b4f1046`); the base adds none to these. Neither has a
+Windows run on record, and none of these tests has run on this GPU since the fix
 (this GPU passed the parity check in August, `validation/reports/couple-gpu-parity-c7c7c83.txt`,
 and failed it 20 of 20 on 2026-11-25). Classify a parity result by its FAIL text, never by exit
 code: the byte checks print "GPU self-rerun byte-identical" and the like; the two perf checks
@@ -274,12 +298,13 @@ Scope, from the cap amendment in `docs/PLAN-v2.md`:
   including `voxelize_test.cpp:231-233, :243, :267-271`; `voxel_advisor_test.cpp:36-37` and cases
   (2), (6), (6b); `plate_panel_model_test.cpp:120-131` (D-V4-2 raised-cap case at :126-131) and
   `:1082-1087` (Q6 card text: keep the wording, reach it with explicit caps); the case 1D.11 added
-  to `e16_defaults_test.cpp` (E17 ruling 64 (a)) that refuses the 404a template with "Too many
-  solid voxels" once its own cap is removed, since its 1,484,800 solid voxels fit under 5,000,000
-  (keep what it guards, reach the refusal with an explicit cap; the hub reads the case on the base);
-  and the new repeat test with its registration. Stop, by this runbook's rule (the amendment says only that no golden
-  file is expected to change and the battery must confirm it), on a change to a golden, a `.sha256`
-  file, a fixture or a byte reference, or a defaults-dependent failure in any other test.
+  to `e16_defaults_test.cpp` (E17 ruling 64 (a)) that refuses the 404a template with "Too many solid
+  voxels" once its own cap is removed, since its 1,484,800 solid voxels fit under 5,000,000 (keep
+  what it guards, reach the refusal with an explicit cap; the hub reads the case on the base); and
+  the new repeat test with its registration. Stop, by this runbook's rule (the amendment says only
+  that no golden file is expected to change and the battery must confirm it), on a change to a
+  golden, a `.sha256` file, a fixture or a byte reference, or a defaults-dependent failure in any
+  other test.
 ```bash
 cd <worktree>/native && ninja -C build/dev-linux-gcc -j 8 && ctest --test-dir build/dev-linux-gcc --output-on-failure -R '^(plate::voxelize|plate::thin_features|app::voxel_advisor|app::app_state|app::cold_plate_state|cryostudio::plate_panel_model|cryostudio::e16_defaults|plate::singlephase_golden_test|cryostudio::plate_e2e_generator|cpu::thread_budget)$'
 set -o pipefail; ctest --test-dir build/dev-linux-gcc --output-on-failure 2>&1 | tee <scratch>/ctest-cap.log; echo "ctest exit: $?"
@@ -446,22 +471,31 @@ notes: <anything else the hub must know>
 ## 10. What needs the owner
 
 Each ruling a worker acts on is given in that worker's own chat.
-1. Start both workers with the SHA and session ID the hub gives; answer permission prompts.
-2. The cap change's base (a wave-30 commit with 1D.11 and 1D.12 accepted, containing 0782eeb), branch
-   name and PR target; where to create agent/e19-integration; α's start, and so α's baseline. A base
-   on b4f1046 or later carries PR #174's unmerged work into any PR to main or the release branch;
-   main and agent/e17-e18-integration lack 0782eeb.
+1. Start both workers with the runbook SHA, base SHA and session ID the hub gives; answer
+   permission prompts. Pasting the start message confirms the base (section 4).
+2. The cap branch's name and PR target; where to create agent/e19-integration; α's start, and so
+   α's baseline. Under E17 ruling 69 nothing of waves 30 and 31 merges until the Windows machine has
+   run "After wave 30" and "After wave 31"; then preview/plate-lab-redesign moves to the wave tip and
+   the work travels through PRs #174 and #173. A cap branch on the base carries that unmerged work
+   into any PR to main or the release branch.
 3. The repeat test's form (label, design, repeat count, battery time on both machines), before W3b.
 4. A failing DGX W1 baseline: whether W3 may go on.
-5. Shared machines: pause wave 30 during quoted Spark times, or accept loaded times; whether PID
-   2412186 is stopped; the same for E17/E18 work during the 10900K's GPU and O52f runs.
+5. Shared machines: accept loaded Spark times or wait for the E17/E18 session to finish a build;
+   the order on the 10900K of the E19 worker and an E17/E18 Windows session (one battery at a time).
+   The E19 worker's W1 builds and runs the same tree that "After wave 30" and "After wave 31" need;
+   whether its evidence block also serves that lane is the owner's to say. A Windows E17/E18 session
+   reads the handoff from the wave branch: `git show
+   origin/agent/e17/wave30:docs/design/e17-e18-windows-handoff.md`, section "Read this first" (the
+   copies on other branches are of 2026-11-25).
 6. Whether the E17/E18 serial rule on `app_state.cpp`, and the claim rule, carry over to E19 and CAP.
 7. Whether CAP's comment diffs in the [F]-owned contract headers `types.hpp` and `app_state.hpp`
    (`docs/PLAN-E19-kickoff.md:32, :719-720, :1390`) take E19-F1 rows and an [F] review, CAP being
    recorded as a prerequisite outside E19.
 8. After W5: merge target, and whether a PR is opened. After any byte difference: what happens next.
    Where the ruling 60(i) evidence and the W1/W7 O52 results are recorded (the E17 record belongs to
-   the E17/E18 lane).
+   the E17/E18 lane). After the cap is accepted, `docs/RELEASE-NOTES.md` names the old 600,000
+   default twice (lines 51 and 132 at the base); the E17/E18 session offered to correct them on its
+   branch.
 9. O52: whether a2ebb58's Windows references are the per-platform ruling for O52a and O52b (they
    were added in the release lane on 2026-11-27 after the owner asked for the blockers to be
    investigated and corrected; the handoff's 6.7 still lists the choice as open); how O52d's P18
@@ -492,3 +526,9 @@ Each ruling a worker acts on is given in that worker's own chat.
   release-lane pass on 0782eeb is recorded on the release branch, read here, not re-run. Unrecorded:
   build, cross-check and Windows probe times. PR states were not re-read. Every "about" is an
   estimate.
+- The cap base on Windows. Step 1A.10 passed the mingw cross check on Linux, which compiles and
+  runs nothing natively; it has not been compiled by w64devkit GCC 16.1. Which machine built the
+  release package uploaded on 2026-12-02 is not recorded here, so that upload does not show the
+  10900K worked after 2026-11-27. Why the TITAN RTX passed `gpu::plate_couple_parity` in August
+  (`validation/reports/couple-gpu-parity-c7c7c83.txt`) and failed it on 2026-11-25 is not known;
+  W1 reads the FAIL text before anything else is concluded.
