@@ -75,7 +75,10 @@ state folder (a `--frames` run without `--state-dir`).
 The item does not cover four things, and none of them changes when you turn it off: the Open Recent
 list (`recent.json`), the run history file beside a saved design (`<design>.cryoruns`), the files a
 Save writes, and the crash report. On Windows a crash writes a text report and a minidump to
-`%APPDATA%\CryoStudio\crashes`, and the minidump can hold parts of the open design.
+`%APPDATA%\CryoStudio\crashes`. Since E17 1A.10 the minidump no longer holds the heap memory that
+stack variables point to, and its stack memory is filtered down to the pointer values a call stack
+needs. It still holds the call stack and registers of each thread, the module paths and the
+exception. The text report can quote the text of an uncaught exception.
 
 **File ▸ Export** writes a result to a file, after Save As. Its items are *Cycle state points (CSV)*,
 *Cycle summary (CSV)*, *Plate summary (CSV)*, *Coolant channel march (CSV)*, *Per-source results
