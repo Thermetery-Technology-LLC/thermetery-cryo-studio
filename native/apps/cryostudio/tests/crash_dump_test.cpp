@@ -445,9 +445,20 @@ bool runMode(const std::wstring& exe, const fs::path& root, const char* mode, Mo
   check(run.exitCode != 0 && run.exitCode != STILL_ACTIVE,
         tag + "the child exits non-zero, its exit code is " + hex(run.exitCode));
   listCrashFiles(r);
+  // A child that left nothing most likely could not write where it was told to: the handler
+  // reads APPDATA with GetEnvironmentVariableA into MAX_PATH characters, and without a usable
+  // value it writes to a folder named crashes in its working folder. The message says so.
+  const std::string hint =
+      r.txt.empty() && r.dmp.empty()
+          ? ". If the temp folder's path has characters outside the ANSI code page, or is close "
+            "to MAX_PATH, the handler could not write there (it reads APPDATA with "
+            "GetEnvironmentVariableA) and may have left its files in a folder named crashes in "
+            "the test's working folder: set TEMP and TMP to a short ASCII folder and run again"
+          : "";
   check(r.txt.size() == 1 && r.dmp.size() == 1,
         tag + "exactly one crash-*.txt and one crash-*.dmp in " + display(r.crashDir) +
-            ", found " + std::to_string(r.txt.size()) + " and " + std::to_string(r.dmp.size()));
+            ", found " + std::to_string(r.txt.size()) + " and " + std::to_string(r.dmp.size()) +
+            hint);
   if (r.dmp.size() != 1) return false;
   r.dump = readFile(r.dmp[0]);
   const MinidumpSummary s = readMinidumpSummary(r.dump);
