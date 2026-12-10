@@ -12,18 +12,24 @@
 // The minidump (kCrashDumpType) holds the call stack of every thread, each thread's registers,
 // the loaded and unloaded modules with their paths, and the exception. It holds no heap memory.
 // Reason: E17 [F] ruling 66, the dump holds no design data, whatever the crash recovery option
-// says (step 1A.10). The type asks the library for MiniDumpFilterMemory, but on Windows 10
-// (10.0.19044) in the run of 2026-12-10 the library's flag alone left the stack memory of the
-// crashing thread in the dump. Since step 1A.11 the app filters the stack memory itself
-// (minidump_stack_filter.hpp) before it keeps the dump: a stack word stays only when its value
-// is an address inside a loaded module or inside a thread's stack, so a number of a design that
-// happens to equal such an address stays as well. When the filter refuses a dump, no .dmp is
-// written, and the text report's "minidump:" line says why.
+// says (step 1A.10). The type asks the library for MiniDumpFilterMemory. In the first run of the
+// crash dump test on a Windows machine, on 2026-12-10, the library's flag alone left a 512-byte
+// test pattern whole in the stack memory of one thread; the report of that run gives no Windows
+// version and does not say which thread raised the exception. Since step 1A.11 the app filters
+// the memory of the dump itself (minidump_stack_filter.hpp) before it keeps the dump: a stack word
+// stays only when its value is an address inside a loaded module or inside a thread's stack, so a
+// number of a design that happens to equal such an address stays as well, and every other memory
+// range of the dump is set to zero. The registers of every thread stay, the floating-point and
+// vector registers included; they can hold numbers a thread was computing with. When the filter
+// refuses a dump, no .dmp is written, and the text report's "minidump:" line says why. The app's
+// filter has not yet run on Windows.
 //
 // App-shell plumbing only — no solver library is touched, no web twin exists for this file
 // (the same category as gpu_window/win32_dialog). Non-Windows builds compile to no-ops.
 // ============================================================================================
 #pragma once
+
+#include <cstdint>
 
 namespace cryostudio::crash {
 
@@ -69,6 +75,17 @@ constexpr bool dumpTypeHoldsNoDesignMemory(unsigned long long type) {
 }
 
 static_assert(dumpTypeHoldsNoDesignMemory(kCrashDumpType));
+
+/// The test seam of the app's own filter (E17 1A.11). The handler keeps a 32-bit seam value that
+/// is 0 in the app. The app's filter is off only when that value equals kAppFilterOffForTest,
+/// which only the child process of cryostudio::crash_dump sets. Every other value means on, so a
+/// stray write into the value (one zero byte, for example) cannot turn the filter off.
+inline constexpr std::uint32_t kAppFilterOffForTest = 0x7E3AC95Bu;
+
+/// True when a seam value turns the app's filter off.
+constexpr bool appFilterOffForTest(std::uint32_t seamValue) {
+  return seamValue == kAppFilterOffForTest;
+}
 
 /// Install the process-wide handlers. Call FIRST in main(), before any thread is spawned.
 /// `buildTag` is copied and included verbatim in every report.

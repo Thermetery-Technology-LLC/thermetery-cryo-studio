@@ -13,7 +13,8 @@
 // exception nothing handles. The parent runs it three times, with APPDATA pointing into a fresh
 // temp folder: "filtered" (the dump as the app writes it, filtered by the app) must hold no
 // 32-byte piece of S or H; "library" (the app's dump type, the app's filter off through a test
-// seam) must hold no piece of H, and the test prints whether the library alone removed S;
+// seam) must hold no piece of H, its text report must say that the app did not filter the dump,
+// and only then does the test print whether the library alone removed S;
 // "control" (the type written before 1A.10 and no filter by the app, through the test seams)
 // must hold both, so the test shows it can tell the dumps apart. On other platforms these cases
 // are reported as skipped.
@@ -45,10 +46,11 @@ namespace cryostudio::crash::detail {
 // Test seam (E17 1A.10), defined in crash_handler.cpp and declared in no header: the dump type
 // of this process. Only the child process below calls it, for the control dump.
 void setMiniDumpTypeForTest(unsigned long long type);
-// Test seam (E17 1A.11), defined in crash_handler.cpp and declared in no header: turns the
-// app's own filter of the dump off. Only the child process below calls it, for the control dump
-// and for the dump that shows what the library does alone.
-void setMiniDumpAppFilterForTest(bool on);
+// Test seam (E17 1A.11), defined in crash_handler.cpp and declared in no header: sets the seam
+// value of the app's own filter. The filter is off only when the value is kAppFilterOffForTest.
+// Only the child process below calls it, for the control dump and for the dump that shows what
+// the library does alone.
+void setMiniDumpAppFilterSeamForTest(std::uint32_t value);
 }  // namespace cryostudio::crash::detail
 #endif
 
@@ -62,6 +64,8 @@ using cryostudio::crash::readMinidumpLayout;
 using cryostudio::crash::StackFilterResult;
 using cryostudio::crash::StackFilterStatus;
 using cryostudio::crash::stackFilterStatusText;
+using cryostudio::crash::appFilterOffForTest;
+using cryostudio::crash::kAppFilterOffForTest;
 using cryostudio::crash::dumpTypeHoldsNoDesignMemory;
 using cryostudio::crash::kCrashDumpType;
 using cryostudio::crash::kDumpProcessMemoryBits;
@@ -285,6 +289,31 @@ std::uint64_t get64(const Bytes& b, std::size_t at) {
   for (std::size_t i = 0; i < 8; ++i) v |= static_cast<std::uint64_t>(b[at + i]) << (8 * i);
   return v;
 }
+std::uint32_t get32(const Bytes& b, std::size_t at) {
+  std::uint32_t v = 0;
+  for (std::size_t i = 0; i < 4; ++i) v |= static_cast<std::uint32_t>(b[at + i]) << (8 * i);
+  return v;
+}
+
+// The index in the thread list of the thread that the exception stream (6) names, or -1 when
+// the dump has no exception stream, the stream is shorter than its ThreadId or lies outside the
+// dump, or no thread of the list has that ThreadId. `l` is the layout of `dump`.
+std::int64_t exceptionThreadIndex(const Bytes& dump, const MinidumpLayout& l) {
+  if (!l.ok()) return -1;
+  for (std::uint32_t i = 0; i < l.streamCount; ++i) {
+    const std::size_t e = static_cast<std::size_t>(l.directoryRva) + 12u * i;
+    if (get32(dump, e) != cryostudio::crash::minidump_layout::kExceptionStream) continue;
+    const std::uint64_t size = get32(dump, e + 4);
+    const std::uint64_t rva = get32(dump, e + 8);
+    if (size < 4 || rva + 4 > dump.size()) return -1;
+    const std::uint32_t id = get32(dump, static_cast<std::size_t>(rva));
+    for (std::uint32_t t = 0; t < l.threadCount; ++t) {
+      if (cryostudio::crash::minidumpThreadId(dump.data(), l, t) == id) return t;
+    }
+    return -1;
+  }
+  return -1;
+}
 
 struct SynThread {
   std::uint64_t stackStart = 0;
@@ -295,6 +324,8 @@ struct SynModule {
   std::uint64_t base = 0;
   std::uint32_t size = 0;
 };
+// Each module also gets a name string ("m<index>.dll" in UTF-16), a CodeView record of 24 bytes
+// (0x52) and a misc record of 8 bytes (0x53), placed by the builder.
 struct SynRange {
   std::uint64_t start = 0;
   Bytes data;
@@ -315,6 +346,8 @@ struct SynDump {
   std::size_t directoryRva = 0;
   std::size_t threadListRva = 0, moduleListRva = 0, memoryListRva = 0;
   std::vector<std::size_t> stackRva, contextRva, rangeRva, extraRva;
+  std::vector<std::size_t> nameRva, nameSize, cvRva, miscRva;  // per module; nameSize with the
+                                                               // length field and the null
   // The directory entry of stream `type` (the first one), or 0 when there is none.
   std::size_t entry(std::uint32_t type) const {
     const std::size_t n = static_cast<std::size_t>(bytes[8]) | (std::size_t{bytes[9]} << 8);
@@ -330,8 +363,9 @@ struct SynDump {
 };
 
 // Layout: header | directory | thread list | module list | memory list (each stack, then each
-// range) | extra stream data | contexts | 3 padding bytes | stacks | ranges. The buffer ends with
-// the last byte the dump refers to, so every truncation cuts something the filter reads.
+// range) | extra stream data | per module: name, CodeView record, misc record | contexts |
+// 3 padding bytes | stacks | ranges. The buffer ends with the last byte the dump refers to, so
+// every truncation cuts something the filter reads.
 SynDump buildDump(const SynSpec& spec) {
   SynDump d;
   std::vector<std::uint32_t> streams;
@@ -355,6 +389,16 @@ SynDump buildDump(const SynSpec& spec) {
   for (std::size_t i = 0; i < spec.extraStreams.size(); ++i) {
     d.extraRva.push_back(at);
     at += 16;
+  }
+  for (std::size_t m = 0; m < nModules; ++m) {
+    const std::string name = "m" + std::to_string(m) + ".dll";
+    d.nameRva.push_back(at);
+    d.nameSize.push_back(4 + 2 * name.size() + 2);
+    at += 4 + 2 * name.size() + 2;
+    d.cvRva.push_back(at);
+    at += 24;
+    d.miscRva.push_back(at);
+    at += 8;
   }
   for (const SynThread& t : spec.threads) {
     d.contextRva.push_back(at);
@@ -413,6 +457,18 @@ SynDump buildDump(const SynSpec& spec) {
     for (std::size_t i = 0; i < 108; ++i) b[e + i] = 0x4D;  // the fields the filter does not read
     put64(b, e, spec.modules[m].base);
     put32(b, e + 8, spec.modules[m].size);
+    put32(b, e + 20, static_cast<std::uint32_t>(d.nameRva[m]));
+    put32(b, e + 76, 24);
+    put32(b, e + 80, static_cast<std::uint32_t>(d.cvRva[m]));
+    put32(b, e + 84, 8);
+    put32(b, e + 88, static_cast<std::uint32_t>(d.miscRva[m]));
+    const std::string name = "m" + std::to_string(m) + ".dll";
+    put32(b, d.nameRva[m], static_cast<std::uint32_t>(2 * name.size()));
+    for (std::size_t k = 0; k < name.size(); ++k) {
+      b[d.nameRva[m] + 4 + 2 * k] = static_cast<unsigned char>(name[k]);
+    }
+    for (std::size_t k = 0; k < 24; ++k) b[d.cvRva[m] + k] = 0x52;
+    for (std::size_t k = 0; k < 8; ++k) b[d.miscRva[m] + k] = 0x53;
   }
   put32(b, d.memoryListRva, static_cast<std::uint32_t>(nRanges));
   for (std::size_t t = 0; t < nThreads; ++t) {
@@ -493,7 +549,9 @@ std::uint64_t textBits(const char (&s)[9]) {
 }
 
 // Two threads, two modules, a memory list with both stacks, one range inside a module, one range
-// outside every module and one that crosses the end of a module. The words of T1, by index:
+// outside every module and one that crosses the end of a module. Each of the three ranges is
+// cleared whole: a range that is not a stack is cleared, also inside a module. The words of T1,
+// by index:
 //   0-7  a planted pattern (64 bytes of S)              cleared
 //   8    an address inside M1                           kept
 //   9    an address inside T2's stack                   kept
@@ -510,9 +568,9 @@ std::uint64_t textBits(const char (&s)[9]) {
 //   20   eight bytes of text ("Fin 0.8m")               cleared
 //   21   an address inside T1's own stack               kept
 //   22   an address inside M2                           kept
-//   23-31 zero                                          cleared (stay zero)
+//   23-31 zero                                          stay zero, not counted
 // The words of T2: 0 an address inside M2 (kept), 1 a large number (cleared), 2 T1's start
-// (kept), 3-7 zero (cleared).
+// (kept), 3-7 zero (stay zero, not counted).
 const std::vector<std::size_t> kT1Kept = {8, 9, 10, 11, 14, 15, 21, 22};
 const std::vector<std::size_t> kT2Kept = {0, 2};
 
@@ -543,7 +601,7 @@ SynSpec mainSpec() {
   SynSpec spec;
   spec.threads = {{kT1Start, words(t1), filled(32, 0xC1)}, {kT2Start, words(t2), filled(32, 0xC2)}};
   spec.modules = {{kM1Base, kM1Size}, {kM2Base, kM2Size}};
-  spec.ranges = {{kM2Base + 0x100, filled(32, 0xCC)},                     // inside M2: stays
+  spec.ranges = {{kM2Base + 0x100, filled(32, 0xCC)},                     // inside M2: cleared
                  {kOutStart, Bytes(s.begin() + 64, s.begin() + 112)},     // outside: cleared
                  {kM2Base + kM2Size - 16, filled(32, 0xCD)}};             // crosses M2's end
   return spec;
@@ -556,8 +614,8 @@ void filterKeepsAndClears() {
   const StackFilterResult r = filterMinidumpStacks(b.data(), b.size());
   check(r.ok(), "the main synthetic dump is filtered, status " + statusName(r.status));
 
-  // The expected bytes: the input with every word that is not kept, the range outside and the
-  // range across a module's end set to zero.
+  // The expected bytes: the input with every word that is not kept and every range that is not
+  // a stack set to zero.
   Bytes expected = d.bytes;
   for (std::size_t w = 0; w < 32; ++w) {
     if (std::find(kT1Kept.begin(), kT1Kept.end(), w) == kT1Kept.end()) {
@@ -569,6 +627,7 @@ void filterKeepsAndClears() {
       put64(expected, d.stackRva[1] + 8 * w, 0);
     }
   }
+  for (std::size_t k = 0; k < 32; ++k) expected[d.rangeRva[0] + k] = 0;
   for (std::size_t k = 0; k < 48; ++k) expected[d.rangeRva[1] + k] = 0;
   for (std::size_t k = 0; k < 32; ++k) expected[d.rangeRva[2] + k] = 0;
 
@@ -595,10 +654,9 @@ void filterKeepsAndClears() {
   }
   check(othersZero, "every other word of T1 (pattern, base + size, base - 1, start + size, "
                     "start - 1, integer, double, text) is zero");
-  check(std::equal(b.begin() + static_cast<std::ptrdiff_t>(d.rangeRva[0]),
-                   b.begin() + static_cast<std::ptrdiff_t>(d.rangeRva[0] + 32),
-                   d.bytes.begin() + static_cast<std::ptrdiff_t>(d.rangeRva[0])),
-        "the range inside a module is unchanged");
+  bool insideZero = true;
+  for (std::size_t k = 0; k < 32; ++k) insideZero = insideZero && b[d.rangeRva[0] + k] == 0;
+  check(insideZero, "the range inside a module is zero (a module image also holds data)");
   bool outZero = true;
   for (std::size_t k = 0; k < 48; ++k) outZero = outZero && b[d.rangeRva[1] + k] == 0;
   for (std::size_t k = 0; k < 32; ++k) outZero = outZero && b[d.rangeRva[2] + k] == 0;
@@ -612,20 +670,29 @@ void filterKeepsAndClears() {
   check(contexts, "the thread contexts are unchanged");
   check(b == expected, "the filtered dump equals the expected bytes (every byte outside the "
                        "cleared words and ranges unchanged): " + firstDifference(b, expected));
+  // Cleared counts only what was not zero: 15 words of T1 (8 of the pattern, 4 bounds, the
+  // integer, the double, the text) and 1 of T2; the 14 zero words are not counted. The other
+  // bytes are the three ranges (32 + 48 + 32), none of them zero.
   check(r.stackWordsKept == 10, "10 stack words kept, got " + std::to_string(r.stackWordsKept));
-  check(r.stackWordsCleared == 30,
-        "30 stack words cleared, got " + std::to_string(r.stackWordsCleared));
-  check(r.otherBytesCleared == 80,
-        "80 other bytes cleared (48 + 32), got " + std::to_string(r.otherBytesCleared));
+  check(r.stackWordsCleared == 16,
+        "16 non-zero stack words cleared, got " + std::to_string(r.stackWordsCleared));
+  check(r.otherBytesCleared == 112,
+        "112 other non-zero bytes cleared (32 + 48 + 32), got " +
+            std::to_string(r.otherBytesCleared));
+  check(r.modulesIgnored == 0, "no module ignored, got " + std::to_string(r.modulesIgnored));
   check(r.threads == 2 && r.modules == 2, "2 threads and 2 modules counted, got " +
                                               std::to_string(r.threads) + " and " +
                                               std::to_string(r.modules));
 
-  // Twice gives the same bytes as once.
+  // Twice gives the same bytes as once, and the second run clears nothing.
   Bytes again = b;
   const StackFilterResult r2 = filterMinidumpStacks(again.data(), again.size());
   check(r2.ok() && again == b, "running the filter twice gives the same bytes as once: " +
                                    statusName(r2.status) + ", " + firstDifference(again, b));
+  check(r2.stackWordsKept == 10 && r2.stackWordsCleared == 0 && r2.otherBytesCleared == 0,
+        "the second run reports 10 kept, 0 cleared and 0 other bytes, got " +
+            std::to_string(r2.stackWordsKept) + ", " + std::to_string(r2.stackWordsCleared) +
+            " and " + std::to_string(r2.otherBytesCleared));
 
   // The layout code the Windows cases use reads the same dump.
   const MinidumpLayout l = readMinidumpLayout(d.bytes.data(), d.bytes.size());
@@ -897,9 +964,289 @@ void filterRefusals() {
   check(allRefused, "every truncation of the main synthetic dump is refused and unchanged");
 }
 
+// Sets the file bytes of thread t's stack (in the thread entry and in its memory-list entry).
+void setStack(SynDump& d, std::size_t t, std::size_t rva, std::size_t size) {
+  put32(d.bytes, d.threadEntry(t) + 32, static_cast<std::uint32_t>(size));
+  put32(d.bytes, d.threadEntry(t) + 36, static_cast<std::uint32_t>(rva));
+  put32(d.bytes, d.memoryEntry(t) + 8, static_cast<std::uint32_t>(size));
+  put32(d.bytes, d.memoryEntry(t) + 12, static_cast<std::uint32_t>(rva));
+}
+
+// Sets the file bytes of memory-list entry r.
+void setRange(Bytes& b, const SynDump& d, std::size_t r, std::size_t rva, std::size_t size) {
+  put32(b, d.memoryEntry(r) + 8, static_cast<std::uint32_t>(size));
+  put32(b, d.memoryEntry(r) + 12, static_cast<std::uint32_t>(rva));
+}
+
+// A memory-list range with a stack's start address and size but file bytes of its own is not
+// that stack: it is cleared whole. The same for a range whose addresses lie inside a stack.
+void filterStackCopyRanges() {
+  SynSpec spec = mainSpec();
+  const Bytes s = pattern(g_stackSeed);
+  spec.ranges.push_back({kT1Start, Bytes(s.begin(), s.begin() + 256)});  // T1's addresses, 256 bytes
+  spec.ranges.push_back({kT2Start + 8, filled(16, 0x77)});             // inside T2's addresses
+  const SynDump d = buildDump(spec);
+  Bytes b = d.bytes;
+  const StackFilterResult r = filterMinidumpStacks(b.data(), b.size());
+  check(r.ok(), "a range with T1's start address and size but its own bytes is accepted, status " +
+                    statusName(r.status));
+  bool zero = true;
+  for (std::size_t k = 0; k < 256; ++k) zero = zero && b[d.rangeRva[3] + k] == 0;
+  for (std::size_t k = 0; k < 16; ++k) zero = zero && b[d.rangeRva[4] + k] == 0;
+  check(zero, "a range with T1's start address and size but its own bytes, and a range inside "
+              "T2's addresses, are cleared whole");
+  check(!containsBytes(b, piece(s, 0, 32)) && !containsBytes(b, piece(s, 128, 32)),
+        "no 32-byte piece of the pattern is left after the copy of T1's addresses is cleared");
+  bool pointersKept = true;
+  for (std::size_t w : kT1Kept) {
+    pointersKept = pointersKept && get64(b, d.stackRva[0] + 8 * w) == get64(d.bytes, d.stackRva[0] + 8 * w);
+  }
+  check(pointersKept, "T1's own pointer words stay when a copy of its addresses is cleared");
+  check(r.stackWordsKept == 10 && r.stackWordsCleared == 16 && r.otherBytesCleared == 112 + 256 + 16,
+        "10 kept, 16 cleared and 384 other bytes (112 + 256 + 16), got " +
+            std::to_string(r.stackWordsKept) + ", " + std::to_string(r.stackWordsCleared) + " and " +
+            std::to_string(r.otherBytesCleared));
+}
+
+// A stack at an aligned address whose size is not a multiple of 8 has its last bytes cleared,
+// and a range of fewer than 8 bytes outside every module is cleared.
+void filterSmallPieces() {
+  Bytes t1(19, 0);
+  put64(t1, 0, kM1Base + 8);
+  put64(t1, 8, 42);
+  for (std::size_t k = 16; k < 19; ++k) t1[k] = 0xBB;
+  SynSpec spec;
+  spec.threads = {{kT1Start, t1, filled(16, 0xC1)}};
+  spec.modules = {{kM1Base, kM1Size}};
+  spec.ranges = {{kOutStart, filled(4, 0x77)}};
+  const SynDump d = buildDump(spec);
+  Bytes b = d.bytes;
+  const StackFilterResult r = filterMinidumpStacks(b.data(), b.size());
+  Bytes expected = d.bytes;
+  put64(expected, d.stackRva[0] + 8, 0);
+  for (std::size_t k = 16; k < 19; ++k) expected[d.stackRva[0] + k] = 0;
+  for (std::size_t k = 0; k < 4; ++k) expected[d.rangeRva[0] + k] = 0;
+  check(r.ok() && b == expected,
+        "a 19-byte stack at an aligned address loses its last 3 bytes, and a 4-byte range outside "
+        "every module is zero, status " + statusName(r.status) + ", " + firstDifference(b, expected));
+  check(r.stackWordsKept == 1 && r.stackWordsCleared == 1 && r.otherBytesCleared == 7,
+        "1 word kept, 1 cleared, 7 other bytes (3 + 4), got " + std::to_string(r.stackWordsKept) +
+            ", " + std::to_string(r.stackWordsCleared) + ", " + std::to_string(r.otherBytesCleared));
+}
+
+// A module whose base is below 0x10000 or whose size is above 1 GiB keeps no value, and the
+// filter counts it as ignored. The bounds themselves (base 0x10000, size 1 GiB) are used.
+void filterIgnoredModules() {
+  constexpr std::uint64_t kLowBase = 0x8000;             // below 0x10000: ignored
+  constexpr std::uint64_t kEdgeBase = 0x10000;           // the lowest base used
+  constexpr std::uint64_t kBigBase = 0x0000000100000000ull;
+  constexpr std::uint32_t kBigSize = 0x40000001u;        // above 1 GiB: ignored
+  constexpr std::uint64_t kGiBBase = 0x0000000200000000ull;
+  constexpr std::uint32_t kGiBSize = 0x40000000u;        // 1 GiB: used
+  SynSpec spec;
+  spec.threads = {{kT1Start,
+                   words({kLowBase + 0x10, kEdgeBase + 0x10, kBigBase + 0x10, kGiBBase + 0x10,
+                          kGiBBase + kGiBSize - 1}),
+                   filled(16, 0xC1)}};
+  spec.modules = {{kLowBase, 0x1000}, {kEdgeBase, 0x100}, {kBigBase, kBigSize}, {kGiBBase, kGiBSize}};
+  const SynDump d = buildDump(spec);
+  Bytes b = d.bytes;
+  const StackFilterResult r = filterMinidumpStacks(b.data(), b.size());
+  Bytes expected = d.bytes;
+  put64(expected, d.stackRva[0], 0);
+  put64(expected, d.stackRva[0] + 16, 0);
+  check(r.ok() && b == expected,
+        "a word into a module with a base below 0x10000 or a size above 1 GiB is cleared, and a "
+        "word into a module with base 0x10000 or size 1 GiB stays, status " +
+            statusName(r.status) + ", " + firstDifference(b, expected));
+  check(r.modulesIgnored == 2 && r.modules == 4,
+        "2 of 4 modules ignored, got " + std::to_string(r.modulesIgnored) + " of " +
+            std::to_string(r.modules));
+  const MinidumpLayout l = readMinidumpLayout(d.bytes.data(), d.bytes.size());
+  check(l.ok() && l.modulesIgnored == 2, "the layout counts 2 ignored modules");
+}
+
+// Builds a dump of n threads (each with an empty stack and no context) and m modules.
+SynDump manyEntries(std::size_t n, std::size_t m) {
+  SynSpec spec;
+  spec.memoryList = false;
+  for (std::size_t i = 0; i < n; ++i) spec.threads.push_back({kT1Start + 0x10000 * i, Bytes{}, Bytes{}});
+  for (std::size_t i = 0; i < m; ++i) spec.modules.push_back({kM1Base + 0x10000 * i, 0x1000});
+  return buildDump(spec);
+}
+
+void filterLimits() {
+  using S = StackFilterStatus;
+  {
+    Bytes b = manyEntries(4096, 1).bytes;
+    const StackFilterResult r = filterMinidumpStacks(b.data(), b.size());
+    check(r.ok() && r.threads == 4096, "4096 threads are accepted, status " + statusName(r.status));
+  }
+  expectRefusal("4097 threads", manyEntries(4097, 1).bytes, S::kTooManyEntries);
+  {
+    Bytes b = manyEntries(1, 4096).bytes;
+    const StackFilterResult r = filterMinidumpStacks(b.data(), b.size());
+    check(r.ok() && r.modules == 4096, "4096 modules are accepted, status " + statusName(r.status));
+  }
+  expectRefusal("4097 modules", manyEntries(1, 4097).bytes, S::kTooManyEntries);
+}
+
+// Refusals added after the review of 2026-12-10. The base is the main dump with an exception
+// stream (6).
+void filterRefusalsAfterReview() {
+  using S = StackFilterStatus;
+  SynSpec spec = mainSpec();
+  spec.extraStreams = {6};
+  const SynDump good = buildDump(spec);
+  {
+    Bytes b = good.bytes;
+    const StackFilterResult r = filterMinidumpStacks(b.data(), b.size());
+    check(r.ok(), "the base of the later refusal cases is accepted, status " + statusName(r.status));
+  }
+  // A list whose last entry runs past its stream: the stream holds the count and 2 entries less
+  // 2 bytes. Once inside the buffer, once with the list as the last bytes of the buffer.
+  {
+    Bytes b = good.bytes;
+    put32(b, good.entry(3) + 4, 4 + 96 - 2);
+    expectRefusal("a thread list stream 2 bytes shorter than its 2 entries", b,
+                  S::kThreadListOutside);
+    b = good.bytes;
+    const std::size_t at = b.size();
+    const Bytes list(good.bytes.begin() + static_cast<std::ptrdiff_t>(good.threadListRva),
+                     good.bytes.begin() + static_cast<std::ptrdiff_t>(good.threadListRva + 98));
+    b.insert(b.end(), list.begin(), list.end());
+    put32(b, good.entry(3) + 4, 98);
+    put32(b, good.entry(3) + 8, static_cast<std::uint32_t>(at));
+    expectRefusal("a thread list 2 bytes short at the end of the buffer", b, S::kThreadListOutside);
+  }
+  // A stack over T2's context, over the module list, over the memory list.
+  {
+    SynDump d = good;
+    setStack(d, 0, good.contextRva[1], 32);
+    expectRefusal("a stack over T2's context", d.bytes, S::kOverlapsStructure);
+    d = good;
+    setStack(d, 1, good.moduleListRva, 64);
+    expectRefusal("a stack over the module list", d.bytes, S::kOverlapsStructure);
+    d = good;
+    setStack(d, 1, good.memoryListRva, 64);
+    expectRefusal("a stack over the memory list", d.bytes, S::kOverlapsStructure);
+  }
+  // A range to clear over T2's context, over the module list, over the memory list; a range that
+  // partly overlaps T2's stack.
+  {
+    Bytes b = good.bytes;
+    setRange(b, good, 3, good.contextRva[1], 16);
+    expectRefusal("a range to clear over T2's context", b, S::kOverlapsStructure);
+    b = good.bytes;
+    setRange(b, good, 3, good.moduleListRva, 16);
+    expectRefusal("a range to clear over the module list", b, S::kOverlapsStructure);
+    b = good.bytes;
+    setRange(b, good, 3, good.memoryListRva + 4, 16);
+    expectRefusal("a range to clear over the memory list", b, S::kOverlapsStructure);
+    b = good.bytes;
+    setRange(b, good, 3, good.stackRva[1] + 8, 16);
+    expectRefusal("a range inside T2's stack bytes", b, S::kRangePartlyStack);
+  }
+  // Every stream and every module record is protected: the exception stream, a module's name
+  // (the length, the text and its null), its CodeView record and its misc record. Each as a range
+  // to clear and as a stack.
+  struct Target {
+    const char* what;
+    std::size_t rva, size;
+  };
+  const std::vector<Target> targets = {
+      {"the exception stream (6)", good.extraRva[0], 16},
+      {"M2's name", good.nameRva[1], good.nameSize[1]},
+      {"the length field of M2's name", good.nameRva[1], 4},
+      {"the null at the end of M2's name", good.nameRva[1] + good.nameSize[1] - 2, 2},
+      {"M1's CodeView record", good.cvRva[0], 24},
+      {"M2's misc record", good.miscRva[1], 8},
+  };
+  for (const Target& x : targets) {
+    Bytes b = good.bytes;
+    setRange(b, good, 3, x.rva, x.size);
+    expectRefusal(std::string("a range to clear over ") + x.what, b, S::kOverlapsStructure);
+    SynDump d = good;
+    setStack(d, 1, x.rva, x.size);
+    expectRefusal(std::string("a stack over ") + x.what, d.bytes, S::kOverlapsStructure);
+  }
+  // The stack bytes of two threads overlap.
+  {
+    SynDump d = good;
+    setStack(d, 1, good.stackRva[0] + 8, 64);
+    expectRefusal("T2's stack bytes inside T1's", d.bytes, S::kStacksOverlap);
+    d = good;
+    setStack(d, 1, good.stackRva[0], 64);
+    expectRefusal("T2's stack at T1's offset with another size", d.bytes, S::kStacksOverlap);
+    d = good;
+    setStack(d, 1, good.stackRva[0], 256);
+    put64(d.bytes, d.threadEntry(1) + 24, kT2Start + 4);
+    put64(d.bytes, d.memoryEntry(1), kT2Start + 4);
+    expectRefusal("T2's stack the same bytes as T1's, start addresses 4 apart modulo 8", d.bytes,
+                  S::kStacksOverlap);
+    // The same bytes with start addresses equal modulo 8: both threads read the same words.
+    d = good;
+    setStack(d, 1, good.stackRva[0], 256);
+    Bytes b = d.bytes;
+    const StackFilterResult r = filterMinidumpStacks(b.data(), b.size());
+    Bytes again = b;
+    const StackFilterResult r2 = filterMinidumpStacks(again.data(), again.size());
+    check(r.ok() && r2.ok() && again == b && r2.stackWordsCleared == 0 &&
+              r2.otherBytesCleared == 0,
+          "two threads with the same stack bytes and start addresses equal modulo 8 are accepted, "
+          "and a second run changes nothing, status " + statusName(r.status) + " then " +
+              statusName(r2.status) + ", " + firstDifference(again, b));
+  }
+}
+
+// The exception stream names the thread that raised the exception (the Windows cases use this).
+void exceptionThread() {
+  SynSpec spec = mainSpec();
+  spec.extraStreams = {6};
+  const SynDump d = buildDump(spec);
+  const auto indexFor = [&](std::uint32_t id) {
+    Bytes b = d.bytes;
+    put32(b, d.extraRva[0], id);
+    return exceptionThreadIndex(b, readMinidumpLayout(b.data(), b.size()));
+  };
+  check(indexFor(0x101) == 1 && indexFor(0x100) == 0,
+        "the exception stream's ThreadId 0x101 names thread 1 and 0x100 names thread 0");
+  check(indexFor(0x999) == -1, "a ThreadId that no thread has names no thread");
+  Bytes shortStream = d.bytes;
+  put32(shortStream, d.entry(6) + 4, 3);
+  check(exceptionThreadIndex(shortStream, readMinidumpLayout(shortStream.data(),
+                                                            shortStream.size())) == -1,
+        "an exception stream of 3 bytes names no thread");
+  const SynDump none = buildDump(mainSpec());
+  check(exceptionThreadIndex(none.bytes, readMinidumpLayout(none.bytes.data(), none.bytes.size())) ==
+            -1,
+        "a dump without an exception stream names no thread");
+}
+
+// The test seam of the handler: only one 32-bit value turns the app's filter off.
+void appFilterSeam() {
+  check(appFilterOffForTest(kAppFilterOffForTest), "the seam value turns the app's filter off");
+  check(!appFilterOffForTest(0), "the value 0 (the app's own) leaves the filter on");
+  bool everyOtherOn = true;
+  bool noZeroByte = true;
+  for (unsigned byte = 0; byte < 4; ++byte) {
+    const unsigned shift = 8 * byte;
+    noZeroByte = noZeroByte && ((kAppFilterOffForTest >> shift) & 0xFFu) != 0;
+    for (std::uint32_t v = 0; v < 256; ++v) {
+      const std::uint32_t changed =
+          (kAppFilterOffForTest & ~(0xFFu << shift)) | (v << shift);
+      if (changed == kAppFilterOffForTest) continue;
+      everyOtherOn = everyOtherOn && !appFilterOffForTest(changed);
+    }
+  }
+  check(noZeroByte, "the seam value has no zero byte");
+  check(everyOtherOn, "every value that differs from the seam value in one byte leaves the "
+                      "filter on (a stray byte cannot turn it off)");
+}
+
 void filterTexts() {
   bool distinct = true;
-  for (unsigned i = 0; i <= static_cast<unsigned>(StackFilterStatus::kOverlapsStructure); ++i) {
+  for (unsigned i = 0; i <= static_cast<unsigned>(cryostudio::crash::kLastStackFilterStatus); ++i) {
     const std::string a = stackFilterStatusText(static_cast<StackFilterStatus>(i));
     distinct = distinct && !a.empty() && a != "unknown reason";
     for (unsigned j = 0; j < i; ++j) {
@@ -910,7 +1257,7 @@ void filterTexts() {
 }
 
 // The cases below, by name, so that a log from any platform says what ran or what did not.
-constexpr std::array<const char*, 22> kWindowsCases = {
+constexpr std::array<const char*, 23> kWindowsCases = {
     "filtered: the child exits non-zero within 60 s",
     "filtered: one crash-*.txt and one crash-*.dmp",
     "filtered: the dump reads valid",
@@ -921,12 +1268,14 @@ constexpr std::array<const char*, 22> kWindowsCases = {
     "filtered: the .txt says the minidump was written",
     "filtered: the .txt says the app filtered the minidump",
     "filtered: the crash folder holds the .txt and the .dmp and nothing else",
-    "filtered: the stacks hold at least three words that point into a module",
+    "filtered: the stack of the thread the exception stream names holds at least three words "
+    "that point into a module",
     "filtered: every other non-zero stack word points into a module or a stack",
-    "filtered: the app's filter run again returns ok and changes no byte",
+    "filtered: the app's filter run again returns ok, changes no byte and clears nothing",
     "library: the child exits non-zero within 60 s",
     "library: one crash-*.txt and one crash-*.dmp",
     "library: the dump reads valid",
+    "library: the .txt says the app did not filter the minidump (test seam)",
     "library: no 32-byte piece of H",
     "control: the child exits non-zero within 60 s",
     "control: one crash-*.txt and one crash-*.dmp",
@@ -965,10 +1314,12 @@ int runChild(const char* mode) {
   if (std::strcmp(mode, "control") == 0) {
     // The dump as it was written before 1A.10: the former type, and no filter by the app.
     cryostudio::crash::detail::setMiniDumpTypeForTest(kFormerCrashDumpType);
-    cryostudio::crash::detail::setMiniDumpAppFilterForTest(false);
+    cryostudio::crash::detail::setMiniDumpAppFilterSeamForTest(
+        cryostudio::crash::kAppFilterOffForTest);
   } else if (std::strcmp(mode, "library") == 0) {
     // The app's type with the app's filter off: what MiniDumpFilterMemory does alone.
-    cryostudio::crash::detail::setMiniDumpAppFilterForTest(false);
+    cryostudio::crash::detail::setMiniDumpAppFilterSeamForTest(
+        cryostudio::crash::kAppFilterOffForTest);
   } else if (std::strcmp(mode, "filtered") != 0) {
     std::fprintf(stderr, "crash_dump child: unknown mode %s\n", mode);
     return 3;
@@ -1153,14 +1504,19 @@ bool runMode(const std::wstring& exe, const fs::path& root, const char* mode, Mo
   return s.valid;
 }
 
-// The stack memory of the dump's threads, read with the filter's own layout code: enough words
-// point into a module for a call stack to be rebuilt, and no other non-zero word is left.
+// The stack memory of the dump's threads, read with the filter's own layout code: the stack of
+// the thread that the exception stream names holds enough words that point into a module for its
+// call stack to be rebuilt, and no other non-zero word is left in any stack.
 void stackWordChecks(const ModeResult& r) {
   const MinidumpLayout l = readMinidumpLayout(r.dump.data(), r.dump.size());
   check(l.ok(), r.where() + ": the filter's layout code reads the dump, status " +
                     statusName(l.status));
   if (!l.ok()) return;
-  std::size_t intoModule = 0, intoStack = 0, zero = 0, other = 0;
+  struct Counts {
+    std::size_t intoModule = 0, intoStack = 0, zero = 0, other = 0;
+  };
+  std::vector<Counts> per(l.threadCount);
+  Counts all;
   std::string examples;
   for (std::uint32_t t = 0; t < l.threadCount; ++t) {
     const MinidumpMemory m = cryostudio::crash::minidumpThreadStack(r.dump.data(), l, t);
@@ -1170,36 +1526,65 @@ void stackWordChecks(const ModeResult& r) {
       const std::size_t at = static_cast<std::size_t>(m.rva + lead + 8 * w);
       const std::uint64_t v = get64(r.dump, at);
       if (v == 0) {
-        ++zero;
+        ++per[t].zero;
       } else if (cryostudio::crash::minidumpPointsIntoModule(r.dump.data(), l, v)) {
-        ++intoModule;
+        ++per[t].intoModule;
       } else if (cryostudio::crash::minidumpPointsIntoStack(r.dump.data(), l, v)) {
-        ++intoStack;
+        ++per[t].intoStack;
       } else {
-        if (other < 5) {
+        if (all.other < 5) {
           examples += " thread " + std::to_string(t) + " address " + hex(m.start + lead + 8 * w) +
                       " value " + hex(v) + ";";
         }
-        ++other;
+        ++per[t].other;
+        ++all.other;
       }
     }
+    all.intoModule += per[t].intoModule;
+    all.intoStack += per[t].intoStack;
+    all.zero += per[t].zero;
   }
-  std::printf("crash_dump: filtered dump stacks: %s threads, %s modules, %s words into a "
-              "module, %s into a stack, %s zero, %s other\n",
+  std::printf("crash_dump: filtered dump stacks: %s threads, %s modules (%s ignored), %s words "
+              "into a module, %s into a stack, %s zero, %s other\n",
               std::to_string(l.threadCount).c_str(), std::to_string(l.moduleCount).c_str(),
-              std::to_string(intoModule).c_str(), std::to_string(intoStack).c_str(),
-              std::to_string(zero).c_str(), std::to_string(other).c_str());
-  check(intoModule >= 3, r.where() + ": expected at least 3 stack words that point into a module "
-                                     "(a call stack must still be rebuilt), found " +
-                             std::to_string(intoModule));
-  check(other == 0, r.where() + ": expected every non-zero stack word to point into a module or "
-                                "a stack, " + std::to_string(other) + " do not:" + examples);
+              std::to_string(l.modulesIgnored).c_str(), std::to_string(all.intoModule).c_str(),
+              std::to_string(all.intoStack).c_str(), std::to_string(all.zero).c_str(),
+              std::to_string(all.other).c_str());
+  for (std::uint32_t t = 0; t < l.threadCount; ++t) {
+    std::printf("crash_dump: filtered dump thread %s (id %s): %s words into a module, %s into a "
+                "stack, %s zero, %s other\n",
+                std::to_string(t).c_str(),
+                hex(cryostudio::crash::minidumpThreadId(r.dump.data(), l, t)).c_str(),
+                std::to_string(per[t].intoModule).c_str(), std::to_string(per[t].intoStack).c_str(),
+                std::to_string(per[t].zero).c_str(), std::to_string(per[t].other).c_str());
+  }
+  const std::int64_t ex = exceptionThreadIndex(r.dump, l);
+  check(ex >= 0, r.where() + ": expected the exception stream (6) to name a thread of the thread "
+                             "list by its ThreadId");
+  if (ex >= 0) {
+    const std::size_t i = static_cast<std::size_t>(ex);
+    std::printf("crash_dump: filtered dump: the exception stream names thread %s (id %s)\n",
+                std::to_string(i).c_str(),
+                hex(cryostudio::crash::minidumpThreadId(r.dump.data(), l,
+                                                        static_cast<std::uint32_t>(i)))
+                    .c_str());
+    check(per[i].intoModule >= 3,
+          r.where() + ": expected at least 3 words that point into a module in the stack of "
+                      "thread " + std::to_string(i) + ", which the exception stream names (a "
+                      "call stack must still be rebuilt), found " +
+              std::to_string(per[i].intoModule));
+  }
+  check(all.other == 0, r.where() + ": expected every non-zero stack word to point into a module "
+                                    "or a stack, " + std::to_string(all.other) + " do not:" +
+                            examples);
 
   Bytes again = r.dump;
   const StackFilterResult rr = filterMinidumpStacks(again.data(), again.size());
-  check(rr.ok() && again == r.dump,
-        r.where() + ": expected the app's filter run again to return ok and change no byte, "
-                    "status " + statusName(rr.status) + ", " + firstDifference(again, r.dump));
+  check(rr.ok() && again == r.dump && rr.stackWordsCleared == 0 && rr.otherBytesCleared == 0,
+        r.where() + ": expected the app's filter run again to return ok, change no byte and clear "
+                    "nothing, status " + statusName(rr.status) + ", " +
+            firstDifference(again, r.dump) + ", " + std::to_string(rr.stackWordsCleared) +
+            " words and " + std::to_string(rr.otherBytesCleared) + " other bytes cleared");
 }
 
 void filteredChecks(const ModeResult& r, const Bytes& s, const Bytes& h) {
@@ -1255,6 +1640,17 @@ void libraryChecks(const ModeResult& r, const Bytes& s, const Bytes& h) {
           r.where() + ": LEAK, the dump holds bytes " + std::to_string(off) + " to " +
               std::to_string(off + kPieceSize - 1) + " of the heap pattern H");
   }
+  // The line about S is printed only when the text report says that the app's filter was off.
+  // Otherwise it could credit the library with what the app's filter did.
+  const std::string line = minidumpLine(r);
+  const bool appFilterOff =
+      line.rfind("minidump: ", 0) == 0 &&
+      line.find(".dmp (written; not filtered by the app: test seam)") != std::string::npos;
+  check(appFilterOff,
+        "[" + r.mode + "] " + (r.txt.size() == 1 ? display(r.txt[0]) : display(r.crashDir)) +
+            ": expected the minidump line to say \"(written; not filtered by the app: test "
+            "seam)\", found \"" + line + "\"; nothing is said about S");
+  if (!appFilterOff) return;
   // No assertion on S: this line records what the library's MiniDumpFilterMemory does alone on
   // this machine.
   const std::string total = std::to_string(kPatternSize / kPieceSize);
@@ -1340,6 +1736,13 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
   filterAlignment();
   filterEmptyCases();
   filterRefusals();
+  filterStackCopyRanges();
+  filterSmallPieces();
+  filterIgnoredModules();
+  filterLimits();
+  filterRefusalsAfterReview();
+  exceptionThread();
+  appFilterSeam();
   filterTexts();
 #ifdef _WIN32
   windowsChildDumps();
