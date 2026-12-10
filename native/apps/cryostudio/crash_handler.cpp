@@ -4,8 +4,12 @@
 // Report-writing rules (this code runs on a broken process, so it is deliberately primitive):
 //  * One-shot: an interlocked guard lets the FIRST failure write; re-entry terminates.
 //  * The .txt is written progressively (header/reason/breadcrumb first, FlushFileBuffers, then
-//    the minidump, then the stack walk) so a fault inside the later stages cannot lose the
+//    the stack walk, then the minidump) so a fault inside the later stages cannot lose the
 //    earlier lines.
+//  * The minidump is written into a temporary file that Windows deletes when its handle closes
+//    (also when the process dies here), read back into memory from VirtualAlloc, filtered by
+//    the app (minidump_stack_filter.hpp, E17 1A.11) and only then written to the .dmp. No .dmp
+//    is created when any step before that fails.
 //  * dbghelp.dll is loaded AT CRASH TIME (no link/import dependency; it is a system DLL).
 //  * The stack walk is the standard x64 unwinder (RtlLookupFunctionEntry + RtlVirtualUnwind)
 //    over the exception CONTEXT — frames print as "module.exe+0xOFFSET", which addr2line can
@@ -20,11 +24,14 @@
 #include <dbghelp.h>
 
 #include <atomic>
+#include <cstddef>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <exception>
 #include <typeinfo>
+
+#include "minidump_stack_filter.hpp"
 
 namespace cryostudio::crash {
 namespace {
@@ -75,9 +82,41 @@ static_assert(kFormerCrashDumpType ==
                                               MiniDumpWithUnloadedModules |
                                               MiniDumpWithIndirectlyReferencedMemory));
 
+// The layout minidump_stack_filter.hpp reads, held to <dbghelp.h> (packed to 4 bytes).
+static_assert(minidump_layout::kThreadListStream == ThreadListStream);
+static_assert(minidump_layout::kModuleListStream == ModuleListStream);
+static_assert(minidump_layout::kMemoryListStream == MemoryListStream);
+static_assert(minidump_layout::kThreadExListStream == ThreadExListStream);
+static_assert(minidump_layout::kMemory64ListStream == Memory64ListStream);
+static_assert(sizeof(MINIDUMP_HEADER) == minidump_layout::kHeaderSize);
+static_assert(offsetof(MINIDUMP_HEADER, NumberOfStreams) == minidump_layout::kStreamCountOffset);
+static_assert(offsetof(MINIDUMP_HEADER, StreamDirectoryRva) ==
+              minidump_layout::kDirectoryRvaOffset);
+static_assert(sizeof(MINIDUMP_DIRECTORY) == minidump_layout::kDirectoryEntrySize);
+static_assert(offsetof(MINIDUMP_THREAD_LIST, Threads) == minidump_layout::kListArrayOffset);
+static_assert(offsetof(MINIDUMP_MODULE_LIST, Modules) == minidump_layout::kListArrayOffset);
+static_assert(offsetof(MINIDUMP_MEMORY_LIST, MemoryRanges) == minidump_layout::kListArrayOffset);
+static_assert(sizeof(MINIDUMP_THREAD) == minidump_layout::kThreadEntrySize);
+static_assert(offsetof(MINIDUMP_THREAD, Stack) == minidump_layout::kThreadStackOffset);
+static_assert(offsetof(MINIDUMP_THREAD, ThreadContext) == minidump_layout::kThreadContextOffset);
+static_assert(sizeof(MINIDUMP_MODULE) == minidump_layout::kModuleEntrySize);
+static_assert(offsetof(MINIDUMP_MODULE, SizeOfImage) == minidump_layout::kModuleSizeOffset);
+static_assert(sizeof(MINIDUMP_MEMORY_DESCRIPTOR) == minidump_layout::kMemoryDescriptorSize);
+static_assert(offsetof(MINIDUMP_MEMORY_DESCRIPTOR, Memory) == 8);
+static_assert(offsetof(MINIDUMP_LOCATION_DESCRIPTOR, Rva) == 4);
+
 // The dump type of this process. Always kCrashDumpType in the app; only the child process of
 // cryostudio::crash_dump changes it, through detail::setMiniDumpTypeForTest.
 unsigned long long g_miniDumpType = kCrashDumpType;
+
+// Whether the app filters the dump's stack memory itself (E17 1A.11). Always true in the app;
+// only the child process of cryostudio::crash_dump turns it off, through
+// detail::setMiniDumpAppFilterForTest.
+bool g_appFilter = true;
+
+// The largest temporary dump the handler reads back. A dump of kCrashDumpType is tens of
+// kilobytes to a few megabytes; a larger one is not kept.
+constexpr unsigned long long kMaxDumpBytes = 64ull * 1024ull * 1024ull;
 
 void boundedCopy(char* dst, size_t cap, const char* src) {
   size_t i = 0;
@@ -157,6 +196,178 @@ using MiniDumpWriteDumpFn = BOOL(WINAPI*)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE,
                                           PMINIDUMP_EXCEPTION_INFORMATION,
                                           PMINIDUMP_USER_STREAM_INFORMATION,
                                           PMINIDUMP_CALLBACK_INFORMATION);
+
+// Writes the minidump of this process (E17 1A.10 and 1A.11) and puts into `out` what happened,
+// for the text report's "minidump:" line. Steps:
+//  1. MiniDumpWriteDump writes into <stem>.dmp.tmp, a file created with share mode 0 and
+//     FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE: Windows deletes it when its handle
+//     closes, and the handle closes when the process ends, so the unfiltered bytes do not stay
+//     on the disk even when the process dies inside this function.
+//  2. The file is read back into memory from VirtualAlloc (not the C++ heap, which may be what is
+//     broken). Where MiniDumpWriteDump leaves the file position, and whether the file size equals
+//     the dump size, are not documented: the read starts at offset 0, and the filter checks every
+//     offset against the number of bytes actually read.
+//  3. The temporary handle is closed, which removes the file.
+//  4. The app's filter runs on those bytes. Only when it says ok is <stem>.dmp created and
+//     written. If writing the .dmp fails part-way, it is deleted by name. On any failure before
+//     that no .dmp is created: no dump is better than a dump with design data in it.
+void writeFilteredMinidump(MiniDumpWriteDumpFn writeDump, EXCEPTION_POINTERS* ex, DWORD pid,
+                           const char* stem, char* out, size_t cap) {
+  char dmpPath[MAX_PATH];
+  std::snprintf(dmpPath, sizeof(dmpPath), "%s.dmp", stem);
+  char tmpPath[MAX_PATH];
+  std::snprintf(tmpPath, sizeof(tmpPath), "%s.dmp.tmp", stem);
+
+  HANDLE tf = CreateFileA(tmpPath, GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                          FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+  if (tf == INVALID_HANDLE_VALUE) {
+    std::snprintf(out, cap,
+                  "not kept (the temporary file %s could not be created, GetLastError %lu; no "
+                  "dump was written)",
+                  tmpPath, static_cast<unsigned long>(GetLastError()));
+    return;
+  }
+
+  MINIDUMP_EXCEPTION_INFORMATION mei;
+  mei.ThreadId = GetCurrentThreadId();
+  mei.ExceptionPointers = ex;
+  mei.ClientPointers = FALSE;
+  // The dump type (E17 1A.10, [F] ruling 66: the dump holds no design data, whatever the
+  // crash recovery option says; this process is broken and reads no setting):
+  //  * MiniDumpNormal: the call stack of every thread, the modules and the exception.
+  //  * MiniDumpWithThreadInfo: thread state (times, start address, affinity), no memory.
+  //  * MiniDumpWithUnloadedModules: recently unloaded modules, a list of names.
+  //  * MiniDumpFilterMemory: asks the library to filter stack memory down to the pointer values
+  //    a stack trace needs. On Windows 10 (10.0.19044) in the run of 2026-12-10 the library's
+  //    flag alone did not do it: the dump still held a 512-byte pattern from the stack of the
+  //    crashing thread. So the app now filters the stack memory itself, below
+  //    (minidump_stack_filter.hpp, E17 1A.11). The flag stays set.
+  //  * Not MiniDumpWithIndirectlyReferencedMemory (written before 1A.10): it adds the
+  //    heap pages that stack values point to, where the geometry and arrays of an open
+  //    design live. Nor any other bit of kDumpProcessMemoryBits (data segments, full,
+  //    private read-write or write-copy memory, process/thread data, auxiliary state).
+  const auto type = static_cast<MINIDUMP_TYPE>(g_miniDumpType);
+  if (!writeDump(GetCurrentProcess(), pid, tf, type, ex != nullptr ? &mei : nullptr, nullptr,
+                 nullptr)) {
+    const DWORD err = GetLastError();
+    CloseHandle(tf);
+    std::snprintf(out, cap, "not kept (MiniDumpWriteDump failed, GetLastError 0x%08lx)",
+                  static_cast<unsigned long>(err));
+    return;
+  }
+
+  LARGE_INTEGER fileSize{};
+  if (!GetFileSizeEx(tf, &fileSize)) {
+    const DWORD err = GetLastError();
+    CloseHandle(tf);
+    std::snprintf(out, cap, "not kept (GetFileSizeEx failed on the temporary file, GetLastError %lu)",
+                  static_cast<unsigned long>(err));
+    return;
+  }
+  if (fileSize.QuadPart <= 0 ||
+      static_cast<unsigned long long>(fileSize.QuadPart) > kMaxDumpBytes) {
+    CloseHandle(tf);
+    std::snprintf(out, cap, "not kept (the temporary dump is %lld bytes; the limit is %llu)",
+                  static_cast<long long>(fileSize.QuadPart), kMaxDumpBytes);
+    return;
+  }
+  const SIZE_T bufSize = static_cast<SIZE_T>(fileSize.QuadPart);
+  auto* buf = static_cast<unsigned char*>(
+      VirtualAlloc(nullptr, bufSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  if (buf == nullptr) {
+    const DWORD err = GetLastError();
+    CloseHandle(tf);
+    std::snprintf(out, cap, "not kept (VirtualAlloc of %llu bytes failed, GetLastError %lu)",
+                  static_cast<unsigned long long>(bufSize), static_cast<unsigned long>(err));
+    return;
+  }
+  LARGE_INTEGER zero{};
+  if (!SetFilePointerEx(tf, zero, nullptr, FILE_BEGIN)) {
+    const DWORD err = GetLastError();
+    CloseHandle(tf);
+    VirtualFree(buf, 0, MEM_RELEASE);
+    std::snprintf(out, cap, "not kept (SetFilePointerEx failed, GetLastError %lu)",
+                  static_cast<unsigned long>(err));
+    return;
+  }
+  SIZE_T got = 0;
+  while (got < bufSize) {
+    const SIZE_T left = bufSize - got;
+    const DWORD want = left > (1u << 20) ? static_cast<DWORD>(1u << 20) : static_cast<DWORD>(left);
+    DWORD n = 0;
+    if (!ReadFile(tf, buf + got, want, &n, nullptr)) {
+      const DWORD err = GetLastError();
+      CloseHandle(tf);
+      VirtualFree(buf, 0, MEM_RELEASE);
+      std::snprintf(out, cap, "not kept (ReadFile of the temporary file failed, GetLastError %lu)",
+                    static_cast<unsigned long>(err));
+      return;
+    }
+    if (n == 0) break;  // end of file
+    got += n;
+  }
+  // The bytes are in memory now: closing the handle deletes the temporary file.
+  CloseHandle(tf);
+
+  StackFilterResult filtered;
+  if (g_appFilter) {
+    filtered = filterMinidumpStacks(buf, got);
+    if (!filtered.ok()) {
+      VirtualFree(buf, 0, MEM_RELEASE);
+      std::snprintf(out, cap,
+                    "not kept (the app's filter refused the dump: %s; %llu bytes read; no dump "
+                    "was written)",
+                    stackFilterStatusText(filtered.status), static_cast<unsigned long long>(got));
+      return;
+    }
+  }
+
+  HANDLE df = CreateFileA(dmpPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                          FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (df == INVALID_HANDLE_VALUE) {
+    const DWORD err = GetLastError();
+    VirtualFree(buf, 0, MEM_RELEASE);
+    std::snprintf(out, cap, "not kept (%s could not be created, GetLastError %lu)", dmpPath,
+                  static_cast<unsigned long>(err));
+    return;
+  }
+  SIZE_T put = 0;
+  DWORD writeErr = 0;
+  while (put < got) {
+    const SIZE_T left = got - put;
+    const DWORD want = left > (1u << 20) ? static_cast<DWORD>(1u << 20) : static_cast<DWORD>(left);
+    DWORD n = 0;
+    if (!WriteFile(df, buf + put, want, &n, nullptr) || n == 0) {
+      writeErr = GetLastError();
+      if (writeErr == 0) writeErr = ERROR_WRITE_FAULT;
+      break;
+    }
+    put += n;
+  }
+  if (writeErr == 0 && !FlushFileBuffers(df)) writeErr = GetLastError();
+  CloseHandle(df);
+  VirtualFree(buf, 0, MEM_RELEASE);
+  if (writeErr != 0) {
+    DeleteFileA(dmpPath);
+    std::snprintf(out, cap,
+                  "not kept (writing %s failed after %llu of %llu bytes, GetLastError %lu; the "
+                  "file was deleted)",
+                  dmpPath, static_cast<unsigned long long>(put),
+                  static_cast<unsigned long long>(got), static_cast<unsigned long>(writeErr));
+    return;
+  }
+  if (g_appFilter) {
+    std::snprintf(out, cap,
+                  "%s (written; filtered by the app: %llu stack words kept, %llu stack words "
+                  "cleared, %llu other bytes cleared; %u threads, %u modules)",
+                  dmpPath, static_cast<unsigned long long>(filtered.stackWordsKept),
+                  static_cast<unsigned long long>(filtered.stackWordsCleared),
+                  static_cast<unsigned long long>(filtered.otherBytesCleared),
+                  static_cast<unsigned>(filtered.threads), static_cast<unsigned>(filtered.modules));
+  } else {
+    std::snprintf(out, cap, "%s (written; not filtered by the app: test seam)", dmpPath);
+  }
+}
 
 // The shared report writer. `ex` may be null (terminate/abort paths — a context is captured
 // here instead so the stack still points at the caller).
@@ -248,41 +459,24 @@ void writeCrashReport(EXCEPTION_POINTERS* ex, const char* reason, const char* de
   // Minidump AFTER the heap-free stack walk (review 2026-08-10): LoadLibrary + dbghelp both
   // allocate and take loader/heap locks — exactly what can hang on a corrupted heap — so the
   // section that needs neither is written to disk first.
-  char dmpPath[MAX_PATH];
-  std::snprintf(dmpPath, sizeof(dmpPath), "%s.dmp", stem);
+  char result[MAX_PATH + 256];
   if (HMODULE dbghelp = LoadLibraryA("dbghelp.dll")) {
     if (auto writeDump = reinterpret_cast<MiniDumpWriteDumpFn>(
             reinterpret_cast<void*>(GetProcAddress(dbghelp, "MiniDumpWriteDump")))) {
-      HANDLE df = CreateFileA(dmpPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
-      if (df != INVALID_HANDLE_VALUE) {
-        MINIDUMP_EXCEPTION_INFORMATION mei;
-        mei.ThreadId = GetCurrentThreadId();
-        mei.ExceptionPointers = ex;
-        mei.ClientPointers = FALSE;
-        // The dump type (E17 1A.10, [F] ruling 66: the dump holds no design data, whatever the
-        // crash recovery option says; this process is broken and reads no setting):
-        //  * MiniDumpNormal: the call stack of every thread, the modules and the exception.
-        //  * MiniDumpWithThreadInfo: thread state (times, start address, affinity), no memory.
-        //  * MiniDumpWithUnloadedModules: recently unloaded modules, a list of names.
-        //  * MiniDumpFilterMemory: stack memory is filtered down to the pointer values a stack
-        //    trace needs, so local variables (short strings and numbers of a design) are gone.
-        //  * Not MiniDumpWithIndirectlyReferencedMemory (written before 1A.10): it adds the
-        //    heap pages that stack values point to, where the geometry and arrays of an open
-        //    design live. Nor any other bit of kDumpProcessMemoryBits (data segments, full,
-        //    private read-write or write-copy memory, process/thread data, auxiliary state).
-        const auto type = static_cast<MINIDUMP_TYPE>(g_miniDumpType);
-        const BOOL ok = writeDump(GetCurrentProcess(), pid, df, type,
-                                  ex != nullptr ? &mei : nullptr, nullptr, nullptr);
-        CloseHandle(df);
-        if (f != INVALID_HANDLE_VALUE) {
-          std::snprintf(line, sizeof(line), "minidump: %s (%s)", dmpPath,
-                        ok ? "written" : "FAILED");
-          writeLine(f, line);
-          FlushFileBuffers(f);
-        }
-      }
+      writeFilteredMinidump(writeDump, ex, pid, stem, result, sizeof(result));
+    } else {
+      std::snprintf(result, sizeof(result),
+                    "not kept (MiniDumpWriteDump not found in dbghelp.dll, GetLastError %lu)",
+                    static_cast<unsigned long>(GetLastError()));
     }
+  } else {
+    std::snprintf(result, sizeof(result), "not kept (dbghelp.dll not loaded, GetLastError %lu)",
+                  static_cast<unsigned long>(GetLastError()));
+  }
+  if (f != INVALID_HANDLE_VALUE) {
+    std::snprintf(line, sizeof(line), "minidump: %s", result);
+    writeLine(f, line);
+    FlushFileBuffers(f);
   }
 
   if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
@@ -325,6 +519,14 @@ namespace detail {
 // to write the control dump with kFormerCrashDumpType. The app never calls it.
 void setMiniDumpTypeForTest(unsigned long long type);
 void setMiniDumpTypeForTest(unsigned long long type) { g_miniDumpType = type; }
+
+// Test seam (E17 1A.11), in no header: turns the app's own filter of the dump's stack memory
+// off or on for this process. Only the child process of cryostudio::crash_dump
+// (tests/crash_dump_test.cpp, which declares it) may call it: for the control dump (with the
+// former type) and for the dump that shows what the library's MiniDumpFilterMemory does alone.
+// The app never calls it.
+void setMiniDumpAppFilterForTest(bool on);
+void setMiniDumpAppFilterForTest(bool on) { g_appFilter = on; }
 }  // namespace detail
 
 void installCrashHandler(const char* buildTag) {

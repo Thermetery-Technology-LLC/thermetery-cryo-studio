@@ -10,10 +10,15 @@
 // a raw stack of module+offset frames decodable offline with addr2line against the exact exe.
 //
 // The minidump (kCrashDumpType) holds the call stack of every thread, each thread's registers,
-// the loaded and unloaded modules with their paths, and the exception. It holds no heap memory,
-// and its stack memory is filtered down to the pointer values a stack trace needs, so the values
-// of local variables are gone. Reason: E17 [F] ruling 66, the dump holds no design data,
-// whatever the crash recovery option says (step 1A.10).
+// the loaded and unloaded modules with their paths, and the exception. It holds no heap memory.
+// Reason: E17 [F] ruling 66, the dump holds no design data, whatever the crash recovery option
+// says (step 1A.10). The type asks the library for MiniDumpFilterMemory, but on Windows 10
+// (10.0.19044) in the run of 2026-12-10 the library's flag alone left the stack memory of the
+// crashing thread in the dump. Since step 1A.11 the app filters the stack memory itself
+// (minidump_stack_filter.hpp) before it keeps the dump: a stack word stays only when its value
+// is an address inside a loaded module or inside a thread's stack, so a number of a design that
+// happens to equal such an address stays as well. When the filter refuses a dump, no .dmp is
+// written, and the text report's "minidump:" line says why.
 //
 // App-shell plumbing only — no solver library is touched, no web twin exists for this file
 // (the same category as gpu_window/win32_dialog). Non-Windows builds compile to no-ops.
