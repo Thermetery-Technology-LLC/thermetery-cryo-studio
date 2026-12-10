@@ -76,9 +76,12 @@ The item does not cover four things, and none of them changes when you turn it o
 list (`recent.json`), the run history file beside a saved design (`<design>.cryoruns`), the files a
 Save writes, and the crash report. On Windows a crash writes a text report and a minidump to
 `%APPDATA%\CryoStudio\crashes`. Since E17 1A.10 the minidump no longer holds the heap memory that
-stack variables point to, and its stack memory is filtered down to the pointer values a call stack
-needs. It still holds the call stack and registers of each thread, the module paths and the
-exception. The text report can quote the text of an uncaught exception.
+stack variables point to. Since E17 1A.11 Cryo Studio filters the stack memory of the minidump
+itself before it keeps it: a stack value stays only when it is an address inside a loaded module or
+inside a thread's stack (a number of a design that equals such an address stays too), and the rest
+is set to zero. If it cannot filter a dump, it writes no minidump. The minidump still holds the
+call stack and registers of each thread, the module paths and the exception. The text report can
+quote the text of an uncaught exception, and its `minidump:` line says whether the dump was kept.
 
 **File ▸ Export** writes a result to a file, after Save As. Its items are *Cycle state points (CSV)*,
 *Cycle summary (CSV)*, *Plate summary (CSV)*, *Coolant channel march (CSV)*, *Per-source results
