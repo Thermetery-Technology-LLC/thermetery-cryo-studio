@@ -2910,3 +2910,42 @@ The review of these records before the push, run `wf_0c823fb1-87a`: one Opus age
 Told to the E19 hub session, because they are its documents and not this session's: its runbook compares the battery of the cap change with a battery at `b4f1046d`, where `cryostudio::crash_dump` does not exist; `docs/RELEASE-NOTES.md` names the default of 600,000 in two places, and they become wrong when the cap change lands.
 
 Not verified: what the Windows checkout holds; which Windows machine returns; that anything of waves 30 and 31 compiles with GCC 16.1 or passes on Windows; that a battery ran on Windows at `b4f1046d`; the commands of "Read this first" on a Windows machine, which were written here and not run.
+
+### After wave 31: the first Windows build and battery, the E19 worker's run, and the state of the i9-10900K (2026-12-09, Linux aarch64)
+
+Records only (ruling 70). No build and no test ran on this machine. The commit that holds this entry changes three files: the kickoff, this file and the handoff document.
+
+What was read:
+
+- Four messages of the E19 hub session, the last two on 2026-12-10 UTC. They are that session's report, not the owner's word. What they say of the i9-10900K is that session's reading of the chat of the Claude session on that machine.
+- The E19 runbook, `docs/design/e19-two-machine-runbook.md` on `agent/e19/kickoff-draft` at `268ff533`: its sections 1, 4, 6 (W0 and W1), 7, 8 and 10.
+- `native/apps/cryostudio/tests/crash_dump_test.cpp`, for what the test prints and when it returns 0.
+- The branch heads after `git fetch origin`: `agent/e17/wave30` `546ef465`, `agent/e19/kickoff-draft` `268ff533`, `preview/plate-lab-redesign` `b4f1046d`, `release/e17-e18-preview-20261127` `781c0b07`, `agent/e17-e18-integration` `e1de999e`, `main` `195252ed`. Only the E19 draft has moved since the entry before this one.
+- `git merge-base --is-ancestor 9a7aaa21 origin/agent/e17-e18-integration`: yes. `git rev-list --count 9a7aaa21..origin/agent/e17-e18-integration`: 29. The handoff document at `9a7aaa21` is an older file than the one on the integration branch: it has no "After wave 29" (`grep -c` gives 0 there and 3 on the integration branch).
+- `docs/design/e17-e18-preview-release.md` on the preview branch, section "Qualification": "RTX 5080 on NVIDIA 621.01", 305 of 305 native tests.
+- What the battery reads outside `native/`: `native/CMakeLists.txt` sets `CRYO_VALIDATION_DIR` to the `validation/` folder of the repository, and `cryostudio::help_docs` gets the top of the repository and reads `README.md`, `docs/user` and `.github/ISSUE_TEMPLATE` there (`native/apps/cryostudio/CMakeLists.txt`, `tests/help_docs_test.cpp`).
+- This file, the Windows entries of 2026-11-25: step 1A.4 was built on the i9-10900K in a worktree of its own, and the battery of that day used `native\build\dev-w64devkit-full` of the checkout at `9a7aaa21`.
+
+What step W1 of that runbook reports from the i9-10900K, against what the handoff document asks of a Windows machine:
+
+| The handoff asks | In W1 at `268ff533` |
+|---|---|
+| The result of the build with GCC 16.1, first ("Read this first") | yes, before anything else |
+| The whole battery: counts, and every failure and skip by name | yes |
+| The GPU gate script (S9, P5) | yes |
+| `cryostudio::document_session`, `cryostudio::plate_panel_model`, `gpu::window_lifecycle` with its time ("After wave 29") | yes, by name |
+| `plate::singlephase_golden_test`, `cryostudio::plate_e2e_generator`, `cryostudio::plate_e2e_generator_mesh` by name ("After wave 30") | yes, by name; W1 also runs them with `-V` |
+| `cryostudio::e16_defaults` with its time, `plate::adaptive_plate`, `cryostudio::help_docs` ("After wave 30") | no: their lines are in the log of the battery on the worker's machine, and the evidence block carries no line of a test that passed in the battery |
+| `cryostudio::crash_dump` with `-V`: both sizes, both header flags, `13 Windows cases ran and pass` ("After wave 31") | the test runs by name, without `-V`: ctest's pass or fail line, and none of the test's own lines on a pass |
+| Machine and Windows version, compiler, CMake, Ninja, GPU and driver, full commit hash, preset and build folder, each command (section 7) | all but the Windows version, which [F] takes from the hub (70 (b), condition two); the build folder is in the commands |
+| The checks by hand and in a window: 1A.8, 1D.11, 1D.12, 1D.13, 1A.9 (script M1a), the filtered dump in a debugger | no |
+
+The hub's answer on rows 6 and 7 (relayed): under the order it recommends, this lane's session runs first and runs those four tests itself, and the runbook stays at `268ff533`; if the owner reverses the order, the hub adds `-V` on `cryostudio::crash_dump` and the three tests to W1 before it starts.
+
+Why a pass of `cryostudio::crash_dump` without its lines still counts: in the `_WIN32` build `main` calls `windowsChildDumps()` and returns 0 only when no check failed; each way out of that function and of `runMode` before the checks of a mode follows a failed `check`. The sizes and flags are for the record, and the flags answer whether dbghelp keeps the requested bits in the header (status entry "Wave 31: step 1A.10 merged", not verified there).
+
+Decided in ruling 70: on which conditions a result of the E19 worker's run enters this file (70 (b)); and that [F] asks the owner in its chat before the push of ruling 69 (h) (70 (d)). Asked of the owner and not decided: whether that push may come before the checks by hand (70 (d)). Ruling 69 (c) stands.
+
+Two things the reviews changed that a reader of the ruling should know. A first draft had [F] narrow the condition of that push by its own ruling; both first reviewers called that a change of ruling 69 (c) and not a reading of it, on a push to a branch that the owner's standing instruction protects, and it became the question. A second draft said that one build and one battery on the i9-10900K serve both lanes; the E19 runbook has its worker run its own in its own folder in any case, and the text now says only that the result of the build matters to both.
+
+Not verified here: anything on Windows. Whether W1 will run as the runbook has it; several of its commands are marked there as to be confirmed. The state of the i9-10900K, which is at second hand. On which machine the owner's commits on the preview branch were made. How the GPU tests and the window test behave in a disconnected Remote Desktop session; no record says. What is new in "Read this first" was written here and has not been tried on Windows: what to note before the second block, `query session`, the `Get-Process` line, the two `ctest` lines of the E19 point, and the points on the build folder and on Remote Desktop.
