@@ -52,8 +52,10 @@ State on 2026-12-09, as the hub read it (sources named; nothing here is a worker
 - **The Windows machine.** No Claude session has reached it since 2026-11-27, when the last one
   ("E17/E18 Windows handoff design") disconnected with "computer unreachable", its checkout then on
   agent/e17-e18-integration at 9a7aaa21, clean, nothing unpushed. The E17/E18 session notes that the
-  draft release package built from b4f1046 was uploaded on 2026-12-02, so a Windows machine worked
-  after that date; which one, and with what checkout, is not recorded. No Windows battery at b4f1046
+  draft release package built from b4f1046 was uploaded on 2026-12-02, ten minutes after that
+  commit, so a Windows machine probably worked after 2026-11-27 and "unreachable" may describe only
+  the Claude session; which machine, and with what checkout, is not recorded (the 2026-11-27 GPU
+  qualification ran on an RTX 5080, not the 10900K's TITAN RTX). No Windows battery at b4f1046
   or later is recorded in the repository.
 
 ## 2. Roles
