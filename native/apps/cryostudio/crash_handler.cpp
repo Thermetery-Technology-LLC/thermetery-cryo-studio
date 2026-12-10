@@ -219,11 +219,14 @@ using MiniDumpWriteDumpFn = BOOL(WINAPI*)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE,
 //  1. MiniDumpWriteDump writes into <stem>.dmp.tmp, a file created with share mode 0 and
 //     FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE (and DELETE access). Windows deletes
 //     it when its handle closes. The handle closes in step 3, or when the process ends, also when
-//     the process dies inside this function. The unfiltered bytes can stay on the disk in two
-//     cases only: while the process hangs inside this function with the handle open (until the
+//     the process dies inside this function. The file of unfiltered bytes stays as a file in two
+//     cases: while the process hangs inside this function with the handle open (until the
 //     process ends), and when the system stops (a power cut or a system crash) while the handle
 //     is open. installCrashHandler removes a crash-*.dmp.tmp left by such a stop at the next
-//     start of the app, unless another running instance holds it open.
+//     start of the app, unless another running instance holds it open. As with any deleted
+//     file, the disk space the file used is not overwritten when it is removed. Windows may
+//     have written some of its pages to the disk (FILE_ATTRIBUTE_TEMPORARY only asks it not
+//     to), and those bytes can stay in free space until something else overwrites them.
 //  2. The file is read back into memory: into a static buffer when it fits, else into memory from
 //     VirtualAlloc (not the C++ heap, which may be what is broken). Where MiniDumpWriteDump
 //     leaves the file position, and whether the file size equals the dump size, are not
@@ -262,7 +265,10 @@ void writeFilteredMinidump(MiniDumpWriteDumpFn writeDump, EXCEPTION_POINTERS* ex
   mei.ClientPointers = FALSE;
   // The dump type (E17 1A.10, [F] ruling 66: the dump holds no design data, whatever the
   // crash recovery option says; this process is broken and reads no setting):
-  //  * MiniDumpNormal: the call stack of every thread, the modules and the exception.
+  //  * MiniDumpNormal: the stack memory and registers of every thread, the modules and the
+  //    exception. The stack memory is what a debugger reads to rebuild a call stack. After the
+  //    app's filter below, the call stack is meant to stay; no one has yet checked this in a
+  //    debugger.
   //  * MiniDumpWithThreadInfo: thread state (times, start address, affinity), no memory.
   //  * MiniDumpWithUnloadedModules: recently unloaded modules, a list of names.
   //  * MiniDumpFilterMemory: asks the library to filter stack memory down to the pointer values
@@ -583,10 +589,16 @@ bool endsWith(const char* name, const char* suffix) {
 }
 
 // Removes the crash-*.dmp.tmp and crash-*.dmp.part files that an earlier run left in the crash
-// folder (E17 1A.11). Such a file stays only when the system stopped (a power cut or a system
-// crash) while a crash handler had it open. A .dmp.tmp file holds unfiltered bytes. A file that
-// another running instance holds open (share mode 0) cannot be deleted; that failure is ignored,
-// and that instance removes its own file.
+// folder (E17 1A.11). A .dmp.tmp file holds unfiltered bytes. It is removed when its handle
+// closes, so it stays only when the system stopped (a power cut or a system crash) while a crash
+// handler had it open. A .dmp.part file holds filtered bytes, and it is not removed on close. It
+// stays when the system stops during the .part steps, when the process dies or hangs during them
+// (a fault inside the handler, or a user who ends the process), and when the handler's own
+// delete of it fails. A file that another running instance holds open (share mode 0) cannot be
+// deleted; that failure is ignored, and that instance removes its own file. One case is not
+// handled: a .part that another instance has just closed and not yet renamed has no open
+// handle, so this sweep can delete it. That instance's rename then fails, its minidump: line
+// says that the rename failed, and it keeps no dump.
 void removeLeftoverDumpFiles() {
   char pattern[MAX_PATH];
   const int pn = std::snprintf(pattern, sizeof(pattern), "%s\\crash-*.dmp.*", g_crashDir);

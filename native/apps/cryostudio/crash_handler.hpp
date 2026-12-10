@@ -9,8 +9,10 @@
 // the uncaught exception's type/what()), the last solver breadcrumb (see setBreadcrumb), and
 // a raw stack of module+offset frames decodable offline with addr2line against the exact exe.
 //
-// The minidump (kCrashDumpType) holds the call stack of every thread, each thread's registers,
+// The minidump (kCrashDumpType) holds the stack memory of every thread, each thread's registers,
 // the loaded and unloaded modules with their paths, and the exception. It holds no heap memory.
+// After the app's filter (below), the dump is meant to still give the call stack of each thread;
+// no one has yet checked this in a debugger.
 // Reason: E17 [F] ruling 66, the dump holds no design data, whatever the crash recovery option
 // says (step 1A.10). The type asks the library for MiniDumpFilterMemory. In the first run of the
 // crash dump test on a Windows machine, on 2026-12-10, the library's flag alone left a 512-byte

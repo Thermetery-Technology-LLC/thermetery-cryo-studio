@@ -733,6 +733,16 @@ void filterAlignment() {
         "2 words kept, 1 cleared, 12 other bytes cleared (5 + 3 + 4), got " +
             std::to_string(r.stackWordsKept) + ", " + std::to_string(r.stackWordsCleared) +
             ", " + std::to_string(r.otherBytesCleared));
+  // A second run over the output: the bytes before and after the whole words are zero now, so
+  // nothing is counted as cleared.
+  Bytes again = b;
+  const StackFilterResult r2 = filterMinidumpStacks(again.data(), again.size());
+  check(r2.ok() && again == b && r2.stackWordsKept == 2 && r2.stackWordsCleared == 0 &&
+            r2.otherBytesCleared == 0,
+        "a second run over an unaligned stack changes nothing and reports 2 kept, 0 cleared and "
+        "0 other bytes, got " + std::to_string(r2.stackWordsKept) + ", " +
+            std::to_string(r2.stackWordsCleared) + " and " + std::to_string(r2.otherBytesCleared) +
+            ", status " + statusName(r2.status) + ", " + firstDifference(again, b));
 }
 
 void filterEmptyCases() {
@@ -1032,6 +1042,16 @@ void filterSmallPieces() {
   check(r.stackWordsKept == 1 && r.stackWordsCleared == 1 && r.otherBytesCleared == 7,
         "1 word kept, 1 cleared, 7 other bytes (3 + 4), got " + std::to_string(r.stackWordsKept) +
             ", " + std::to_string(r.stackWordsCleared) + ", " + std::to_string(r.otherBytesCleared));
+  // A second run over the output: the last 3 bytes and the short range are zero now, so nothing
+  // is counted as cleared.
+  Bytes again = b;
+  const StackFilterResult r2 = filterMinidumpStacks(again.data(), again.size());
+  check(r2.ok() && again == b && r2.stackWordsKept == 1 && r2.stackWordsCleared == 0 &&
+            r2.otherBytesCleared == 0,
+        "a second run over a 19-byte stack changes nothing and reports 1 kept, 0 cleared and 0 "
+        "other bytes, got " + std::to_string(r2.stackWordsKept) + ", " +
+            std::to_string(r2.stackWordsCleared) + " and " + std::to_string(r2.otherBytesCleared) +
+            ", status " + statusName(r2.status) + ", " + firstDifference(again, b));
 }
 
 // A module whose base is below 0x10000 or whose size is above 1 GiB keeps no value, and the
@@ -1184,6 +1204,16 @@ void filterRefusalsAfterReview() {
     put64(d.bytes, d.memoryEntry(1), kT2Start + 4);
     expectRefusal("T2's stack the same bytes as T1's, start addresses 4 apart modulo 8", d.bytes,
                   S::kStacksOverlap);
+    // The earlier thread's bytes inside the later thread's: the check looks both ways. With no
+    // memory list, no range can be refused first as partly a stack.
+    {
+      SynSpec noList = mainSpec();
+      noList.memoryList = false;
+      SynDump e = buildDump(noList);
+      put32(e.bytes, e.threadEntry(0) + 32, 32);
+      put32(e.bytes, e.threadEntry(0) + 36, static_cast<std::uint32_t>(e.stackRva[1] + 8));
+      expectRefusal("T1's stack bytes inside T2's, no memory list", e.bytes, S::kStacksOverlap);
+    }
     // The same bytes with start addresses equal modulo 8: both threads read the same words.
     d = good;
     setStack(d, 1, good.stackRva[0], 256);
@@ -1212,7 +1242,10 @@ void exceptionThread() {
   check(indexFor(0x101) == 1 && indexFor(0x100) == 0,
         "the exception stream's ThreadId 0x101 names thread 1 and 0x100 names thread 0");
   check(indexFor(0x999) == -1, "a ThreadId that no thread has names no thread");
+  // The short stream starts with a ThreadId that thread 0 has, so only the size check can make
+  // the answer -1.
   Bytes shortStream = d.bytes;
+  put32(shortStream, d.extraRva[0], 0x100);
   put32(shortStream, d.entry(6) + 4, 3);
   check(exceptionThreadIndex(shortStream, readMinidumpLayout(shortStream.data(),
                                                             shortStream.size())) == -1,
@@ -1505,8 +1538,9 @@ bool runMode(const std::wstring& exe, const fs::path& root, const char* mode, Mo
 }
 
 // The stack memory of the dump's threads, read with the filter's own layout code: the stack of
-// the thread that the exception stream names holds enough words that point into a module for its
-// call stack to be rebuilt, and no other non-zero word is left in any stack.
+// the thread that the exception stream names holds at least 3 words that point into a module,
+// and no other non-zero word is left in any stack. The 3 words are a sign that a call stack can
+// still be rebuilt, not a proof of it: no one has yet checked a filtered dump in a debugger.
 void stackWordChecks(const ModeResult& r) {
   const MinidumpLayout l = readMinidumpLayout(r.dump.data(), r.dump.size());
   check(l.ok(), r.where() + ": the filter's layout code reads the dump, status " +
@@ -1571,7 +1605,7 @@ void stackWordChecks(const ModeResult& r) {
     check(per[i].intoModule >= 3,
           r.where() + ": expected at least 3 words that point into a module in the stack of "
                       "thread " + std::to_string(i) + ", which the exception stream names (a "
-                      "call stack must still be rebuilt), found " +
+                      "sign, not a proof, that a call stack can still be rebuilt), found " +
               std::to_string(per[i].intoModule));
   }
   check(all.other == 0, r.where() + ": expected every non-zero stack word to point into a module "

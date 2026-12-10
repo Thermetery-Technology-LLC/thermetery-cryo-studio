@@ -23,11 +23,11 @@ copy has a single place to read from.
   which can hold numbers a thread was computing with when it crashed. So the values of local
   variables on the stack are gone, except those that equal such an address, and values held in
   registers stay. If Cryo Studio cannot filter a dump, it writes no minidump, and the text
-  report's `minidump:` line says why. The minidump still holds the call stack of each thread, the
-  loaded modules with their paths (which hold the name of the Windows account), and the
-  exception. The text report is unchanged except for its `minidump:` line: its `detail:` line can
-  quote the text of an uncaught exception. The app's own filter is compiled but has not yet run on
-  Windows.
+  report's `minidump:` line says why. The minidump still holds the loaded modules with their
+  paths (which hold the name of the Windows account) and the exception. It is meant to still give
+  the call stack of each thread; this has not yet been checked in a debugger. The text report is
+  unchanged except for its `minidump:` line: its `detail:` line can quote the text of an uncaught
+  exception. The app's own filter is compiled but has not yet run on Windows.
 
 - **An Adaptive run that has built its finest level ends with its resolution result (E17 1D.12,
   native app only; the Adaptive algorithm version moves to `adaptive-hmm-0.1.3`).** An Adaptive

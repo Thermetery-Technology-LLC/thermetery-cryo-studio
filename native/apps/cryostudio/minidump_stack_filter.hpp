@@ -94,7 +94,11 @@ inline constexpr std::uint64_t kMemoryDescriptorSize = 16;
 inline constexpr std::uint64_t kExceptionThreadIdOffset = 0;
 
 /// The most threads and the most modules the filter accepts. The keep test looks at every module
-/// and every thread for each stack word, so these limits bound the time the filter takes.
+/// and every thread for each stack word, so these limits bound the work per stack word. They do
+/// not bound the whole time the filter takes: the number of memory ranges and the number of
+/// streams have no limit of their own, and the checks of each range run over every thread and
+/// every stream. Those counts are bounded only by the size limit of the dump (64 MiB, in
+/// crash_handler.cpp). No change for speed was made (step 1A.11, decision A5).
 inline constexpr std::uint32_t kMaxThreads = 4096;
 inline constexpr std::uint32_t kMaxModules = 4096;
 /// A module below this base, or larger than this size, is not used to keep a value.
