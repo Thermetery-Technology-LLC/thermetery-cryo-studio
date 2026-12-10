@@ -76,12 +76,17 @@ The item does not cover four things, and none of them changes when you turn it o
 list (`recent.json`), the run history file beside a saved design (`<design>.cryoruns`), the files a
 Save writes, and the crash report. On Windows a crash writes a text report and a minidump to
 `%APPDATA%\CryoStudio\crashes`. Since E17 1A.10 the minidump no longer holds the heap memory that
-stack variables point to. Since E17 1A.11 Cryo Studio filters the stack memory of the minidump
-itself before it keeps it: a stack value stays only when it is an address inside a loaded module or
-inside a thread's stack (a number of a design that equals such an address stays too), and the rest
-is set to zero. If it cannot filter a dump, it writes no minidump. The minidump still holds the
-call stack and registers of each thread, the module paths and the exception. The text report can
-quote the text of an uncaught exception, and its `minidump:` line says whether the dump was kept.
+stack variables point to. In the first run of the test on a Windows machine, Windows' own filter
+flag alone left a test pattern in the stack memory. Since E17 1A.11 Cryo Studio filters the memory
+of the minidump itself before it keeps it: a stack value stays only when it is an address inside a
+loaded module or inside a thread's stack, and the rest of the stack is set to zero; memory of the
+dump outside the thread stacks is set to zero. What stays: a stack value that is such an address,
+a number of a design that happens to equal such an address, and the registers of every thread, the
+floating-point and vector registers included, which can hold numbers a thread was computing with.
+If it cannot filter a dump, it writes no minidump. The minidump still holds the module paths and
+the exception, and it is meant to still hold the call stack of each thread (not yet checked in a
+debugger). This filter is compiled but has not yet run on Windows. The text report can quote the
+text of an uncaught exception, and its `minidump:` line says whether the dump was kept.
 
 **File ▸ Export** writes a result to a file, after Save As. Its items are *Cycle state points (CSV)*,
 *Cycle summary (CSV)*, *Plate summary (CSV)*, *Coolant channel march (CSV)*, *Per-source results
