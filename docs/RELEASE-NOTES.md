@@ -13,12 +13,21 @@ copy has a single place to read from.
   only).** On Windows a crash writes a text report and a minidump to
   `%APPDATA%\CryoStudio\crashes`, whatever **File** > **Autosave for crash recovery** says. The
   minidump no longer holds the heap memory that stack variables point to, where the geometry and
-  the arrays of an open design live, and its stack memory is filtered down to the pointer values a
-  call stack needs, so the values of local variables are gone too. It still holds the call stack
-  and registers of each thread, the loaded modules with their paths (which hold the name of the
-  Windows account), the exception, and stack values that look like pointers. The text report is
-  unchanged: its `detail:` line can quote the text of an uncaught exception. Compiled but not yet
-  run on Windows.
+  the arrays of an open design live. Cryo Studio also filters the memory of the dump itself before
+  it keeps the dump (E17 1A.11). (In the first run of the test on a Windows machine, Windows' own
+  filter flag alone left a test pattern in the stack memory.) A stack value stays only when it is
+  an address inside a loaded module or inside a thread's stack; every other stack value is set to
+  zero. All other memory of the dump, outside the thread stacks, is set to zero. What stays: a
+  stack value that is such an address; a number of a design that happens to equal such an
+  address; and the registers of every thread, the floating-point and vector registers included,
+  which can hold numbers a thread was computing with when it crashed. So the values of local
+  variables on the stack are gone, except those that equal such an address, and values held in
+  registers stay. If Cryo Studio cannot filter a dump, it writes no minidump, and the text
+  report's `minidump:` line says why. The minidump still holds the loaded modules with their
+  paths (which hold the name of the Windows account) and the exception. It is meant to still give
+  the call stack of each thread; this has not yet been checked in a debugger. The text report is
+  unchanged except for its `minidump:` line: its `detail:` line can quote the text of an uncaught
+  exception. The app's own filter is compiled but has not yet run on Windows.
 
 - **An Adaptive run that has built its finest level ends with its resolution result (E17 1D.12,
   native app only; the Adaptive algorithm version moves to `adaptive-hmm-0.1.3`).** An Adaptive
