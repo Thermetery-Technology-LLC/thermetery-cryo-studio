@@ -96,6 +96,8 @@ struct ColdPlateCardState {
   std::shared_ptr<const cryo::TriangleMesh> mesh;
   std::shared_ptr<const cryo::TriangleMesh> rawImport;
   double voxelSize{0};
+  std::optional<std::int64_t> maxTotalCells;  // E19: the status also reads the two cell caps
+  std::optional<std::int64_t> maxSolidCells;
   std::optional<cryo::DiscretizationMode> mode;
   cryo::WettedMode wettedMode{};
   std::optional<cryo::PortRegion> inlet;
@@ -116,7 +118,8 @@ const cryo::app::AppState::ColdPlateGeneratorStatus& cachedColdPlateStatus(
   if (p.discretization) mode = p.discretization->mode;
   std::string blockText = coldPlateBlockText(p.generator);
   const bool same = cs.haveStatus && cs.mesh == p.mesh && cs.rawImport == p.rawImport &&
-                    cs.voxelSize == p.voxelSize && cs.mode == mode &&
+                    cs.voxelSize == p.voxelSize && cs.maxTotalCells == p.maxTotalCells &&
+                    cs.maxSolidCells == p.maxSolidCells && cs.mode == mode &&
                     cs.wettedMode == p.wettedMode && samePortRegion(cs.inlet, p.channels.inlet) &&
                     samePortRegion(cs.outlet, p.channels.outlet) && cs.blockText == blockText;
   if (!same) {
@@ -124,6 +127,8 @@ const cryo::app::AppState::ColdPlateGeneratorStatus& cachedColdPlateStatus(
     cs.mesh = p.mesh;
     cs.rawImport = p.rawImport;
     cs.voxelSize = p.voxelSize;
+    cs.maxTotalCells = p.maxTotalCells;
+    cs.maxSolidCells = p.maxSolidCells;
     cs.mode = mode;
     cs.wettedMode = p.wettedMode;
     cs.inlet = p.channels.inlet;

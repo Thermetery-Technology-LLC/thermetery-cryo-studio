@@ -228,9 +228,9 @@ void runCellCapAssert() {
       if (w.code == c) return true;
     return false;
   };
-  check(hasCode(cryo::plate::voxelize(big, 1e-3), "GRID_TOO_LARGE"),
-        "native: default 2.5M cap refuses a 3.375M-cell grid on the total gate");
-  check(!hasCode(cryo::plate::voxelize(big, 1e-3, 4'000'000), "GRID_TOO_LARGE"),
+  check(hasCode(cryo::plate::voxelize(big, 6.5e-4), "GRID_TOO_LARGE"),
+        "native: default 10M cap refuses a 12.3M-cell grid on the total gate");
+  check(!hasCode(cryo::plate::voxelize(big, 6.5e-4, 13'000'000), "GRID_TOO_LARGE"),
         "native: maxTotalCells raises the total-cell gate (GRID_TOO_LARGE clears)");
   check(MAX_STRUCTURAL_CELLS == 2'147'483'647,
         "native: structural ceiling is INT32_MAX (linear index must fit int32)");
@@ -240,7 +240,7 @@ void runCellCapAssert() {
   const cryo::plate::VoxelizeOutcome over = cryo::plate::voxelize(tiny, 1e-3, MAX_STRUCTURAL_CELLS + 1);
   check(!over.ok && hasCode(over, "GRID_CAP_UNSUPPORTED"),
         "native: a cap above the structural ceiling is refused (GRID_CAP_UNSUPPORTED)");
-  check(MAX_TOTAL_CELLS == 2'500'000, "native: default cap unchanged at 2.5M");
+  check(MAX_TOTAL_CELLS == 10'000'000, "native: default cap is 10M (E19 cap amendment)");
 }
 
 // D-V4-7: the maxSolidCells override parameterizes TOO_MANY_SOLID_CELLS identically to the web
@@ -256,19 +256,19 @@ void runSolidCapAssert() {
   };
   const cryo::TriangleMesh box = cryo::plate::makeBoxMesh({0, 0, 0}, {0.01, 0.01, 0.01});  // 1000 solid
   check(cryo::plate::voxelize(box, 1e-3).ok,
-        "native: absent maxSolidCells ⇒ default 600k accepts a 1000-solid grid");
+        "native: absent maxSolidCells ⇒ default 5M accepts a 1000-solid grid");
   const cryo::plate::VoxelizeOutcome down = cryo::plate::voxelize(box, 1e-3, std::nullopt, 100);
   check(!down.ok && hasCode(down, "TOO_MANY_SOLID_CELLS"),
         "native: maxSolidCells=100 refuses a 1000-solid grid (parameterized)");
   check(cryo::plate::voxelize(box, 1e-3, std::nullopt, 2000).ok,
         "native: an upward maxSolidCells override clears the refusal on the same small grid");
-  // A REAL >600k-solid box: the default 600k cap refuses; a raised cap clears (upward acceptance).
+  // A REAL >5M-solid box: the default 5M cap refuses; a raised cap clears (upward acceptance).
   const cryo::TriangleMesh big = cryo::plate::makeBoxMesh({0, 0, 0}, {0.09, 0.09, 0.09});  // 729k solid
-  check(hasCode(cryo::plate::voxelize(big, 1e-3), "TOO_MANY_SOLID_CELLS"),
-        "native: default 600k cap refuses a 729k-solid grid");
-  check(cryo::plate::voxelize(big, 1e-3, std::nullopt, 800'000).ok,
-        "native: maxSolidCells=800k clears the 729k-solid grid");
-  check(MAX_SOLID_CELLS == 600'000, "native: default solid cap unchanged at 600k");
+  check(hasCode(cryo::plate::voxelize(big, 5e-4), "TOO_MANY_SOLID_CELLS"),
+        "native: default 5M cap refuses a 5.832M-solid grid");
+  check(cryo::plate::voxelize(big, 5e-4, std::nullopt, 6'000'000).ok,
+        "native: maxSolidCells=6M clears the 5.832M-solid grid");
+  check(MAX_SOLID_CELLS == 5'000'000, "native: default solid cap is 5M (E19 cap amendment)");
   check(cryo::plate::voxelize(box, 1e-3, std::nullopt, MAX_STRUCTURAL_CELLS).ok,
         "native: a solid cap exactly at the structural ceiling is allowed");
   const cryo::plate::VoxelizeOutcome over =

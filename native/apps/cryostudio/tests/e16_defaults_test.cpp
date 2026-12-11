@@ -286,13 +286,14 @@ int main(int argc,char** argv) {
     std::cout<<" processCases="<<presets.size()<<" qualified="<<valid<<std::endl;
     if(!valid)++failures;
   }
-  // E17 1D.11: unlike the Waterblock, the Uniform 404a cannot run under the default solid-cell cap.
-  // With its authored cap removed it is refused for its solid-cell count (1,484,800 against 600,000).
-  // Ruling 61 (b): when the default cap rises in E19 this fails, and the step re-pins it.
+  // E17 1D.11: unlike the Waterblock, the Uniform 404a could not run under the default solid-cell
+  // cap of that time (600,000): it is refused for its solid-cell count (1,484,800 against 600,000).
+  // Ruling 61 (b) raised the default in E19, so the case sets that cap explicitly in place of its
+  // authored one.
   if(argc<=1) {
     cryo::app::AppState app;
     app.loadPlateDesignPreset(k404a,cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
-    app.plate.maxSolidCells.reset();
+    app.plate.maxSolidCells=600'000;
     const auto input=app.plateInput();
     bool refused=false;
     if(input) {
@@ -309,7 +310,7 @@ int main(int argc,char** argv) {
       std::cout<<std::endl;
     }
     if(!refused) {
-      std::cerr<<k404a<<": with its authored solid-cell cap removed the Uniform template is not refused for its solid-cell count\n";
+      std::cerr<<k404a<<": with a 600,000 solid-cell cap in place of its authored one the Uniform template is not refused for its solid-cell count\n";
       ++failures;
     }
   }

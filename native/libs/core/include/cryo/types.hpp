@@ -1341,12 +1341,12 @@ struct PlateSimInput {
   std::optional<double> Tambient;  ///< K.
   std::optional<int> maxIterations;   ///< Absent ⇒ 5000.
   std::optional<double> tolerance;    ///< Relative residual; absent ⇒ 1e-6.
-  /// D-V4-2 total grid-cell cap override. Absent ⇒ MAX_TOTAL_CELLS (2.5M), byte-identical. An
+  /// D-V4-2 total grid-cell cap override. Absent ⇒ MAX_TOTAL_CELLS (10,000,000), byte-identical. An
   /// explicit value raises/lowers the cap IDENTICALLY to the web engine; a value above
   /// MAX_STRUCTURAL_CELLS (2^31−1) is refused (GRID_CAP_UNSUPPORTED). Persists as an additive
   /// optional plate-section design key. Mirror of src/engine/types.ts PlateSimInput.maxTotalCells.
   std::optional<int64_t> maxTotalCells;
-  /// D-V4-7 solid-cell cap override. Absent ⇒ MAX_SOLID_CELLS (600,000), byte-identical. An explicit
+  /// D-V4-7 solid-cell cap override. Absent ⇒ MAX_SOLID_CELLS (5,000,000), byte-identical. An explicit
   /// value raises/lowers the solver's solid-unknown cap IDENTICALLY to the web engine; a value above
   /// MAX_STRUCTURAL_CELLS (2^31−1) is refused (GRID_CAP_UNSUPPORTED, same guard as maxTotalCells).
   /// Persists as an additive optional plate-section design key. Mirror of PlateSimInput.maxSolidCells.

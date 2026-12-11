@@ -33,8 +33,8 @@ namespace {
 // cryo_plate is a PRIVATE dependency of cryo_app, so its headers do not reach this test. The
 // advisor reports the caps it actually resolved, so these assertions are still a functional tie
 // to the engine constants — changing MAX_TOTAL_CELLS / MAX_SOLID_CELLS fails this test.
-constexpr int64_t kMaxTotalCells = 2'500'000;
-constexpr int64_t kMaxSolidCells = 600'000;
+constexpr int64_t kMaxTotalCells = 10'000'000;
+constexpr int64_t kMaxSolidCells = 5'000'000;
 
 /// The 60 x 60 x 8 mm sample plate's bbox, meters.
 MeshBoundsPair samplePlateBounds() {
@@ -139,6 +139,8 @@ int main() {
   // ==========================================================================================
   {
     cryo::PlateSimInput in = baseInput(1e-3);
+    in.maxTotalCells = 2'500'000;
+    in.maxSolidCells = 600'000;
     cryo::SourceBodySpec b = body("gpu-1", 0.020, 0.015, 0.016, 0.030, 0.002, 100.0);
     b.regions.push_back(region("hot", 0.004, 0.004, 0.0, 0.003, 0.003, 0.0005, 60.0));
     in.sourceBodies.push_back(b);
@@ -272,6 +274,8 @@ int main() {
   // ==========================================================================================
   {
     cryo::PlateSimInput in = baseInput(1e-3);
+    in.maxTotalCells = 2'500'000;
+    in.maxSolidCells = 600'000;
     in.sourceBodies.push_back(body("gpu-1", 0.020, 0.015, 0.016, 0.030, 0.0007, 100.0));
     const VoxelSizeRecommendation r = recommendVoxelSize(in, samplePlateBounds());
 
@@ -291,6 +295,8 @@ int main() {
   {
     // A 120 x 120 x 20 mm plate at the same 0.35 mm crosses BOTH caps.
     cryo::PlateSimInput in = baseInput(1e-3);
+    in.maxTotalCells = 2'500'000;
+    in.maxSolidCells = 600'000;
     in.sourceBodies.push_back(body("gpu-1", 0.020, 0.015, 0.016, 0.030, 0.0007, 100.0));
     const MeshBoundsPair big{std::array<double, 3>{0.0, 0.0, 0.0},
                              std::array<double, 3>{0.12, 0.12, 0.02}};

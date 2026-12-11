@@ -1157,7 +1157,7 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     if (const std::optional<double> cellEstimate =
             estimateGridCells(plate.meshBounds, plate.voxelSize)) {
       std::string note = "grid ≈ " + formatGridCells(*cellEstimate) + " cells";
-      // D-V4-2/D-V4-7: the note reflects the ACTIVE caps (overrides or the 2.5M/600k defaults).
+      // D-V4-2/D-V4-7: the note reflects the ACTIVE caps (overrides or the voxelize.hpp defaults).
       if (const std::optional<std::string> cap = gridCellCapNote(
               *cellEstimate, plate.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS),
               plate.maxSolidCells.value_or(cryo::plate::MAX_SOLID_CELLS)))

@@ -358,7 +358,7 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
     out.warnings = std::move(warnings);
     return out;
   }
-  // D-V4-2: effective total-cell cap (nullopt ⇒ 2.5M default, byte-identical). Refuse a cap above
+  // D-V4-2: effective total-cell cap (nullopt ⇒ MAX_TOTAL_CELLS, byte-identical). Refuse a cap above
   // the structural ceiling — index arithmetic would overflow (mirror of the TS voxelize).
   const int64_t cap = maxTotalCells.value_or(MAX_TOTAL_CELLS);
   if (cap > MAX_STRUCTURAL_CELLS) {
@@ -370,7 +370,7 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
     out.warnings = std::move(warnings);
     return out;
   }
-  // D-V4-7: effective solid-cell cap (nullopt ⇒ 600k default, byte-identical). Refuse a cap above
+  // D-V4-7: effective solid-cell cap (nullopt ⇒ MAX_SOLID_CELLS, byte-identical). Refuse a cap above
   // the structural ceiling identically to maxTotalCells — the EXISTING GRID_CAP_UNSUPPORTED code
   // (mirror of the TS voxelize; the message names the solid cap it rejected, code-only for parity).
   const int64_t solidCap = maxSolidCells.value_or(MAX_SOLID_CELLS);

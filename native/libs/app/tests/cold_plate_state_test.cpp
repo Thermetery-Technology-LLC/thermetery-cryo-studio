@@ -4,10 +4,12 @@
 // generator guard of carryPlateItemsWithDatum, the creation methods, the generalised void invariant
 // and clear-on-replace. Step 2A.4 adds Detach and Regenerate (each one marked undo step), and the
 // void invariant re-derived from the current state so Run agrees with it after undo, redo and a
-// cell-size change (E18 [F] ruling 35).
+// cell-size change (E18 [F] ruling 35). The E19 cap amendment adds the void invariant under a raised
+// and a lowered cell cap.
 // ============================================================================================
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -24,6 +26,8 @@
 #include "cryo/plate/cold_plate_generator.hpp"
 #include "cryo/plate/design_lower.hpp"  // kSampleMeshName
 #include "cryo/plate/sample.hpp"
+#include "cryo/plate/simulate.hpp"  // E19: the solve's own cap refusal
+#include "cryo/plate/voxelize.hpp"  // E19: MAX_SOLID_CELLS, the grid behind the raised-cap case
 #include "design_file.hpp"  // DesignFile, for lowerDesign (E18 2A.7)
 #include "golden.hpp"
 
@@ -681,6 +685,79 @@ void voidInvariantFollowsState() {
         "invariant: no block, no status");
 }
 
+// ---- E19 cap amendment: the void check voxelizes with the design's own cell caps -------------
+// Raised cap, grid under it: the plate is classified and Run starts (with the default caps the
+// check could not voxelize it and refused it with a void message). Lowered cap, grid over it: the
+// check passes the cap refusal on, Run starts, and the solve refuses with its own message; the
+// same 2.5 mm plate at the default caps is refused for its cavities, so the outcome is the cap's.
+void voidCheckTakesTheCaps() {
+  {
+    AppState s;
+    s.engineReady({});
+    s.createColdPlate(ColdPlatePattern::Parallel);
+    s.plate.discretization = DiscretizationSpec{1, DiscretizationMode::Uniform, std::nullopt};
+    s.plate.voxelSize = 0.00018;
+    s.plate.maxSolidCells = 8'000'000;
+    s.markPlateInputChanged();
+    const cryo::plate::VoxelizeOutcome vox = cryo::plate::voxelize(
+        *s.plate.mesh, s.plate.voxelSize, s.plate.maxTotalCells, s.plate.maxSolidCells);
+    const std::int64_t total = static_cast<std::int64_t>(vox.grid.nx) *
+                               static_cast<std::int64_t>(vox.grid.ny) *
+                               static_cast<std::int64_t>(vox.grid.nz);
+    check(vox.ok && vox.solidCount > cryo::plate::MAX_SOLID_CELLS &&
+              vox.solidCount <= 8'000'000 && total <= cryo::plate::MAX_TOTAL_CELLS,
+          "raised cap: at 0.18 mm the plate is over the default solid cap and under the raised one",
+          std::to_string(vox.solidCount) + " solid of " + std::to_string(total));
+    const auto status = s.coldPlateGeneratorStatus();
+    check(status.matchesParameters && !status.voidRefusal,
+          "raised cap: the void check classifies the 8 bores under the design's cap",
+          status.voidRefusal.value_or(""));
+    const auto run = s.beginRunPlate();
+    check(run.has_value() && s.plate.running && !s.plate.result,
+          "raised cap: Run starts with no refusal");
+    if (run) {
+      check(run->input.maxSolidCells == std::optional<std::int64_t>(8'000'000),
+            "raised cap: the run carries the design's solid cap");
+      s.cancelRunPlate(run->token);
+    }
+  }
+  {
+    AppState s;
+    s.engineReady({});
+    s.createColdPlate(ColdPlatePattern::Parallel);
+    s.plate.discretization = DiscretizationSpec{1, DiscretizationMode::Uniform, std::nullopt};
+    s.plate.voxelSize = 0.0025;
+    s.markPlateInputChanged();
+    const auto atDefault = s.coldPlateGeneratorStatus();
+    check(atDefault.voidRefusal &&
+              atDefault.voidRefusal->find("8 enclosed channels") != std::string::npos,
+          "lowered cap: at the default caps the 2.5 mm plate is refused for its cavities");
+    s.plate.maxSolidCells = 1'000;
+    s.markPlateInputChanged();
+    const cryo::plate::VoxelizeOutcome vox = cryo::plate::voxelize(
+        *s.plate.mesh, s.plate.voxelSize, s.plate.maxTotalCells, s.plate.maxSolidCells);
+    check(!vox.ok && vox.error == "Too many solid voxels",
+          "lowered cap: the 2.5 mm grid is over a 1,000 solid-cell cap", vox.error);
+    const auto status = s.coldPlateGeneratorStatus();
+    check(status.matchesParameters && !status.voidRefusal,
+          "lowered cap: the void check passes the cap refusal on (no void message)",
+          status.voidRefusal.value_or(""));
+    const auto run = s.beginRunPlate();
+    check(run.has_value() && s.plate.running, "lowered cap: Run starts");
+    if (run) {
+      check(run->input.maxSolidCells == std::optional<std::int64_t>(1'000),
+            "lowered cap: the run carries the design's solid cap");
+      const PlateSimResult solved = cryo::plate::simulatePlate(run->input, std::nullopt);
+      check(!solved.ok && solved.error == std::optional<std::string>("Too many solid voxels"),
+            "lowered cap: the solve refuses with its own message", solved.error.value_or(""));
+      check(s.finishRunPlate(run->token, std::make_shared<const PlateSimResult>(solved)) &&
+                s.plate.result && !s.plate.result->ok &&
+                s.plate.result->error == std::optional<std::string>("Too many solid voxels"),
+            "lowered cap: the published refusal is the solve's, not a void message");
+    }
+  }
+}
+
 // ---- 2A.7 (F1-apply-carry-from-params): apply measures the carry from the mesh in place -------
 // The die offset from the centre of the plate the user sees, measured on the float mesh.
 std::array<double, 2> offsetOnMesh(const AppState& s, const HeatSourceRect& r) {
@@ -908,6 +985,7 @@ int main() {
     detachKeepsPlate();
     regenerateRebuilds();
     voidInvariantFollowsState();
+    voidCheckTakesTheCaps();
     applyMeasuresFromTheMesh();
     applyNamesThePlate();
     portsDerivedOnOpen();

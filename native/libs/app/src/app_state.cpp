@@ -1759,22 +1759,38 @@ const std::vector<PlateDesignPreset>& plateDesignPresets() {
 namespace {
 
 // F10 void-classification invariant for a preset at a voxel size (regress#3 / D-E7-18), enforced in
-// the LOAD path before any solve. Faithful, per-family replica of the invariant
-// design_presets_test.cpp asserts: a bath pot seals its rim with the single top-seal (both slots) and
-// must classify EXACTLY one enclosed cavity with interior cells present and NO reachable exterior
-// void (a sealed pot — the seal leaks exterior void in at dx ≳ 2.5 mm, see bathPotSeal); a waterblock
-// seals its enclosed channel with the two ports and is an open slab, so only count == 1 with interior
-// cells is required. false when voxelization fails. Mirror of designPresets.ts
-// presetVoidClassificationHolds.
+// the LOAD path before any solve. Per-family replica of the invariant design_presets_test.cpp
+// asserts: a bath pot seals its rim with the single top-seal (both slots) and must classify EXACTLY
+// one enclosed cavity with interior cells present and NO reachable exterior void (a sealed pot — the
+// seal leaks exterior void in at dx ≳ 2.5 mm, see bathPotSeal); a waterblock seals its enclosed
+// channel with the two ports and is an open slab, so only count == 1 with interior cells is required.
+// It began as a port of designPresets.ts presetVoidClassificationHolds; the E19 caps below are
+// native only, so it no longer mirrors the web.
 //
 // E18 / spec 2A (2A.3) generalises the count: a generated cold plate seals its channels with its
 // derived inlet and outlet bands and must classify exactly `expectedComponents` enclosed cavities
 // (channelCount separate bores for Parallel, one multi-pass void for Serpentine). The presets keep
 // expecting exactly one, through the wrapper below, unchanged.
-bool voidClassificationHolds(const TriangleMesh& mesh, double voxelSize, const PortRegion& sealA,
+//
+// E19 cap amendment (docs/PLAN-v2.md, 2026-12-08): the check voxelizes with the design's own cell
+// caps (`maxTotalCells`, `maxSolidCells`; absent ⇒ the voxelize.hpp defaults), the caps the solve
+// uses, so a raised cap is classified rather than refused. When the voxelizer refuses the grid for a
+// cap (GRID_TOO_LARGE, TOO_MANY_SOLID_CELLS or GRID_CAP_UNSUPPORTED) there is nothing to classify and
+// the check holds, so the solve refuses with its own cap message instead of a void message that asks
+// for another voxel size. Any other voxelization failure does not hold.
+bool voidClassificationHolds(const TriangleMesh& mesh, double voxelSize,
+                             std::optional<int64_t> maxTotalCells,
+                             std::optional<int64_t> maxSolidCells, const PortRegion& sealA,
                              const PortRegion& sealB, int expectedComponents, bool sealed) {
-  const cryo::plate::VoxelizeOutcome vox = cryo::plate::voxelize(mesh, voxelSize);
-  if (!vox.ok) return false;
+  const cryo::plate::VoxelizeOutcome vox =
+      cryo::plate::voxelize(mesh, voxelSize, maxTotalCells, maxSolidCells);
+  if (!vox.ok) {
+    for (const cryo::SimWarning& w : vox.warnings)
+      if (w.code == "GRID_TOO_LARGE" || w.code == "TOO_MANY_SOLID_CELLS" ||
+          w.code == "GRID_CAP_UNSUPPORTED")
+        return true;  // a cap refusal: the solve refuses with its own message
+    return false;
+  }
   const std::vector<std::uint8_t> cls = cryo::plate::classifyVoidsSealed(vox.grid, sealA, sealB);
   int internal = 0;
   int outside = 0;
@@ -1788,13 +1804,16 @@ bool voidClassificationHolds(const TriangleMesh& mesh, double voxelSize, const P
 }
 
 bool presetVoidClassificationHolds(const PlateDesignPreset& preset, const TriangleMesh& mesh,
-                                   double voxelSize) {
+                                   double voxelSize, std::optional<int64_t> maxTotalCells,
+                                   std::optional<int64_t> maxSolidCells) {
   const bool isBath = preset.wettedMode == WettedMode::Bath;
   if (isBath) {
     const PortRegion seal = bathPotSeal(preset.px, preset.py, preset.pz, preset.wall);
-    return voidClassificationHolds(mesh, voxelSize, seal, seal, 1, true);
+    return voidClassificationHolds(mesh, voxelSize, maxTotalCells, maxSolidCells, seal, seal, 1,
+                                   true);
   }
-  return voidClassificationHolds(mesh, voxelSize, preset.chInlet, preset.chOutlet, 1, false);
+  return voidClassificationHolds(mesh, voxelSize, maxTotalCells, maxSolidCells, preset.chInlet,
+                                 preset.chOutlet, 1, false);
 }
 
 // A refused plate run has no field or operating point. Preserve the reason for the Results pane.
@@ -1819,22 +1838,24 @@ std::shared_ptr<PlateSimResult> plateRunRefusal(std::string error) {
 }  // namespace
 
 // E17 1D.9 ([F] ruling 52): the Waterblock template's Uniform voxel size, m. Its 542,720 solid
-// voxels sit about 10% under the default solid cap of 600,000 (voxelize.hpp MAX_SOLID_CELLS).
+// voxels sat about 10% under the default solid cap of that time, 600,000.
 constexpr double kWaterblockTemplateVoxelSize = 0.25e-3;
-// E17 1D.9: the Waterblock template's authored solid-cell cap, twice MAX_SOLID_CELLS. D-V4-7
-// (docs/PLAN-v0.4-batch.md) records the 600,000 default as a latency guard of the web era, not a
-// correctness limit. The template's measured run at 542,720 solid voxels takes about 2 s; with the
-// default cap it sits 10% under it and its own grid note (a 240 x 80 x 32 = 614,400-cell box) warns
-// that it may exceed the cap. The template does not depend on the raised cap: its first run is
-// also accepted at the default (cryostudio::e16_defaults).
+// E17 1D.9: the Waterblock template's authored solid-cell cap, twice the default of that time
+// (600,000). D-V4-7 (docs/PLAN-v0.4-batch.md) records the 600,000 default as a latency guard of the
+// web era, not a correctness limit. The template's measured run at 542,720 solid voxels takes about
+// 2 s. Since the E19 cap amendment the default MAX_SOLID_CELLS (voxelize.hpp) is above this
+// authored value, which now lowers the template's cap; the amendment keeps it (dropping it is a
+// separate choice). The template does not depend on it: its first run is also accepted at the
+// default (cryostudio::e16_defaults).
 constexpr int64_t kWaterblockTemplateMaxSolidCells = 1'200'000;
 // E17 1D.11 ([F] ruling 61 (a)): the 404a pool template's Uniform voxel size, m.
 constexpr double k404aTemplateVoxelSize = 0.25e-3;
 // E17 1D.11: the 404a template's authored solid-cell cap. At 0.25 mm it has 1,484,800 solid voxels,
-// above the default MAX_SOLID_CELLS of 600,000 (voxelize.hpp), so unlike the Waterblock it cannot
-// run under the default cap. Ruling 61 (b): the default cap rises in E19, and this authored value
-// is needed until then. No total-cell cap is authored: the bounding box is 240 x 240 x 32 =
-// 1,843,200 cells, under MAX_TOTAL_CELLS of 2,500,000.
+// above the default solid cap of that time (600,000), so unlike the Waterblock it could not run
+// under the default cap. Ruling 61 (b): the default rose in E19 (MAX_SOLID_CELLS, voxelize.hpp),
+// and the template's voxels now fit under it; the amendment keeps this authored value, which now
+// lowers the template's cap. No total-cell cap is authored: the bounding box is 240 x 240 x 32 =
+// 1,843,200 cells, under MAX_TOTAL_CELLS.
 constexpr int64_t k404aTemplateMaxSolidCells = 2'000'000;
 // E17 1D.9 (third part; ruling 55): the voxel size of a fresh state, which every plate design
 // preset other than the Waterblock created Uniform authors. Read from the member initializer so
@@ -1983,7 +2004,8 @@ void AppState::loadPlateDesignPreset(const std::string& id,PlateCreationPolicy c
   // parametric (the frozen procedural sample), so there is no generator to regress.
   if ((!plate.discretization || plate.discretization->mode==DiscretizationMode::Uniform) &&
       preset->wettedMode != WettedMode::FloodedPool && plate.mesh &&
-      !presetVoidClassificationHolds(*preset, *plate.mesh, plate.voxelSize)) {
+      !presetVoidClassificationHolds(*preset, *plate.mesh, plate.voxelSize, plate.maxTotalCells,
+                                     plate.maxSolidCells)) {
     plate.result = plateRunRefusal(
         "Design preset \"" + preset->name +
         "\" does not classify exactly one enclosed cavity at the current voxel size; the "
@@ -2233,8 +2255,9 @@ static std::optional<std::string> generatedVoidRefusal(const PlateLabState& plat
     return std::nullopt;
   const int expected =
       spec.pattern == cryo::plate::ColdPlatePattern::Parallel ? spec.channelCount : 1;
-  if (voidClassificationHolds(*plate.mesh, plate.voxelSize, *plate.channels.inlet,
-                              *plate.channels.outlet, expected, false))
+  if (voidClassificationHolds(*plate.mesh, plate.voxelSize, plate.maxTotalCells,
+                              plate.maxSolidCells, *plate.channels.inlet, *plate.channels.outlet,
+                              expected, false))
     return std::nullopt;
   const std::string cavities = expected == 1 ? std::string("one enclosed channel")
                                              : std::to_string(expected) + " enclosed channels";

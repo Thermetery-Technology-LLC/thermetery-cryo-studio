@@ -417,13 +417,13 @@ struct PlateLabState {
   /// load-authoritative. Empty ⇒ no key written, byte-identical.
   std::vector<SourceBodySpec> sourceBodies;
   std::vector<InterfaceSpec> interfaces;
-  /// D-V4-2 grid-cell cap override. A PERSISTED plate-section field. Absent ⇒ engine default (2.5M),
+  /// D-V4-2 grid-cell cap override. A PERSISTED plate-section field. Absent ⇒ engine default (10M),
   /// byte-identical. Sanitized at the store boundary (finite positive integer, floored). Honored
   /// identically to the web engine; only the UI field clamp diverges (native clamps at the
   /// structural ceiling, web at 8M — see the controls panel).
   std::optional<int64_t> maxTotalCells;
   /// D-V4-7 solid-cell (solver-unknown) cap override. A PERSISTED plate-section field. Absent ⇒
-  /// engine default (600k), byte-identical. Sanitized at the store boundary (finite positive integer,
+  /// engine default (5M), byte-identical. Sanitized at the store boundary (finite positive integer,
   /// floored). Honored identically to the web engine; only the UI field clamp diverges (native clamps
   /// at the structural ceiling, web at 2M — see the controls panel).
   std::optional<int64_t> maxSolidCells;

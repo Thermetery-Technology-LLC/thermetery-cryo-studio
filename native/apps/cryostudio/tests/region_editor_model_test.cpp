@@ -1249,9 +1249,9 @@ void testWarningCodeConstants() {
 // preview is rebuilt coarser (noted), loads stay drawable, and a refused preview still draws them.
 void testPreviewSurvivesSolveCaps() {
   const auto plate=cryo::plate::makeBoxMesh({0,0,0},{0.06,0.06,0.008});
-  // 0.25 mm over the default 600k solid cap: the user's report ("Too many solid voxels", every
-  // load tint gone, every drag refused).
-  const auto fine=buildPlacementPreview(plate,0.00025,{},nullptr,nullptr,{},{});
+  // 0.25 mm over a 600,000 solid cap (the default of that time, passed explicitly): the user's
+  // report ("Too many solid voxels", every load tint gone, every drag refused).
+  const auto fine=buildPlacementPreview(plate,0.00025,{},nullptr,nullptr,{},600'000);
   check(fine.ok&&fine.requestedVoxelSize&&near(*fine.requestedVoxelSize,0.00025)&&
         fine.grid.dx>0.00025,"a solve-cap-tripping voxel size still builds a coarser preview");
   check(placementPreviewNote(&fine).find("0.25 mm")!=std::string::npos,

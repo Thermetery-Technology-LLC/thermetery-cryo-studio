@@ -117,20 +117,20 @@ int main() {
   check(estimateGridCells(bounds, 0.001) == std::optional<double>(6000.0) &&
             formatGridCells(6000.0) == "6 k" && fromGs(5.0) == 0.005,
         "grid and display-unit helpers are pinned");
-  check(!gridCellCapNote(600'000).has_value() &&
-            gridCellCapNote(600'001) ==
+  check(!gridCellCapNote(5'000'000).has_value() &&
+            gridCellCapNote(5'000'001) ==
                 std::optional<std::string>(" — may exceed the solid-cell solver cap") &&
-            gridCellCapNote(2'500'001) ==
+            gridCellCapNote(10'000'001) ==
                 std::optional<std::string>(" — exceeds the total-grid solver cap"),
         "grid cap notes use the solver's real limits");
   // D-V4-2: a RAISED cap moves the total-grid threshold; the solid-cell note still fires below it.
-  check(gridCellCapNote(2'500'001, 8'000'000) ==
+  check(gridCellCapNote(10'000'001, 12'000'000) ==
                 std::optional<std::string>(" — may exceed the solid-cell solver cap") &&
-            gridCellCapNote(8'000'001, 8'000'000) ==
+            gridCellCapNote(12'000'001, 12'000'000) ==
                 std::optional<std::string>(" — exceeds the total-grid solver cap"),
         "grid cap note honors a raised cap (mirror of platePanelModel.test.ts)");
   // D-V4-7 (review MINOR-1): the solid branch tracks the ACTIVE solid cap — a raised cap does not
-  // over-warn, a lowered cap fires below the 600k default, and a total breach still wins.
+  // over-warn, a lowered cap fires below the MAX_SOLID_CELLS default, and a total breach still wins.
   check(!gridCellCapNote(700'000, 2'500'000, 2'000'000).has_value() &&
             gridCellCapNote(500'000, 2'500'000, 100'000) ==
                 std::optional<std::string>(" — may exceed the solid-cell solver cap") &&
@@ -1064,7 +1064,8 @@ int main() {
     // ---- The offer itself, over a 0.7 mm die whose recommendation crosses the solid cap.
     // Every string below is REALIZED (first run 2026-09-26) and byte-pinned: this card is the
     // owner's Q6 sentence, and paraphrasing it is a product change, not a refactor.
-    const cryo::app::PlateLabState capCrossing = withBody(0.0007);
+    cryo::app::PlateLabState capCrossing = withBody(0.0007);
+    capCrossing.maxSolidCells = 600'000;
     const VoxelAdvisorCard card = voxelAdvisorCard(capCrossing, 7, std::nullopt);
     check(card.visible, "E14 D-E14-24: an under-resolved body raises the offer card");
     check(card.question ==
