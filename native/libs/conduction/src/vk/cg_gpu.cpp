@@ -98,20 +98,6 @@ static_assert(kMgSmootherBase + 2 * kMgMaxNu <= kMgCoarsestBase,
 constexpr VkDeviceSize kRrOffset = kSlotRr * sizeof(double);
 constexpr VkDeviceSize kPartBytes = 2 * 1024 * sizeof(double);
 
-// E19 no-cap: the bytes of ensureArena()'s one-shot multigrid topology upload staging (MG_NB,
-// MG_MULT, MG_CHILD, MG_INTM, MG_PARENT back to back, each start aligned to 8), for the guard.
-// Mirrors the offsets computed at the upload; saturating, so a huge plan cannot wrap.
-std::uint64_t mgTopoStagingBytes(std::uint64_t poolN, std::uint64_t parentN) {
-  namespace m = cryo::conduction::memory;
-  const auto align8 = [](std::uint64_t v) {
-    return v > std::numeric_limits<std::uint64_t>::max() - 7 ? v : (v + 7) & ~std::uint64_t{7};
-  };
-  std::uint64_t off = align8(m::saturatingMul(poolN, 6 * sizeof(int32_t)));   // MG_NB
-  off = align8(m::saturatingAdd(off, m::saturatingMul(poolN, 6 * sizeof(double))));  // MG_MULT
-  off = align8(m::saturatingAdd(off, m::saturatingMul(poolN, 8 * sizeof(int32_t))));  // MG_CHILD
-  off = align8(m::saturatingAdd(off, m::saturatingMul(poolN, sizeof(double))));       // MG_INTM
-  return align8(m::saturatingAdd(off, m::saturatingMul(parentN, sizeof(int32_t))));   // MG_PARENT
-}
 
 // ---- Chebyshev–Jacobi preconditioner rationale (constants live in cg_gpu.hpp) ---------------
 // λmax = 2 is the EXACT Gershgorin bound on D⁻¹A (diag ≥ G·deg, all off-diagonals −G) for the
@@ -295,6 +281,21 @@ bool parseMgGrammar(const std::string& body, MgGrammar& g) {
 }
 
 }  // namespace
+
+// E19 no-cap: the bytes of ensureArena()'s one-shot multigrid topology upload staging (MG_NB,
+// MG_MULT, MG_CHILD, MG_INTM, MG_PARENT back to back, each start aligned to 8), for the guard.
+// Mirrors the offsets computed at the upload; saturating, so a huge plan cannot wrap.
+std::uint64_t mgTopoStagingBytes(std::uint64_t poolN, std::uint64_t parentN) {
+  namespace m = cryo::conduction::memory;
+  const auto align8 = [](std::uint64_t v) {
+    return v > std::numeric_limits<std::uint64_t>::max() - 7 ? v : (v + 7) & ~std::uint64_t{7};
+  };
+  std::uint64_t off = align8(m::saturatingMul(poolN, 6 * sizeof(int32_t)));   // MG_NB
+  off = align8(m::saturatingAdd(off, m::saturatingMul(poolN, 6 * sizeof(double))));  // MG_MULT
+  off = align8(m::saturatingAdd(off, m::saturatingMul(poolN, 8 * sizeof(int32_t))));  // MG_CHILD
+  off = align8(m::saturatingAdd(off, m::saturatingMul(poolN, sizeof(double))));       // MG_INTM
+  return align8(m::saturatingAdd(off, m::saturatingMul(parentN, sizeof(int32_t))));   // MG_PARENT
+}
 
 std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::string& spvDir,
                                            const std::string& preferredDeviceId) {
@@ -917,7 +918,7 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
 
   // ---- E19 no-cap: the buffer guard, BEFORE the first allocation ------------------------------
   // The planned arena (conduction_memory.hpp) with the multigrid pools at their pre-hierarchy
-  // bound (poolN = n/2, parentN = 3n/2) and the topology upload staging: each storage buffer
+  // guess (poolN = n/2, parentN = 3n/2): each storage buffer
   // against maxStorageBufferRange, each allocation against maxMemoryAllocationSize, the device
   // total against 90% of the device-local heap (discrete devices), and the GPU path's extra
   // host memory (plus the device total on a unified device) against the headroom the caller
@@ -926,8 +927,8 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
     const std::uint64_t un = static_cast<std::uint64_t>(n);
     const std::uint64_t poolN = useMg_ ? un / 2 : 0;
     const std::uint64_t parentN = useMg_ ? memory::saturatingAdd(un, un / 2) : 0;
-    std::vector<memory::GpuBufferPlan> plan = memory::uniformGpuBuffers(un, wantGf, poolN, parentN);
-    if (useMg_) plan.push_back({"MG_TOPO_STAGING", mgTopoStagingBytes(poolN, parentN), false, false});
+    const std::vector<memory::GpuBufferPlan> plan =
+        memory::uniformGpuBuffers(un, wantGf, poolN, parentN);
     if (std::optional<std::string> miss = memory::checkUniformGpuPlan(
             plan, limits_, hostHeadroom_, memory::gpuHostExtraBytes(un))) {
       reason = *miss;
@@ -1060,23 +1061,21 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
       return false;
     }
     // E19 no-cap: the guard again, now with the exact pool extents (a thin domain can coarsen
-    // less than the n/2 the first check assumed): every multigrid pool and the topology upload
-    // staging against maxStorageBufferRange and maxMemoryAllocationSize.
+    // less than the n/2 the first check guessed, a 3-D one more): the whole arena with the real
+    // pools, plus the topology upload staging (host only, sized only now), against every limit
+    // of the first check, before any pool or the staging is allocated.
     {
-      std::vector<memory::GpuBufferPlan> pools;
-      for (const memory::GpuBufferPlan& b :
-           memory::uniformGpuBuffers(static_cast<std::uint64_t>(n), wantGf,
-                                     static_cast<std::uint64_t>(poolN),
-                                     static_cast<std::uint64_t>(parentN)))
-        if (std::string(b.name).rfind("MG_", 0) == 0) pools.push_back(b);
-      pools.push_back({"MG_TOPO_STAGING",
+      std::vector<memory::GpuBufferPlan> exact =
+          memory::uniformGpuBuffers(static_cast<std::uint64_t>(n), wantGf,
+                                    static_cast<std::uint64_t>(poolN),
+                                    static_cast<std::uint64_t>(parentN));
+      exact.push_back({"MG_TOPO_STAGING",
                        mgTopoStagingBytes(static_cast<std::uint64_t>(poolN),
                                           static_cast<std::uint64_t>(parentN)),
                        false, false});
-      memory::DeviceLimits perBuffer = limits_;
-      perBuffer.deviceLocalHeapBytes = std::numeric_limits<std::uint64_t>::max();
-      if (std::optional<std::string> miss =
-              memory::checkUniformGpuPlan(pools, perBuffer, std::nullopt, 0)) {
+      if (std::optional<std::string> miss = memory::checkUniformGpuPlan(
+              exact, limits_, hostHeadroom_,
+              memory::gpuHostExtraBytes(static_cast<std::uint64_t>(n)))) {
         reason = *miss;
         guardMissed_ = true;
         destroyArena();

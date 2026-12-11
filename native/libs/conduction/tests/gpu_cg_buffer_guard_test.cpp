@@ -13,8 +13,11 @@
 //   3. maxMemoryAllocationSize 104n + 383 names upStaging (104n + 384 passes);
 //   4. host headroom: 0 names host memory; need - 1 falls back, need passes; nullopt passes;
 //   5. a discrete view of the device with a 1 MiB heap names the 90% heap check;
-//   6. a thin line (poolN > n/2): the post-hierarchy check names MG_MULT, and the hierarchy
-//      cache is released on that path (the next solve builds it again);
+//   2b. the topology upload staging is checked only at its real size: an allocation limit under
+//      its n/2 guess does not stop the scalar slab;
+//   6. a thin line (poolN > n/2): the post-hierarchy check, before any pool is allocated, names
+//      MG_MULT (range), MG_TOPO_STAGING (allocation) and the 90% heap check (device total), and
+//      the hierarchy cache is released on that path (the next solve builds it again);
 //   7. retainedHostBytes / releaseRetained;
 //   8. a later solve with the default limits on a fresh backend does not fall back.
 // Exits 125 (SKIP) without a shaderFloat64 device (gpu_test_util.hpp).
@@ -180,6 +183,22 @@ int main() {
     check(s.ok, "scalar, range 24n - 1: the CPU finishes the solve", s.error);
   }
 
+  // ---- 2b. the topology staging is not held to its pre-hierarchy guess ------------------------
+  // At poolN = n/2, parentN = 3n/2 the staging would be 6,348,800 B, more than the scalar
+  // upStaging (48n + 384); its real size (the slab's pools are far below n/2) is a fraction of
+  // that. An allocation limit one byte under the guess must not send the slab to the CPU.
+  {
+    const std::uint64_t guess = vk::mgTopoStagingBytes(n / 2, n + n / 2);
+    check(guess == 6348800 && guess > 48 * n + 384, "staging guess at n/2 is 6,348,800 B",
+          std::to_string(guess));
+    gpu.setDeviceLimitsForTesting(lowered(kMax, guess - 1, kMax, true));
+    const ConductionSolution s = gpu.solve(scalar);
+    check(s.ok && gpu.fallbackReason().empty(),
+          "scalar, allocation under the staging's n/2 guess: solves on the GPU",
+          gpu.fallbackReason());
+    gpu.setDeviceLimitsForTesting(real());
+  }
+
   // ---- 3. maxMemoryAllocationSize 104n + 383 names upStaging ----------------------------------
   {
     gpu.setDeviceLimitsForTesting(lowered(kMax, 104 * n + 384, kMax, true));
@@ -254,8 +273,10 @@ int main() {
     check(b->fallbackReason().empty(), "line: solves on the GPU with the device's limits",
           b->fallbackReason());
     std::uint64_t poolN = 0;
-    const std::vector<int64_t>& levels = b->lastStats().mgLevelN;
+    std::uint64_t parentN = 0;
+    const std::vector<int64_t> levels = b->lastStats().mgLevelN;
     for (size_t l = 1; l < levels.size(); ++l) poolN += static_cast<std::uint64_t>(levels[l]);
+    for (size_t l = 0; l + 1 < levels.size(); ++l) parentN += static_cast<std::uint64_t>(levels[l]);
     check(levels.size() >= 2 && poolN > ln / 2, "line: the hierarchy pools hold more than n/2",
           "poolN " + std::to_string(poolN));
     check(b->mgHierarchyBuildCount() == 1, "line: one hierarchy built");
@@ -263,7 +284,13 @@ int main() {
     // Range 24n: NB (24n) and the pre-hierarchy MG_MULT (48 * n/2 = 24n) fit; the real MG_MULT
     // (48 poolN) does not.
     b->setDeviceLimitsForTesting(lowered(24 * ln, kMax, kMax, true));
+    const std::int64_t before = b->arenaBufferCreateCount();
     const ConductionSolution s = b->solve(p);
+    // The scalar base arena (X, R, Z, P, Q, DIAG, B, CHEB, NB, PART, SCAL on the device;
+    // upStaging, rrStaging, xStaging on the host) and nothing of the hierarchy.
+    check(b->arenaBufferCreateCount() - before == 14,
+          "line, range 24n: the post-hierarchy check comes before any pool is allocated",
+          std::to_string(b->arenaBufferCreateCount() - before));
     check(contains(b->fallbackReason(), "Uniform GPU buffer MG_MULT needs " +
                                             std::to_string(48 * poolN) + " bytes") &&
               contains(b->fallbackReason(), "(maxStorageBufferRange)"),
@@ -277,6 +304,38 @@ int main() {
     check(b->fallbackReason().empty() && b->mgHierarchyBuildCount() == 2,
           "line: after a guard fallback the hierarchy cache was released (built again)",
           std::to_string(b->mgHierarchyBuildCount()));
+
+    // The topology upload staging at its real size, one byte over the allocation limit. Every
+    // other buffer is smaller (the largest, the staging guess aside, is upStaging 48n + 384).
+    const std::uint64_t staging = vk::mgTopoStagingBytes(poolN, parentN);
+    check(staging > 48 * ln + 384 && staging > 48 * poolN, "line: the staging is the largest allocation",
+          std::to_string(staging));
+    b->setDeviceLimitsForTesting(lowered(kMax, staging - 1, kMax, true));
+    (void)b->solve(p);
+    check(contains(b->fallbackReason(), "Uniform GPU buffer MG_TOPO_STAGING needs " +
+                                            std::to_string(staging) + " bytes") &&
+              contains(b->fallbackReason(), "(maxMemoryAllocationSize)"),
+          "line, allocation staging - 1: the post-hierarchy check names MG_TOPO_STAGING",
+          b->fallbackReason());
+
+    // The device total with the real pools, against 90% of the heap (a discrete view): the
+    // pre-hierarchy total (pools at n/2) fits, the real one does not.
+    const std::uint64_t pre =
+        mem::uniformGpuDeviceBytes(mem::uniformGpuBuffers(ln, false, ln / 2, ln + ln / 2));
+    const std::uint64_t exact = mem::uniformGpuDeviceBytes(mem::uniformGpuBuffers(ln, false, poolN, parentN));
+    const std::uint64_t heap = pre * 10 / 9 + 1;
+    const std::uint64_t ninety = heap / 10 * 9 + heap % 10 * 9 / 10;
+    check(ninety >= pre && ninety < exact, "line: 90% of the chosen heap lies in [pre, exact)",
+          std::to_string(pre) + " " + std::to_string(ninety) + " " + std::to_string(exact));
+    b->setDeviceLimitsForTesting(lowered(kMax, kMax, heap, false));
+    const ConductionSolution sh = b->solve(p);
+    check(contains(b->fallbackReason(), "the GPU arena needs " + std::to_string(exact) +
+                                            " bytes of device memory; 90% of the largest "
+                                            "device-local heap is " + std::to_string(ninety) +
+                                            " bytes"),
+          "line, heap between the guessed and the real total: the post-hierarchy check falls back",
+          b->fallbackReason());
+    check(bytesEqual(sh.T, cpuSolve(p).T), "line, heap: T is the CPU's");
   }
 
   // ---- 7. retainedHostBytes / releaseRetained ---------------------------------------------------

@@ -452,5 +452,10 @@ class GpuBackend final : public ConductionBackend {
 std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::string& spvDir = {},
                                            const std::string& preferredDeviceId = {});
 
+/// E19 no-cap: the bytes of the arena's one-shot multigrid topology upload staging
+/// (MG_TOPO_STAGING) for poolN coarse unknowns and parentN parent entries; the guard checks it
+/// once the hierarchy is known (gpu::cg_buffer_guard reads it too).
+std::uint64_t mgTopoStagingBytes(std::uint64_t poolN, std::uint64_t parentN);
+
 }  // namespace vk
 }  // namespace cryo::conduction
