@@ -538,8 +538,8 @@ struct VoxelAdvisorCard {
   /// (MAX_STRUCTURAL_CELLS).
   std::optional<std::string> limitLine;
   /// Present IFF the recommendation would cross a cell cap the design carries (E19 no-cap: no
-  /// key, no line): WHICH cap and BY HOW MUCH, with
-  /// raising it offered as an explicit second choice (never done for the user).
+  /// key, no line): WHICH cap and BY HOW MUCH, with raising it offered as an explicit second
+  /// choice (never done for the user).
   std::optional<std::string> capLine;
   std::string applyLabel;    ///< e.g. "Use 0.4 mm"
   std::string dismissLabel;  ///< e.g. "Keep 1 mm"
