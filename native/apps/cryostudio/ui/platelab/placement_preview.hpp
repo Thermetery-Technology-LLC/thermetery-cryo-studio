@@ -29,6 +29,9 @@ struct PlacementPreview : cryo::plate::VoxelizeOutcome {
   /// (`grid.dx` is then larger) because the requested size trips a solve cap. Authoring must not
   /// depend on the solve's caps: the solve still refuses, but loads stay placeable and visible.
   std::optional<double> requestedVoxelSize;
+  /// E19 no-cap: set with requestedVoxelSize when only the preview's own bound (10,000,000
+  /// total, 5,000,000 solid cells on the UI thread) coarsened it, not a cap key the solve uses.
+  bool previewBoundOnly{false};
 };
 
 }  // namespace cryostudio::ui

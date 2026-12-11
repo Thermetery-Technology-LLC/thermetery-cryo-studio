@@ -1783,12 +1783,31 @@ namespace {
 //
 // E19 no-cap: `budget` is the run's host memory budget (AppState::hostMemoryBudget). At Run
 // (`atRun`), a grid whose memory estimate (cryo/conduction_memory.hpp) is over the budget holds
-// after voxelize and before classification, so the solve reports the memory refusal.
+// after voxelize and before classification, so the solve reports the memory refusal. Before Run
+// (the card, a preset load, apply), a grid estimated above `interactiveCells`
+// (AppState::kInteractiveGridCells) is not voxelized on the UI thread: the check is deferred to
+// Run, holds, and `*deferredCells` names the estimate.
 bool voidClassificationHolds(const TriangleMesh& mesh, double voxelSize,
                              std::optional<int64_t> maxTotalCells,
                              std::optional<int64_t> maxSolidCells, const PortRegion& sealA,
                              const PortRegion& sealB, int expectedComponents, bool sealed,
-                             std::optional<std::uint64_t> budget, bool atRun) {
+                             std::optional<std::uint64_t> budget, bool atRun,
+                             std::int64_t interactiveCells,
+                             std::optional<std::int64_t>* deferredCells = nullptr) {
+  if (!atRun && std::isfinite(voxelSize) && voxelSize > 0) {
+    const cryo::plate::MeshBounds bb = cryo::plate::meshBounds(mesh);
+    bool finiteBox = true;
+    for (std::size_t a = 0; a < 3; ++a)
+      finiteBox = finiteBox && std::isfinite(bb.min[a]) && std::isfinite(bb.max[a]);
+    if (finiteBox) {
+      const cryo::plate::VoxelGridEstimate e = cryo::plate::voxelGridEstimate(
+          {bb.max[0] - bb.min[0], bb.max[1] - bb.min[1], bb.max[2] - bb.min[2]}, voxelSize);
+      if (e.total > interactiveCells) {
+        if (deferredCells != nullptr) *deferredCells = e.total;
+        return true;  // the check runs when the run starts
+      }
+    }
+  }
   const cryo::plate::VoxelizeOutcome vox =
       cryo::plate::voxelize(mesh, voxelSize, maxTotalCells, maxSolidCells);
   if (!vox.ok) {
@@ -1820,15 +1839,16 @@ bool voidClassificationHolds(const TriangleMesh& mesh, double voxelSize,
 
 bool presetVoidClassificationHolds(const PlateDesignPreset& preset, const TriangleMesh& mesh,
                                    double voxelSize, std::optional<int64_t> maxTotalCells,
-                                   std::optional<int64_t> maxSolidCells) {
+                                   std::optional<int64_t> maxSolidCells,
+                                   std::int64_t interactiveCells) {
   const bool isBath = preset.wettedMode == WettedMode::Bath;
   if (isBath) {
     const PortRegion seal = bathPotSeal(preset.px, preset.py, preset.pz, preset.wall);
     return voidClassificationHolds(mesh, voxelSize, maxTotalCells, maxSolidCells, seal, seal, 1,
-                                   true, std::nullopt, false);
+                                   true, std::nullopt, false, interactiveCells);
   }
   return voidClassificationHolds(mesh, voxelSize, maxTotalCells, maxSolidCells, preset.chInlet,
-                                 preset.chOutlet, 1, false, std::nullopt, false);
+                                 preset.chOutlet, 1, false, std::nullopt, false, interactiveCells);
 }
 
 // A refused plate run has no field or operating point. Preserve the reason for the Results pane.
@@ -2027,7 +2047,7 @@ void AppState::loadPlateDesignPreset(const std::string& id,PlateCreationPolicy c
   if ((!plate.discretization || plate.discretization->mode==DiscretizationMode::Uniform) &&
       preset->wettedMode != WettedMode::FloodedPool && plate.mesh &&
       !presetVoidClassificationHolds(*preset, *plate.mesh, plate.voxelSize, plate.maxTotalCells,
-                                     plate.maxSolidCells)) {
+                                     plate.maxSolidCells, kInteractiveGridCells)) {
     plate.result = plateRunRefusal(
         "Design preset \"" + preset->name +
         "\" does not classify exactly one enclosed cavity at the current voxel size; the "
@@ -2268,10 +2288,10 @@ static void installGeneratedColdPlate(AppState& st, const cryo::plate::ColdPlate
 // (generatedVoidRefusal), not a record kept in plate.result. apply and create still publish its
 // refusal at once, as the spec says, and coldPlateGeneratorStatus() re-derives it for the card
 // and for Run, so undo, redo and a later change of the cell size or method are checked again.
-static std::optional<std::string> generatedVoidRefusal(const PlateLabState& plate,
-                                                       const cryo::plate::ColdPlateSpec& spec,
-                                                       std::optional<std::uint64_t> budget,
-                                                       bool atRun) {
+static std::optional<std::string> generatedVoidRefusal(
+    const PlateLabState& plate, const cryo::plate::ColdPlateSpec& spec,
+    std::optional<std::uint64_t> budget, bool atRun, std::int64_t interactiveCells,
+    std::optional<std::int64_t>* deferredCells = nullptr) {
   const bool uniform =
       !plate.discretization || plate.discretization->mode == DiscretizationMode::Uniform;
   if (!uniform || plate.wettedMode != WettedMode::InternalChannels || !plate.mesh ||
@@ -2281,7 +2301,7 @@ static std::optional<std::string> generatedVoidRefusal(const PlateLabState& plat
       spec.pattern == cryo::plate::ColdPlatePattern::Parallel ? spec.channelCount : 1;
   if (voidClassificationHolds(*plate.mesh, plate.voxelSize, plate.maxTotalCells,
                               plate.maxSolidCells, *plate.channels.inlet, *plate.channels.outlet,
-                              expected, false, budget, atRun))
+                              expected, false, budget, atRun, interactiveCells, deferredCells))
     return std::nullopt;
   const std::string cavities = expected == 1 ? std::string("one enclosed channel")
                                              : std::to_string(expected) + " enclosed channels";
@@ -2292,7 +2312,8 @@ static std::optional<std::string> generatedVoidRefusal(const PlateLabState& plat
 
 static void checkGeneratedVoids(AppState& st, const cryo::plate::ColdPlateSpec& spec) {
   if (std::optional<std::string> refusal =
-          generatedVoidRefusal(st.plate, spec, st.hostMemoryBudget, false))
+          generatedVoidRefusal(st.plate, spec, st.hostMemoryBudget, false,
+                               st.kInteractiveGridCells))
     st.plate.result = plateRunRefusal(std::move(*refusal));
 }
 
@@ -2307,7 +2328,12 @@ AppState::ColdPlateGeneratorStatus AppState::coldPlateGeneratorStatus(bool atRun
   out.matchesParameters = true;
   // Only the plate the parameters build is held to their channel count: an embedded mesh that
   // differs (or the sample a design names) is solved as it stands, like any other mesh.
-  out.voidRefusal = generatedVoidRefusal(plate, *plate.generator->spec, hostMemoryBudget, atRun);
+  std::optional<std::int64_t> deferredCells;
+  out.voidRefusal = generatedVoidRefusal(plate, *plate.generator->spec, hostMemoryBudget, atRun,
+                                         kInteractiveGridCells, &deferredCells);
+  if (deferredCells)
+    out.voidCheckDeferred = "Cavity check runs when the run starts: about " +
+                            std::to_string(*deferredCells) + " grid cells at this voxel size.";
   return out;
 }
 

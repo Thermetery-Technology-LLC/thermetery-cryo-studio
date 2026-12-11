@@ -715,6 +715,14 @@ void voidInvariantFollowsState() {
                     std::optional<std::string>("Not enough memory for this run"),
             "E19: Run refuses for memory before the cavity check voxelizes a 1.5e9-cell grid");
     }
+    // E19 no-cap (S6): the card's check of the same plate does not voxelize it (default bound).
+    std::optional<std::string> deferredText;
+    if (cryo::testing::runUnderAddressSpaceLimit(
+            1ull << 30, [&] { deferredText = big.coldPlateGeneratorStatus().voidCheckDeferred; },
+            &threw)) {
+      check(!threw && deferredText.has_value(),
+            "E19: the card's check of a 1.5e9-cell grid is deferred without voxelizing");
+    }
   }
   // A budget stage A passes but the voxelized grid's estimate does not: at Run the cavity check
   // holds (the solve gives the memory refusal), while the card's check still classifies.
@@ -736,6 +744,29 @@ void voidInvariantFollowsState() {
     if (run) s.cancelRunPlate(run->token);
   }
   s.hostMemoryBudget.reset();
+  // E19 no-cap (S6): before Run the cavity check is bounded at kInteractiveGridCells. Lowered to
+  // 1,000, the card's check of the coarse plate defers to Run (no refusal, the deferral text);
+  // Run still voxelizes it and refuses it with the void text.
+  s.kInteractiveGridCells = 1000;
+  {
+    const cryo::plate::MeshBounds bb = cryo::plate::meshBounds(*s.plate.mesh);
+    const cryo::plate::VoxelGridEstimate e = cryo::plate::voxelGridEstimate(
+        {bb.max[0] - bb.min[0], bb.max[1] - bb.min[1], bb.max[2] - bb.min[2]}, s.plate.voxelSize);
+    const auto deferred = s.coldPlateGeneratorStatus();
+    check(e.total > 1000 && deferred.matchesParameters && !deferred.voidRefusal &&
+              deferred.voidCheckDeferred ==
+                  std::optional<std::string>("Cavity check runs when the run starts: about " +
+                                             std::to_string(e.total) +
+                                             " grid cells at this voxel size."),
+          "E19: above the interactive bound the card's check is deferred, with its text");
+    check(!s.coldPlateGeneratorStatus(true).voidCheckDeferred,
+          "E19: Run's check is never deferred");
+    check(!s.beginRunPlate() && !s.plate.running && s.plate.result &&
+              s.plate.result->error == coarse.voidRefusal,
+          "E19: Run on the failing plate still gives the void refusal");
+  }
+  s.kInteractiveGridCells = AppState{}.kInteractiveGridCells;
+  check(s.kInteractiveGridCells == 10'000'000, "E19: the interactive bound is 10,000,000 cells");
   // A plate that does not match its parameters is not held to their count.
   s.plate.voxelSize = 0.0005;
   s.markPlateInputChanged();

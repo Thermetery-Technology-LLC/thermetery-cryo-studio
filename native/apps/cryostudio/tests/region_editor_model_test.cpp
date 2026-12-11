@@ -1274,6 +1274,39 @@ void testPreviewSurvivesSolveCaps() {
     check(near(q.points[0][0],0.01)&&near(q.points[2][0],0.015)&&near(q.points[0][1],0.02)&&
           near(q.points[2][1],0.025),"the bbox quad is the authored rectangle");
   }
+  // E19 no-cap (S6): an explicit key trips: today's note, which says the solve refuses.
+  check(!fine.previewBoundOnly &&
+            placementPreviewNote(&fine).find("exceeds a solve cell cap, so the solve will refuse") !=
+                std::string::npos &&
+            placementPreviewNote(&fine).find("too fine to preview") == std::string::npos,
+        "E19: an explicit solid key trip keeps the solve-cap note");
+  // E19 no-cap (S6): the preview runs on the UI thread and is bounded at 10,000,000 total /
+  // 5,000,000 solid cells whatever the keys. A 480 x 400 x 64 = 12,288,000-cell grid with no key
+  // is previewed coarser with the bound's note; the solve keeps the design's size.
+  {
+    const auto wide=cryo::plate::makeBoxMesh({0,0,0},{0.06,0.05,0.008});
+    const std::string boundNote=
+        "mm: the 0.125 mm voxel size is too fine to preview interactively. The solve uses 0.125 mm. "
+        "Loads stay placeable.";
+    const auto noKey=buildPlacementPreview(wide,0.000125,{},nullptr,nullptr,{},{});
+    check(noKey.ok&&noKey.requestedVoxelSize&&near(*noKey.requestedVoxelSize,0.000125)&&
+              noKey.grid.dx>0.000125&&noKey.previewBoundOnly,
+          "E19: a 12,288,000-cell grid with no key gives a coarsened preview");
+    const std::string note=placementPreviewNote(&noKey);
+    check(note.rfind("Preview shown at ",0)==0&&note.find(boundNote)!=std::string::npos,
+          "E19: the coarsened no-key preview says it is too fine to preview interactively");
+    // Keys above the bound: the bound still binds (the preview never builds 12,288,000 cells).
+    const auto highKeys=buildPlacementPreview(wide,0.000125,{},nullptr,nullptr,20'000'000,20'000'000);
+    check(highKeys.ok&&highKeys.requestedVoxelSize&&highKeys.previewBoundOnly&&
+              placementPreviewNote(&highKeys).find(boundNote)!=std::string::npos,
+          "E19: keys above the bound: the preview is bounded, with the bound's note");
+    // A total key the grid is over: the solve refuses too, so today's note.
+    const auto lowKey=buildPlacementPreview(wide,0.000125,{},nullptr,nullptr,11'000'000,{});
+    check(lowKey.ok&&lowKey.requestedVoxelSize&&!lowKey.previewBoundOnly&&
+              placementPreviewNote(&lowKey).find("exceeds a solve cell cap, so the solve will refuse")!=
+                  std::string::npos,
+          "E19: an explicit total key under the grid keeps the solve-cap note");
+  }
   cryostudio::ui::PlacementPreview refused;
   refused.ok=false; refused.error="Mesh bounding box is not finite";
   check(placementPreviewNote(&refused).find("unavailable")!=std::string::npos&&

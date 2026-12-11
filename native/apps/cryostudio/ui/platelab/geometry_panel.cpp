@@ -219,6 +219,7 @@ void drawColdPlateCard(cryo::app::AppState& st, PlateLabUiState& ui) {
       hintText(card.portHint);
     }
     if (card.voidRefusal) errorText(*card.voidRefusal);
+    if (status.voidCheckDeferred) hintText(*status.voidCheckDeferred);  // E19 no-cap
     if (card.notice) hintText(*card.notice);
     if (card.canDetach) {
       if (ImGui::Button(card.detachLabel.c_str())) detach = true;

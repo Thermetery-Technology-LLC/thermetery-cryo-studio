@@ -733,6 +733,10 @@ class AppState {
   /// unit tests do not depend on the machine; the window and the solving CLIs set it from
   /// hostRunBudgetFromEnvironment(). plateInput() copies it onto every run.
   std::optional<std::uint64_t> hostMemoryBudget;
+  /// E19 no-cap: work on the UI thread is bounded at this many grid cells: a cavity check before
+  /// Run (the card, a preset load, apply) defers to Run above it. Not a run cap; Run always
+  /// checks. A member so a test can lower it.
+  std::int64_t kInteractiveGridCells{10'000'000};
   /// E18 2A.7 ([F] amendments A and 2): the anchors of the datum carry (PlateDatumCarryMemo).
   /// Written only by carryPlateItemsWithDatum; cleared by setPlateMesh, importPlateMesh and
   /// resetForDocumentReplace. Not in the undo history: an undo or a redo restores the plate's
@@ -805,6 +809,9 @@ class AppState {
     /// enclosed cavities for Parallel, one for Serpentine, with the bands as seals). Set only for
     /// a plate that matches its parameters, under Uniform with InternalChannels and both ports.
     std::optional<std::string> voidRefusal;
+    /// E19 no-cap: the card's text when the check was deferred to Run (the grid is estimated
+    /// above kInteractiveGridCells and is not voxelized here); voidRefusal is then empty.
+    std::optional<std::string> voidCheckDeferred;
   };
   /// Derived from the current state alone (no cache, no history), so the card and Run agree after
   /// undo, redo and a change of the cell size or method. Generates the plate when a readable block

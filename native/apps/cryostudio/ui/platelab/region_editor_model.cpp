@@ -9,6 +9,7 @@
 #include "cryo/app/plate_geometry.hpp"
 #include "cryo/app/units.hpp"
 #include "cryo/plate/heat_region.hpp"
+#include "cryo/plate/stl.hpp"  // E19 no-cap: meshBounds (which bound coarsened the preview)
 #include "cryo/plate/voxelize.hpp"
 #include "cryo/plate/adaptive_plate.hpp"
 #include "faces.hpp"  // cryo_conduction's private findLoadedCellsOnFace (include dir: CMakeLists)
@@ -16,6 +17,11 @@
 
 namespace cryostudio::ui {
 namespace {
+// E19 no-cap: the placement preview is built on the UI thread, so it is bounded at these many
+// cells (the design's own cap keys bind when lower). Not a run cap: the solve uses the design's
+// voxel size.
+constexpr std::int64_t kPreviewMaxTotalCells = 10'000'000;
+constexpr std::int64_t kPreviewMaxSolidCells = 5'000'000;
 using Vec3 = std::array<double, 3>;
 double bounded(double v, double hi) { return std::clamp(v, 0.0, std::max(0.0, hi)); }
 Vec3 extent(const cryo::SourceBodySpec& b) { return {b.w, b.d, b.h}; }
@@ -532,8 +538,12 @@ PlacementPreview buildPlacementPreview(const cryo::TriangleMesh& plateMesh,
     std::optional<std::int64_t> maxTotalCells, std::optional<std::int64_t> maxSolidCells,
     const std::optional<cryo::IhsBlockSpec>& ihs) {
   PlacementPreview preview;
+  const std::int64_t previewTotal =
+      std::min(maxTotalCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS), kPreviewMaxTotalCells);
+  const std::int64_t previewSolid =
+      std::min(maxSolidCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS), kPreviewMaxSolidCells);
   static_cast<cryo::plate::VoxelizeOutcome&>(preview) =
-      cryo::plate::voxelize(plateMesh, voxelSize, maxTotalCells, maxSolidCells);
+      cryo::plate::voxelize(plateMesh, voxelSize, previewTotal, previewSolid);
   // A voxel size that trips the solve's cell caps must not take authoring down with it (every
   // load tint vanished and every drag was refused "Too many solid voxels"). Retry coarser, a fixed
   // ladder of sizes so the result is deterministic, and remember what was asked for.
@@ -542,13 +552,30 @@ PlacementPreview buildPlacementPreview(const cryo::TriangleMesh& plateMesh,
       return w.code == "TOO_MANY_SOLID_CELLS" || w.code == "GRID_TOO_LARGE";
     });
   };
+  // E19 no-cap: was it the design's own cap (the solve refuses too) or only the preview bound?
+  bool solveCapTripped = false;
+  if (capRefusal(preview)) {
+    for (const cryo::SimWarning& w : preview.warnings) {
+      if (w.code == "GRID_TOO_LARGE") {
+        const cryo::plate::MeshBounds bb = cryo::plate::meshBounds(plateMesh);
+        const cryo::plate::VoxelGridEstimate e = cryo::plate::voxelGridEstimate(
+            {bb.max[0] - bb.min[0], bb.max[1] - bb.min[1], bb.max[2] - bb.min[2]}, voxelSize);
+        solveCapTripped = e.total > maxTotalCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS);
+      } else if (w.code == "TOO_MANY_SOLID_CELLS") {
+        solveCapTripped = maxSolidCells.has_value() && *maxSolidCells <= kPreviewMaxSolidCells;
+      }
+    }
+  }
   double usedSize = voxelSize;
   for (int step = 0; step < 16 && capRefusal(preview) && std::isfinite(voxelSize) &&
                      voxelSize > 0; ++step) {
     usedSize *= 1.5;
     static_cast<cryo::plate::VoxelizeOutcome&>(preview) =
-        cryo::plate::voxelize(plateMesh, usedSize, maxTotalCells, maxSolidCells);
-    if (preview.ok) preview.requestedVoxelSize = voxelSize;
+        cryo::plate::voxelize(plateMesh, usedSize, previewTotal, previewSolid);
+    if (preview.ok) {
+      preview.requestedVoxelSize = voxelSize;
+      preview.previewBoundOnly = !solveCapTripped;
+    }
   }
   if (!preview.ok) return preview;
   const auto refuse = [&](const char* reason) {
@@ -568,14 +595,13 @@ PlacementPreview buildPlacementPreview(const cryo::TriangleMesh& plateMesh,
   };
   // Match voxelize.cpp's total-cell cap and ceil(extent / dx) layer counts before allocating.
   // Every engine augmentation also enforces these caps; the preview keeps its own explanation.
-  const std::int64_t cap = std::min(maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS),
-                                    cryo::plate::MAX_STRUCTURAL_CELLS);
+  const std::int64_t cap = previewTotal;
   const std::int64_t columns = static_cast<std::int64_t>(preview.grid.nx) * preview.grid.ny;
   const double allowedLayers = static_cast<double>(cap / columns - preview.grid.nz);
   const auto withinSolidCap = [&]() {
     preview.solidCount = static_cast<std::int64_t>(
         std::count(preview.grid.solid.begin(), preview.grid.solid.end(), std::uint8_t{1}));
-    if (preview.solidCount > maxSolidCells.value_or(cryo::plate::MAX_SOLID_CELLS))
+    if (preview.solidCount > previewSolid)
       refuse("Placement preview exceeds the solid-cell cap after augmentation.");
   };
   if (ihs) {
@@ -594,7 +620,7 @@ PlacementPreview buildPlacementPreview(const cryo::TriangleMesh& plateMesh,
       refuse("Placement preview exceeds the total-cell cap after IHS augmentation.");
       return preview;
     }
-    auto slab = cryo::plate::augmentGridForIhs(preview.grid, *ihs, maxTotalCells, maxSolidCells);
+    auto slab = cryo::plate::augmentGridForIhs(preview.grid, *ihs, previewTotal, previewSolid);
     if (slab.capExceeded) {
       refuse("Placement preview exceeds the cell caps after IHS augmentation.");
       return preview;
@@ -645,7 +671,7 @@ PlacementPreview buildPlacementPreview(const cryo::TriangleMesh& plateMesh,
           (*components)[static_cast<std::size_t>(*body.component)];
   }
   auto augmented = cryo::plate::augmentGridForBodies(preview.grid, bodyRefs, resolved,
-                                                     maxTotalCells, maxSolidCells);
+                                                     previewTotal, previewSolid);
   if (augmented.capExceeded) {
     preview.ok = false;
     preview.error = "Placement preview exceeds the cell caps after source-body augmentation.";
@@ -672,6 +698,11 @@ std::string placementPreviewNote(const PlacementPreview* preview) {
   if (!preview->ok)
     return "Placement preview unavailable (" + preview->error +
            "); loads are drawn on the bounding box and cannot be checked against the surface.";
+  if (preview->requestedVoxelSize && preview->previewBoundOnly)
+    return "Preview shown at " + mm(preview->grid.dx) + " mm: the " +
+           mm(*preview->requestedVoxelSize) +
+           " mm voxel size is too fine to preview interactively. The solve uses " +
+           mm(*preview->requestedVoxelSize) + " mm. Loads stay placeable.";
   if (preview->requestedVoxelSize)
     return "Preview shown at " + mm(preview->grid.dx) + " mm: the " +
            mm(*preview->requestedVoxelSize) +
