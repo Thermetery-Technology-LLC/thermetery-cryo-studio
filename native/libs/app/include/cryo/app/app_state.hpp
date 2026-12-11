@@ -417,15 +417,17 @@ struct PlateLabState {
   /// load-authoritative. Empty ⇒ no key written, byte-identical.
   std::vector<SourceBodySpec> sourceBodies;
   std::vector<InterfaceSpec> interfaces;
-  /// D-V4-2 grid-cell cap override. A PERSISTED plate-section field. Absent ⇒ engine default (10M),
-  /// byte-identical. Sanitized at the store boundary (finite positive integer, floored). Honored
-  /// identically to the web engine; only the UI field clamp diverges (native clamps at the
-  /// structural ceiling, web at 8M — see the controls panel).
+  /// D-V4-2 grid-cell cap. A PERSISTED plate-section field. Absent ⇒ no cap (E19 no-cap; the
+  /// frozen web engine keeps its 2,500,000 default). Sanitized at the store boundary (finite
+  /// positive integer, floored). An explicit value is enforced as the web enforces it; the UI
+  /// differs (native shows the field only while the key is present and clamps at the structural
+  /// ceiling, web at 8M — see the controls panel).
   std::optional<int64_t> maxTotalCells;
-  /// D-V4-7 solid-cell (solver-unknown) cap override. A PERSISTED plate-section field. Absent ⇒
-  /// engine default (5M), byte-identical. Sanitized at the store boundary (finite positive integer,
-  /// floored). Honored identically to the web engine; only the UI field clamp diverges (native clamps
-  /// at the structural ceiling, web at 2M — see the controls panel).
+  /// D-V4-7 solid-cell (solver-unknown) cap. A PERSISTED plate-section field. Absent ⇒ no cap (E19
+  /// no-cap; the web keeps its 600,000 default). Sanitized at the store boundary (finite positive
+  /// integer, floored). An explicit value is enforced as the web enforces it; the UI differs
+  /// (native shows the field only while the key is present and clamps at the structural ceiling,
+  /// web at 2M — see the controls panel).
   std::optional<int64_t> maxSolidCells;
   /// E9/α (D-E9-12): native-only transient run spec. A PERSISTED plate-section field
   /// (`plate.transient`) — absent ⇒ no transient config, byte-identical to a pre-E9 design.

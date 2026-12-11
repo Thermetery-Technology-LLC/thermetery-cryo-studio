@@ -35,9 +35,11 @@ constexpr double kWaterblockExitBandK=0.02;
 // plate are Uniform templates, at 0.25 mm and 0.5 mm, with no adaptive policy.
 // E19 no-cap (2026-12-11): no template authors a cell cap (the Waterblock's 1,200,000 and the
 // 404a's 2,000,000 solid-cell caps were removed with the default caps). kWaterblockDefaultSolidCap
-// runs the Waterblock as created and checks that it carries no solid-cell cap (542,720 solid
-// voxels).
+// checks that the Waterblock as created carries no cell cap, then runs it under an explicit
+// solid-cell cap of 600,000 (the web's), which its 542,720 solid voxels must stay under; a cap of
+// 500,000 must refuse it (the check after the loop).
 constexpr const char* kWaterblockDefaultSolidCap="waterblock-default-solid-cap";
+constexpr int64_t kWaterblockExplicitSolidCap=600'000;
 // E17 1D.11 ([F] ruling 61 (a); owner decision of 2026-12-08, relayed): the 404a pool template is
 // a Uniform template too, at 0.25 mm (1,484,800 solid voxels).
 constexpr const char* k404a="thermetery-2hp-404a-14900k";
@@ -88,6 +90,7 @@ int main(int argc,char** argv) {
         std::cerr<<id<<": the Waterblock template authors a cell cap (E19 no-cap removed it)\n";
         ++failures;continue;
       }
+      app.plate.maxSolidCells=kWaterblockExplicitSolidCap;
     }
     auto input=app.plateInput();
     // Qualification trial only: production creation/load/runtime policies are unchanged.
@@ -101,7 +104,8 @@ int main(int argc,char** argv) {
     const bool bath=id=="ln2-pot" || id=="dry-ice-pot" || id=="novec-immersion" || id=="water-vacuum-bath";
     const bool authored=argc<=2;
     // E17 1D.9: the two Uniform templates as created (no trial override): Uniform at the template's
-    // voxel size, no adaptive policy, and (E19 no-cap) no total- or solid-cell cap key.
+    // voxel size, no adaptive policy, and (E19 no-cap) no total- or solid-cell cap key, except the
+    // explicit 600,000 solid-cell cap this test sets on waterblock-default-solid-cap.
     const bool uniform=authored&&uniformTemplate(id);
     const double minimum=!authored?trialMinimum:bath?.000125:(explicit404a?.00025:explicitAdaptive?.0005:.00025);
     const int64_t passes=authored&&bath?5:4;
@@ -109,9 +113,10 @@ int main(int argc,char** argv) {
     if(uniform) {
       if(!input || !input->discretization || input->discretization->mode!=cryo::DiscretizationMode::Uniform ||
           input->discretization->adaptive || input->voxelSize!=uniformTemplateVoxel(id) ||
-          input->maxSolidCells || input->maxTotalCells) {
+          input->maxSolidCells!=(defaultSolidCap?std::optional<int64_t>(kWaterblockExplicitSolidCap):std::nullopt) ||
+          input->maxTotalCells) {
         std::cerr<<id<<": missing actual authored Uniform template method (voxel "<<uniformTemplateVoxel(id)<<
-            " m, no adaptive policy, no solid-cell cap key, no total-cell cap key)\n";++failures;continue;
+            " m, no adaptive policy, no solid-cell cap key but the test's own, no total-cell cap key)\n";++failures;continue;
       }
     } else if(!input || !input->discretization || input->discretization->mode!=cryo::DiscretizationMode::Adaptive ||
         !input->discretization->adaptive || input->discretization->adaptive->minCellSize!=minimum ||
@@ -213,9 +218,9 @@ int main(int argc,char** argv) {
       if(uniform) {
         size_t solid=0;for(const auto cell:result.solid)solid+=cell!=0;
         std::cout<<" grid="<<result.grid.nx<<"x"<<result.grid.ny<<"x"<<result.grid.nz<<" solidVoxels="<<solid;
-        // E17 1D.9 ([F] ruling 52): the first run of the template as created, with the caps it
-        // authors, is a result (no cap refused it) and carries neither resolution nor resource
-        // warning; so is the Waterblock's run with its solid-cell cap removed (the default 600,000).
+        // E17 1D.9 ([F] ruling 52): the first run of the template as created is a result (no cap
+        // refused it) and carries neither resolution nor resource warning; so is the Waterblock's
+        // run under the explicit 600,000 solid-cell cap (waterblock-default-solid-cap).
         if(!result.ok || result.error || resolutionUnmetWarning || resourceLimitWarning) {
           std::cerr<<id<<": the first Uniform run is refused or warned (ok="<<result.ok<<", error="<<
               result.error.value_or("")<<", E16_RESOLUTION_UNMET="<<resolutionUnmetWarning<<
@@ -278,8 +283,7 @@ int main(int argc,char** argv) {
   }
   // E17 1D.11: unlike the Waterblock, the Uniform 404a could not run under the default solid-cell
   // cap of that time (600,000): it is refused for its solid-cell count (1,484,800 against 600,000).
-  // Ruling 61 (b) raised the default in E19, so the case sets that cap explicitly in place of its
-  // authored one.
+  // E19 removed that default and the 404a's authored cap, so the case sets the cap explicitly.
   if(argc<=1) {
     cryo::app::AppState app;
     app.loadPlateDesignPreset(k404a,cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
@@ -301,6 +305,32 @@ int main(int argc,char** argv) {
     }
     if(!refused) {
       std::cerr<<k404a<<": with a 600,000 solid-cell cap in place of its authored one the Uniform template is not refused for its solid-cell count\n";
+      ++failures;
+    }
+  }
+  // E19 no-cap: the Waterblock's 542,720 solid voxels run under the explicit 600,000 cap above; an
+  // explicit 500,000 refuses them for their solid-cell count, so the case above is a margin check.
+  if(argc<=1) {
+    cryo::app::AppState app;
+    app.loadPlateDesignPreset("waterblock",cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+    app.plate.maxSolidCells=500'000;
+    const auto input=app.plateInput();
+    bool refused=false;
+    if(input) {
+      worker.submitPlateAuto(*input,std::nullopt,app.plate.channels.fluid);
+      const auto start=std::chrono::steady_clock::now();
+      std::optional<cryostudio::SolverThread::Done> done;
+      while(!done && std::chrono::steady_clock::now()-start<std::chrono::minutes(5)) {
+        done=worker.takePlateAutoResult();if(!done)std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      refused=done&&done->result&&!done->result->ok&&done->result->error&&
+          done->result->error->find("solid voxels")!=std::string::npos;
+      std::cout<<"waterblock solid-cap-500000 refused="<<refused;
+      if(done&&done->result&&done->result->error)std::cout<<" error="<<*done->result->error;
+      std::cout<<std::endl;
+    }
+    if(!refused) {
+      std::cerr<<"waterblock: with an explicit 500,000 solid-cell cap the Uniform template is not refused for its solid-cell count\n";
       ++failures;
     }
   }

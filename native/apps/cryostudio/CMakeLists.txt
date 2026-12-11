@@ -1507,10 +1507,10 @@ if(CRYO_BUILD_TESTS)
   endif()
 
   # E19 cap amendment (docs/PLAN-v2.md, 2026-12-08): the run-to-run byte repeat test above 600,000
-  # solid cells. The die-region fixture at 0.25 mm (1,607,680 solid cells, no cap key, so it runs
-  # under the default caps) is solved 5 times at one thread and 5 at the machine's width; every
-  # dump must have one SHA-256, with no tolerance. A proof run first shows the same design is
-  # refused under a 600,000 solid-cell cap. CRYO_REPEAT_RUNS=10 asks for 10 per width (evidence
+  # solid cells. The die-region fixture at 0.25 mm (1,607,680 solid cells, no cap key, so no cell
+  # cap applies) is solved 5 times at one thread and 5 at the machine's width; every dump must have
+  # one SHA-256, with no tolerance. A proof run first shows the same design is refused under a
+  # 600,000 solid-cell cap. CRYO_REPEAT_RUNS=10 asks for 10 per width (evidence
   # runs); the timeout covers that on the slower machine. Registered outside CRYO_BUILD_COOLPROP:
   # the fixture solves E0 (manual coolant temperature, channels off). See plate_e2e_repeat.cmake.
   add_test(NAME "cryostudio::plate_repeat_large"

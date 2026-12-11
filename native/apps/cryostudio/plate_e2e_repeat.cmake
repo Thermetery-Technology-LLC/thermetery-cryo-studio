@@ -1,17 +1,20 @@
 # ============================================================================================
 # plate_e2e_repeat.cmake — driver for cryostudio::plate_repeat_large, the run-to-run byte repeat
 # test above 600,000 solid cells that the E19 cap amendment asks for (docs/PLAN-v2.md, "Amendment
-# 2026-12-08 — the default voxel caps rise"). Every other rig in the battery sits under 600,000
-# solid cells, so nothing else would see the run-to-run variation recorded at 1.84 million cells
-# (amendment 2026-08-15). A second hash fails the test; no tolerance.
+# 2026-12-08 — the default voxel caps rise"; E19 no-cap removed the default caps since). Every
+# other rig in the battery sits under 600,000 solid cells, so nothing else would see the run-to-run
+# variation recorded at 1.84 million cells (amendment 2026-08-15). A second hash fails the test; no
+# tolerance.
 #
 # The design is built here from the die-region fixture by one exact text replacement,
 #   "voxelSize": 0.001,  ->  "voxelSize": 0.00025,
 # which must occur exactly once (checked; CRLF line endings do not change it). It carries no cap
-# key, so it runs under the default caps: 1,607,680 solid cells of 2,304,000. Then:
+# key, so no cell cap applies: 1,607,680 solid cells of 2,304,000. The design is written with LF
+# line endings on every platform (file(WRITE) writes CRLF on Windows), and its bytes are checked
+# against the text, so the printed design hash is the same on Windows and Linux. Then:
 #   1. one proof run of the same design with "maxSolidCells": 600000 inserted: it must exit
 #      non-zero and its dump must say "Too many solid voxels" (the design is above 600,000 solid
-#      cells, and the default caps are what let it run);
+#      cells);
 #   2. N runs with CRYO_HOST_THREADS=1, CRYO_SOLVER_THREADS unset and --cpu-threads 1;
 #   3. N runs with both variables unset and --cpu-threads 0 (the machine's width).
 # Each run of 2 and 3 must exit 0 and print "run-plate ok=1", and the SHA-256 of every dump must
@@ -59,6 +62,25 @@ function(replace_once what text old new out)
   set(${out} "${result}" PARENT_SCOPE)
 endfunction()
 
+# Write `text` to `path` with LF line endings on every platform, and check the file holds exactly
+# those bytes. file(WRITE) writes CRLF on Windows; file(CONFIGURE ... @ONLY NEWLINE_STYLE LF) does
+# not, and with @ONLY it substitutes only @VAR@ patterns, which a design text must not hold.
+function(write_lf path text)
+  string(FIND "${text}" "@" at)
+  if(NOT at EQUAL -1)
+    message(FATAL_ERROR "plate_e2e_repeat: ${path}: the text holds '@', which file(CONFIGURE) would read")
+  endif()
+  file(CONFIGURE OUTPUT "${path}" CONTENT "${text}" @ONLY NEWLINE_STYLE LF)
+  file(SHA256 "${path}" fileHash)
+  string(SHA256 textHash "${text}")
+  if(NOT fileHash STREQUAL textHash)
+    file(SIZE "${path}" fileSize)
+    string(LENGTH "${text}" textSize)
+    message(FATAL_ERROR "plate_e2e_repeat: ${path} does not hold the design's bytes with LF line "
+                        "endings (${fileSize} bytes written, ${textSize} expected)")
+  endif()
+endfunction()
+
 # Run the exe on `design` and write its dump to `dump`. Sets <var>_RC, <var>_OUT, <var>_ERR and
 # <var>_SECONDS (wall time, whole seconds) in the caller.
 function(run_plate var design threads dump)
@@ -81,12 +103,12 @@ file(READ "${FIXTURE}" fixtureText)
 foreach(key maxSolidCells maxTotalCells)
   string(FIND "${fixtureText}" "\"${key}\"" at)
   if(NOT at EQUAL -1)
-    message(FATAL_ERROR "plate_e2e_repeat: ${FIXTURE} carries ${key}; the design must rely on the default caps")
+    message(FATAL_ERROR "plate_e2e_repeat: ${FIXTURE} carries ${key}; the design must carry no cap key")
   endif()
 endforeach()
 replace_once("${FIXTURE}" "${fixtureText}" "\"voxelSize\": 0.001," "\"voxelSize\": 0.00025," designText)
 set(DESIGN "${OUT_DIR}/repeat-0p25mm.design.json")
-file(WRITE "${DESIGN}" "${designText}")
+write_lf("${DESIGN}" "${designText}")
 file(SHA256 "${DESIGN}" designHash)
 message(STATUS "plate_e2e_repeat: design ${DESIGN} sha256 ${designHash}, ${RUNS} runs per width")
 
@@ -94,7 +116,7 @@ message(STATUS "plate_e2e_repeat: design ${DESIGN} sha256 ${designHash}, ${RUNS}
 replace_once("the repeat design" "${designText}" "\"voxelSize\": 0.00025,"
              "\"voxelSize\": 0.00025, \"maxSolidCells\": 600000," cappedText)
 set(CAPPED "${OUT_DIR}/repeat-0p25mm-cap600k.design.json")
-file(WRITE "${CAPPED}" "${cappedText}")
+write_lf("${CAPPED}" "${cappedText}")
 unset(ENV{CRYO_HOST_THREADS})
 unset(ENV{CRYO_SOLVER_THREADS})
 run_plate(proof "${CAPPED}" 0 "${OUT_DIR}/refused.json")

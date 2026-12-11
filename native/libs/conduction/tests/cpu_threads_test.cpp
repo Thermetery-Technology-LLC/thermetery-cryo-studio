@@ -63,7 +63,7 @@ int main(int argc, char**) {
   check(automaticCpuThreadCount(229376, 64) == 4, "fine tier does not expand beyond four workers");
   check(automaticCpuThreadCount(229377, 64) == 8, "coarse tier expands the pool for larger grids");
   check(automaticCpuThreadCount(500000, 64) == 16, "500k uses sixteen workers on 64-thread host");
-  check(automaticCpuThreadCount(600000, 64) == 16, "default solid cap uses balanced reduction blocks");
+  check(automaticCpuThreadCount(600000, 64) == 16, "600,000 cells use balanced reduction blocks");
   check(automaticCpuThreadCount(4000000, 20) == 20, "hardware limit remains available");
   check(automaticCpuThreadCount(4000000, 64) == 32, "large grids cap automatic width at 32");
   check(automaticCpuThreadCount(16000000, 8) == 8, "available logical CPUs cap auto width");

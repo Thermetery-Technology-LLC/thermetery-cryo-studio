@@ -5,7 +5,7 @@
 // and clear-on-replace. Step 2A.4 adds Detach and Regenerate (each one marked undo step), and the
 // void invariant re-derived from the current state so Run agrees with it after undo, redo and a
 // cell-size change (E18 [F] ruling 35). The E19 cap amendment adds the void invariant under a raised
-// and a lowered cell cap.
+// and a lowered cell cap; E19 no-cap adds a cap far above the grid and the preset-load caller.
 // ============================================================================================
 #include <array>
 #include <cmath>
@@ -782,11 +782,13 @@ bool hasWarningCode(const cryo::plate::VoxelizeOutcome& vox, const std::string& 
 }
 
 // ---- E19 cap amendment: the void check voxelizes with the design's own cell caps -------------
-// Raised cap, grid under it: Run starts with no void refusal (at the base, with the default caps,
-// the check could not voxelize it and refused it with a void message). This half cannot tell a
+// Raised cap, grid under it: Run starts with no void refusal (the cap branch's 5,000,000
+// solid-cell default refused this grid, and the check then held). This half cannot tell a
 // classified plate from a cap refusal passed on, so the halves after it guard that the caps reach
-// the check. They use the 2.5 mm plate, which the default caps refuse for its cavities, so a
+// the check. They use the 2.5 mm plate, which with no cap key is refused for its cavities, so a
 // missing void message there is the cap's doing:
+//   a cap far above the grid (E19 no-cap): the check still classifies and gives the void message,
+//   so a check skipped whenever a cap is set fails here;
 //   lowered solid cap (TOO_MANY_SOLID_CELLS), the solve refuses with its own message;
 //   lowered total cap only, at the grid's solid count (GRID_TOO_LARGE): a check that dropped the
 //   total cap, or swapped the two caps, would voxelize the grid and give the void message;
@@ -812,7 +814,7 @@ void voidCheckTakesTheCaps() {
     // at or under the interactive bound, so the card's check below voxelizes it.
     check(vox.ok && vox.solidCount > 5'000'000 &&
               vox.solidCount <= 8'000'000 && total <= s.kInteractiveGridCells,
-          "raised cap: at 0.18 mm the plate is over the default solid cap and under the raised one",
+          "raised cap: at 0.18 mm the plate is over 5,000,000 solid cells and under the raised cap",
           std::to_string(vox.solidCount) + " solid of " + std::to_string(total));
     const auto status = s.coldPlateGeneratorStatus();
     check(status.matchesParameters && !status.voidRefusal,
@@ -827,6 +829,28 @@ void voidCheckTakesTheCaps() {
       s.cancelRunPlate(run->token);
     }
   }
+  // E19 no-cap: a cap of 1,000,000,000 cells, far above the 2.5 mm grid, on the solid key, the
+  // total key and both: the check still classifies the plate, and the card and Run give the void
+  // message.
+  for (const char* keys : {"solid", "total", "both"}) {
+    const std::string which(keys);
+    AppState s;
+    s.engineReady({});
+    s.createColdPlate(ColdPlatePattern::Parallel);
+    s.plate.discretization = DiscretizationSpec{1, DiscretizationMode::Uniform, std::nullopt};
+    s.plate.voxelSize = 0.0025;
+    if (which != "total") s.plate.maxSolidCells = 1'000'000'000;
+    if (which != "solid") s.plate.maxTotalCells = 1'000'000'000;
+    s.markPlateInputChanged();
+    const auto status = s.coldPlateGeneratorStatus();
+    check(status.matchesParameters && status.voidRefusal &&
+              status.voidRefusal->find("8 enclosed channels") != std::string::npos,
+          "cap far above the grid (" + which + "): the card still gives the void message",
+          status.voidRefusal.value_or("(none)"));
+    check(!s.beginRunPlate() && !s.plate.running && s.plate.result && !s.plate.result->ok &&
+              s.plate.result->error == status.voidRefusal,
+          "cap far above the grid (" + which + "): Run refuses with the void message");
+  }
   {
     AppState s;
     s.engineReady({});
@@ -837,7 +861,7 @@ void voidCheckTakesTheCaps() {
     const auto atDefault = s.coldPlateGeneratorStatus();
     check(atDefault.voidRefusal &&
               atDefault.voidRefusal->find("8 enclosed channels") != std::string::npos,
-          "lowered cap: at the default caps the 2.5 mm plate is refused for its cavities");
+          "lowered cap: with no cap key the 2.5 mm plate is refused for its cavities");
     s.plate.maxSolidCells = 1'000;
     s.markPlateInputChanged();
     const cryo::plate::VoxelizeOutcome vox = cryo::plate::voxelize(
@@ -1135,6 +1159,56 @@ void portsDerivedOnOpen() {
   }
 }
 
+// ---- E19 no-cap: the preset-load caller of the void check ------------------------------------
+// loadPlateDesignPreset (LegacyUniform keeps the state's voxel size and cell caps) refuses a preset
+// whose cavity does not classify at that voxel size: the ln2-pot (the bath branch, its rim seal)
+// at 3 mm and the waterblock (the channel branch, its ports) at 4 mm. With a cell cap of 1 on
+// either key the voxelizer refuses the grid for its cap, so the check holds and the load publishes
+// no refusal (the solve gives the cap message). With the interactive bound lowered under the grid
+// the check is deferred to Run and holds too.
+bool presetRefused(const AppState& s) {
+  return s.plate.result && !s.plate.result->ok &&
+         s.plate.result->error.value_or("").find(
+             "does not classify exactly one enclosed cavity") != std::string::npos;
+}
+
+void presetLoadVoidCheck() {
+  const std::pair<const char*, double> cases[] = {{"ln2-pot", 0.003}, {"waterblock", 0.004}};
+  for (const auto& [id, dx] : cases) {
+    const std::string name(id);
+    {
+      AppState s;
+      s.plate.voxelSize = dx;
+      s.loadPlateDesignPreset(id);
+      check(presetRefused(s), "preset load: " + name + " at its coarse size is refused");
+    }
+    {
+      AppState s;
+      s.plate.voxelSize = dx;
+      s.plate.maxSolidCells = 1;
+      s.loadPlateDesignPreset(id);
+      check(s.plate.maxSolidCells == std::optional<std::int64_t>(1) && !s.plate.result,
+            "preset load: " + name + " with a solid-cell cap of 1 holds (no preset refusal)");
+    }
+    {
+      AppState s;
+      s.plate.voxelSize = dx;
+      s.plate.maxTotalCells = 1;
+      s.loadPlateDesignPreset(id);
+      check(s.plate.maxTotalCells == std::optional<std::int64_t>(1) && !s.plate.result,
+            "preset load: " + name + " with a total-cell cap of 1 holds (no preset refusal)");
+    }
+    {
+      AppState s;
+      s.plate.voxelSize = dx;
+      s.kInteractiveGridCells = 100;
+      s.loadPlateDesignPreset(id);
+      check(!s.plate.result,
+            "preset load: " + name + " above the interactive bound defers the check (holds)");
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1148,6 +1222,7 @@ int main() {
     regenerateRebuilds();
     voidInvariantFollowsState();
     voidCheckTakesTheCaps();
+    presetLoadVoidCheck();
     applyMeasuresFromTheMesh();
     applyNamesThePlate();
     portsDerivedOnOpen();

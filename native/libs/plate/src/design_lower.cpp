@@ -407,9 +407,9 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   }
   // D-V4-2 / D-V4-7: the cell-cap overrides are PERSISTED optionals too, and were the only modeled
   // PlateView fields this lowering dropped — so a design authoring `maxSolidCells` solved on
-  // --run-plate (AppState::plateInput() post-assigns both, app_state.cpp:1258/1260, mirroring the
-  // web derivePlateInput at src/store/plateInput.ts:425/427) but refused at the default
-  // MAX_SOLID_CELLS (600,000 then) on every legacy-CLI path that lowers through here
+  // --run-plate (AppState::plateInput() post-assigns both, mirroring the web derivePlateInput at
+  // src/store/plateInput.ts:425/427) but was refused at the default solid-cell cap of that time
+  // (600,000; E19 no-cap removed the default) on every legacy-CLI path that lowers through here
   // (--solve-async / --dump-field / --dump-3d). Absent stays absent, so legacy lowering is
   // byte-identical.
   input.maxTotalCells = plate.maxTotalCells;

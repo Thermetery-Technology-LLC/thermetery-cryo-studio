@@ -469,8 +469,9 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
     }
     // D-V4-2: grid-cell cap override — sanitize at the load boundary (mirror of designValidation.ts
     // sanitizePersistedPlate). A finite value >= 1 is FLOORED to an integer; NaN / non-finite / < 1
-    // stays absent (⇒ engine default 10M). Preserved as-authored even above the web UI field clamp
-    // — the engine honors it identically; only the UI field clamp diverges.
+    // stays absent (⇒ no cap since E19 no-cap; the web defaults to 2,500,000). Preserved
+    // as-authored even above the web UI field clamp — both engines enforce an explicit value alike;
+    // only the UI field clamp diverges.
     // v0.4 review lens-2 MINOR-1: SATURATE the int64 narrowing. A raw static_cast of a double
     // above INT64_MAX is UB ([conv.fpint]; on x86-64 it lands INT64_MIN — a NEGATIVE cap that
     // skips the structural gate and diverges the refusal code vs web). Any value above the
@@ -491,7 +492,7 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
     // D-V4-7: solid-cell cap override — the SAME sanitizer + over-INT64_MAX saturation seam as
     // maxTotalCells (v0.4 review lens-2 MINOR-1). A finite value >= 1 floors and saturates above the
     // structural ceiling to ceiling + 1 (so voxelize refuses with GRID_CAP_UNSUPPORTED exactly like
-    // the web); NaN / non-finite / < 1 stays absent (⇒ engine default 5M). Mirror of
+    // the web); NaN / non-finite / < 1 stays absent (⇒ no cap since E19 no-cap). Mirror of
     // sanitizePersistedPlate's maxSolidCells branch.
     if (p.contains("maxSolidCells") && isFinite(p["maxSolidCells"]) &&
         p["maxSolidCells"].get<double>() >= 1.0) {

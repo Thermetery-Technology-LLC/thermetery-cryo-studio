@@ -247,8 +247,10 @@ TransientSpecDraft normalizeSpecDraft(TransientSpecDraft d) {
   // exactly as CLI --run-transient does on the same file — the F-5 philosophy ("a nonsensical
   // persisted value is the engine's to refuse loudly") applied to this field. A silent clamp
   // here made UI-Run march a different schedule than the CLI on an invalid design.
-  // A field of view a few frames wide is the floor; anything below ~8 MB cannot keep a single
-  // 600k-cell frame, so clamp there (the ring degrades to breakpoints + peak only above it).
+  // A field of view a few frames wide is the floor. A kept frame is 8 B per grid cell
+  // (planKeyframes), so 8 MiB holds one frame of about a million cells; clamp there. A larger grid
+  // keeps fewer frames and the ring degrades to breakpoints + peak. (The floor was sized for one
+  // frame at the old 600,000-cell default, which E19 no-cap removed.)
   const double budgetFloor = 8.0 * 1024.0 * 1024.0;
   if (!isFin(d.frameBudgetBytes) || d.frameBudgetBytes < budgetFloor)
     d.frameBudgetBytes = budgetFloor;

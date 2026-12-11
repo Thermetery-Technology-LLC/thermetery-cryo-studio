@@ -1341,15 +1341,17 @@ struct PlateSimInput {
   std::optional<double> Tambient;  ///< K.
   std::optional<int> maxIterations;   ///< Absent ⇒ 5000.
   std::optional<double> tolerance;    ///< Relative residual; absent ⇒ 1e-6.
-  /// D-V4-2 total grid-cell cap override. Absent ⇒ MAX_TOTAL_CELLS (10,000,000), byte-identical. An
-  /// explicit value raises/lowers the cap IDENTICALLY to the web engine; a value above
-  /// MAX_STRUCTURAL_CELLS (2^31−1) is refused (GRID_CAP_UNSUPPORTED). Persists as an additive
-  /// optional plate-section design key. Mirror of src/engine/types.ts PlateSimInput.maxTotalCells.
+  /// D-V4-2 total grid-cell cap. Absent ⇒ no total cap below MAX_STRUCTURAL_CELLS (E19 no-cap; the
+  /// frozen web engine keeps its 2,500,000 default). An explicit value is the cap, enforced as the
+  /// web engine enforces it; a value above MAX_STRUCTURAL_CELLS (2^31−1) is refused
+  /// (GRID_CAP_UNSUPPORTED). Persists as an additive optional plate-section design key. Mirror of
+  /// src/engine/types.ts PlateSimInput.maxTotalCells.
   std::optional<int64_t> maxTotalCells;
-  /// D-V4-7 solid-cell cap override. Absent ⇒ MAX_SOLID_CELLS (5,000,000), byte-identical. An explicit
-  /// value raises/lowers the solver's solid-unknown cap IDENTICALLY to the web engine; a value above
-  /// MAX_STRUCTURAL_CELLS (2^31−1) is refused (GRID_CAP_UNSUPPORTED, same guard as maxTotalCells).
-  /// Persists as an additive optional plate-section design key. Mirror of PlateSimInput.maxSolidCells.
+  /// D-V4-7 solid-cell cap. Absent ⇒ no solid cap below MAX_STRUCTURAL_CELLS (E19 no-cap; the web
+  /// keeps its 600,000 default). An explicit value is the solver's solid-unknown cap, enforced as
+  /// the web engine enforces it; a value above MAX_STRUCTURAL_CELLS (2^31−1) is refused
+  /// (GRID_CAP_UNSUPPORTED, same guard as maxTotalCells). Persists as an additive optional
+  /// plate-section design key. Mirror of PlateSimInput.maxSolidCells.
   std::optional<int64_t> maxSolidCells;
   /// E19 no-cap: the host memory one run may use, bytes, set by the app from the machine
   /// (cryo/app/host_memory.hpp). RUNTIME-ONLY, never serialized; absent means no memory admission.

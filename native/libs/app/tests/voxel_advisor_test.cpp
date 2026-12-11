@@ -126,7 +126,7 @@ int main() {
     check(r.projectedTotalCells == 495'000, "(1) projectedTotalCells == 495,000 (REALIZED)");
     // 450,000 (the plate bbox upper bound) + 40 x 75 x 2 = 6,000 body cells.
     check(r.projectedSolidCells == 456'000, "(1) projectedSolidCells == 456,000 (REALIZED)");
-    check(!r.exceedsCaps, "(1) 456,000 solid / 495,000 total clears both default caps");
+    check(!r.exceedsCaps, "(1) no key: 456,000 solid / 495,000 total crosses no cap");
     check(r.capToRaise == VoxelCapToRaise::None, "(1) no cap to raise");
     check(r.totalCellsOverCap == 0 && r.solidCellsOverCap == 0, "(1) over-cap amounts are 0");
     check(r.activeTotalCap == kMaxStructuralCells,
@@ -346,16 +346,34 @@ int main() {
     check(r.solidCellsOverCap == 6'231'554, "(6b) solid over by 6,231,554 cells (REALIZED)");
   }
   {
-    // RAISED caps are honored: the same case with overrides in place clears them.
+    // (6c) E19 no-cap: the advisor reads the design's keys and nothing else. A 150 x 150 x 20 mm
+    // plate at the same 0.35 mm projects past 10M total and 5M solid cells (the removed defaults):
+    // with no key it crosses no cap; with keys of 8,000,000 / 4,000,000, both below the projection,
+    // it crosses both, by the projection minus the key.
+    const MeshBoundsPair wide{std::array<double, 3>{0.0, 0.0, 0.0},
+                              std::array<double, 3>{0.15, 0.15, 0.02}};
     cryo::PlateSimInput in = baseInput(1e-3);
     in.sourceBodies.push_back(body("gpu-1", 0.020, 0.015, 0.016, 0.030, 0.0007, 100.0));
+    const VoxelSizeRecommendation none = recommendVoxelSize(in, wide);
+    check(none.projectedTotalCells > 10'000'000 && none.projectedSolidCells > 5'000'000,
+          "(6c) the projection is past 10M total and 5M solid cells",
+          std::to_string(none.projectedTotalCells) + " total, " +
+              std::to_string(none.projectedSolidCells) + " solid");
+    check(!none.exceedsCaps && none.capToRaise == VoxelCapToRaise::None &&
+              none.totalCellsOverCap == 0 && none.solidCellsOverCap == 0,
+          "(6c) no key: a projection past 10M / 5M crosses no cap");
     in.maxTotalCells = 8'000'000;
     in.maxSolidCells = 4'000'000;
-    const VoxelSizeRecommendation r = recommendVoxelSize(in, samplePlateBounds());
-    check(!r.exceedsCaps, "(6c) the advisor reads the ACTIVE caps, not the defaults");
-    check(r.capToRaise == VoxelCapToRaise::None, "(6c) nothing to raise under the overrides");
+    const VoxelSizeRecommendation r = recommendVoxelSize(in, wide);
+    check(r.exceedsCaps && r.capToRaise == VoxelCapToRaise::Both,
+          "(6c) keys below the projection: both caps would have to be raised");
     check(r.activeTotalCap == 8'000'000 && r.activeSolidCap == 4'000'000,
-          "(6c) the overrides are reported back");
+          "(6c) the keys are the active caps");
+    check(r.totalCellsOverCap == none.projectedTotalCells - 8'000'000 &&
+              r.solidCellsOverCap == none.projectedSolidCells - 4'000'000,
+          "(6c) over by the projection minus the key",
+          std::to_string(r.totalCellsOverCap) + " total, " +
+              std::to_string(r.solidCellsOverCap) + " solid");
   }
 
   // ==========================================================================================

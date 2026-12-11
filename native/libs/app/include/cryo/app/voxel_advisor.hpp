@@ -13,8 +13,8 @@
 //
 // THE RULE (the shipped one made explicit): every authored feature — heat region, source body,
 // load rect, IHS slab — needs its SMALLEST extent resolved to at least 2 cells (the E8
-// `addedLayers >= 2` rule, simulate_prep.hpp:484, generalized from through-thickness to every
-// axis), so
+// `addedLayers >= 2` rule of preparePlate, simulate_prep.hpp, generalized from through-thickness
+// to every axis), so
 //
 //     recommendedDx = min over features of (smallest extent / 2)
 //
@@ -64,7 +64,7 @@ struct VoxelSizeRecommendation {
   int64_t projectedTotalCells{0};
   /// Solid unknowns at recommendedDx. The plate contribution is the bbox estimate — an UPPER
   /// BOUND on the solid count, the same convention gridCellCapNote's soft "may exceed" branch
-  /// uses (plate_panel_model.cpp:113-119) — plus the slab/body cells the augmentation fills.
+  /// uses (plate_panel_model.cpp) — plus the slab/body cells the augmentation fills.
   int64_t projectedSolidCells{0};
   /// A projection over a cap the design carries (maxTotalCells / maxSolidCells). E19 no-cap: an
   /// absent key is never exceeded.
