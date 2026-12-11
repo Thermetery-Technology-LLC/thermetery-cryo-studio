@@ -48,6 +48,7 @@ foreach(_s
     plate_backend_contract # E16 structured preparation and revision-scoped jobs
     loadmap             # N7: LoadMapEditor.tsx non-rendering half (layout/drag/list/preset)
     voxel_advisor       # E14 (D-E14-24): pure recommendVoxelSize offer (native-only)
+    host_memory         # E19 no-cap: the per-run host memory budget (reads the machine)
     plate_loop_config   # E13/P2 (D-E13-17): persisted plate.loop block + station instantiation (native-only)
     body_material       # E13/P2 (D-E13-18): body-material catalog (Inherit/Cu/Al/Si/Custom; native-only)
     # ---- N8 Workshop 3D (EXISTS-guarded skeleton; lanes drop files, never edit this list).
@@ -113,6 +114,7 @@ if(CRYO_BUILD_TESTS)
       result_presentation plate_channel_context ph_scale
       builder_layout builder_interaction plate_material plate_geometry plate_field_view plate_backend_contract loadmap
       voxel_advisor                     # E14 (D-E14-24)
+      host_memory                       # E19 no-cap: the per-run host memory budget
       plate_loop_config body_material   # E13/P2 (native-only lanes; EXISTS-guarded)
       secondary_loop_config             # E15/M1 (D-E15-11): plate.loop.{fluid,lines,pump,sink}
       # ---- N8 Workshop 3D (flat tests/<name>_test.cpp; EXISTS-guarded like the sources).
@@ -136,6 +138,15 @@ if(CRYO_BUILD_TESTS)
       LABELS "cpu;app"
       ENVIRONMENT "${_app_test_env}")
   endforeach()
+
+  # E19 no-cap: the budget override is read once per process, so the environment case is its
+  # own registration of the same binary.
+  if(TARGET app_host_memory_test)
+    add_test(NAME "app::host_memory_environment" COMMAND app_host_memory_test --environment)
+    set_tests_properties("app::host_memory_environment" PROPERTIES
+      LABELS "cpu;app"
+      ENVIRONMENT "${_app_test_env};CRYO_HOST_MEMORY_BYTES=12345")
+  endif()
 
   # E8β (review presets MINOR-1): the loadmap test pins the preset-slab clamp AGAINST the engine's
   # ihsSpreadRatio, so it needs cryo_plate's headers (a PRIVATE dep of cryo_app — not inherited).
