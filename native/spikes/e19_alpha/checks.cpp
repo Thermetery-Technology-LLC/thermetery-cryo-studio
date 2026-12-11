@@ -16,6 +16,8 @@
 
 #include "bicgstab.hpp"
 #include "common.hpp"
+#include "convection.hpp"
+#include "energy.hpp"
 #include "geometry.hpp"
 #include "mac.hpp"
 #include "poisson.hpp"
@@ -548,6 +550,194 @@ void checkV4Levels(Reporter& rep, const CheckOptions& opt, const std::vector<int
 void checkV4(Reporter& rep, const CheckOptions& opt) { checkV4Levels(rep, opt, {2, 3, 4}, "v4"); }
 void checkV4Lite(Reporter& rep, const CheckOptions& opt) { checkV4Levels(rep, opt, {2, 3}, "v4-lite"); }
 
+// ---- synthetic box (V5, V12): every grid cell is fluid, built here, independent of --case -------
+/// An nx x ny x nz box of fluid cells (no solid padding), one bore. Box-boundary faces in the
+/// directions of `inflowDirs` are inflow port faces, those in `outflowDirs` outflow port faces,
+/// every other box-boundary face is a wall (a wetted face with no solid cell).
+Geometry makeBoxGeometry(int64_t nx, int64_t ny, int64_t nz, double dx, const std::vector<int>& inflowDirs,
+                         const std::vector<int>& outflowDirs) {
+  Geometry g;
+  g.kind = CaseKind::Bore;
+  g.cpm = 0;
+  g.nx = nx;
+  g.ny = ny;
+  g.nz = nz;
+  g.dx = dx;
+  const int64_t total = nx * ny * nz;
+  g.solid.assign(static_cast<std::size_t>(total), 0);
+  std::vector<int32_t> fid(static_cast<std::size_t>(total));
+  for (int64_t i = 0; i < total; ++i) {
+    fid[static_cast<std::size_t>(i)] = static_cast<int32_t>(i);
+    g.cellOf.push_back(i);
+    g.bore.push_back(0);
+  }
+  g.fid = std::make_shared<const std::vector<int32_t>>(std::move(fid));
+  g.nBores = 1;
+  g.inflow.resize(1);
+  g.outflow.resize(1);
+  g.inletInfo.resize(1);
+  g.outletInfo.resize(1);
+  g.wallFace.assign(static_cast<std::size_t>(6 * total), -1);
+  const auto has = [](const std::vector<int>& v, int d) { return std::find(v.begin(), v.end(), d) != v.end(); };
+  for (int64_t P = 0; P < total; ++P) {
+    for (int d = 0; d < 6; ++d) {
+      if (g.gridNeighbour(P, d) >= 0) continue;
+      const PortFace pf{static_cast<int32_t>(P), static_cast<int8_t>(d)};
+      if (has(inflowDirs, d)) {
+        g.inflow[0].push_back(pf);
+      } else if (has(outflowDirs, d)) {
+        g.outflow[0].push_back(pf);
+      } else {
+        g.wallFace[static_cast<std::size_t>(6 * P + d)] = static_cast<int32_t>(g.wettedSolid.size());
+        g.wettedSolid.push_back(-1);
+        g.wettedFluid.push_back(static_cast<int32_t>(P));
+        g.wettedDir.push_back(static_cast<int8_t>(opposite(d)));
+        g.wettedIsCap.push_back(0);
+        g.wettedCbfIndex.push_back(static_cast<int64_t>(g.wettedCbfIndex.size()));
+      }
+    }
+  }
+  return g;
+}
+
+/// Observed order between two levels whose spacing halves: log2(e1 / e2).
+double order2(double e1, double e2) { return std::log(e1 / e2) / std::log(2.0); }
+
+// ---- V5: energy operator, manufactured solution (G8-lite) -----------------------------------------
+struct NormErr {
+  double l1{0}, l2{0}, linf{0};
+};
+
+struct V5Level {
+  int cpmm;  // cells per mm
+  NormErr e;
+  EnergyResult r;
+};
+
+/// The 4 x 4 x 16 mm box at dx = 1 mm / cpmm, plug flux along x, adiabatic walls,
+/// theta = cos(pi xi) cos(pi eta) cos(pi zeta), U for a cell Peclet number of 10 at dx = 0.5 mm.
+V5Level v5Solve(int cpmm, Scheme scheme, int threads) {
+  const Props props;
+  const double dx = 1e-3 / static_cast<double>(cpmm);
+  const int64_t nx = 16 * cpmm, ny = 4 * cpmm, nz = 4 * cpmm;
+  const Geometry g = makeBoxGeometry(nx, ny, nz, dx, {0}, {1});
+  const Mac mac = buildMac(g);
+  const double L = 16e-3, W = 4e-3, H = 4e-3;
+  const double U = 10.0 * props.kf / (props.rho * props.cp * 0.5e-3);
+  const double pi = 3.14159265358979323846;
+  Flow flow;
+  for (int a = 0; a < 3; ++a) flow.m[static_cast<std::size_t>(a)].assign(static_cast<std::size_t>(mac.F[static_cast<std::size_t>(a)].size()), 0.0);
+  const double mx = props.rho * U * dx * dx;
+  for (double& v : flow.m[0]) v = mx;
+  const int64_t n = g.fluidCells();
+  std::vector<double> exact(static_cast<std::size_t>(n)), src(static_cast<std::size_t>(n));
+  const double kx = pi / L, ky = pi / W, kz = pi / H;
+  for (int64_t P = 0; P < n; ++P) {
+    int64_t i = 0, j = 0, k = 0;
+    g.ijk(P, i, j, k);
+    const double x = (static_cast<double>(i) + 0.5) * dx, y = (static_cast<double>(j) + 0.5) * dx,
+                 z = (static_cast<double>(k) + 0.5) * dx;
+    const double cx = std::cos(kx * x), cy = std::cos(ky * y), cz = std::cos(kz * z);
+    const double th = cx * cy * cz;
+    exact[static_cast<std::size_t>(P)] = th;
+    const double dthdx = -kx * std::sin(kx * x) * cy * cz;
+    const double lap = -(kx * kx + ky * ky + kz * kz) * th;
+    src[static_cast<std::size_t>(P)] = (props.rho * props.cp * U * dthdx - props.kf * lap) * dx * dx * dx;
+  }
+  // theta_in on the inflow faces: theta at the face centre (x = 0)
+  std::array<std::vector<double>, 3> thIn;
+  thIn[0].assign(static_cast<std::size_t>(mac.F[0].size()), 0.0);
+  for (int64_t f = 0; f < mac.F[0].size(); ++f) {
+    if (mac.F[0].kind[static_cast<std::size_t>(f)] != FaceKind::Inflow) continue;
+    int64_t i = 0, j = 0, k = 0;
+    g.ijk(mac.F[0].hi[static_cast<std::size_t>(f)], i, j, k);
+    const double y = (static_cast<double>(j) + 0.5) * dx, z = (static_cast<double>(k) + 0.5) * dx;
+    thIn[0][static_cast<std::size_t>(f)] = std::cos(ky * y) * std::cos(kz * z);
+  }
+  EnergyExtras ex;
+  ex.inflowTheta = &thIn;
+  ex.source = &src;
+  // walls adiabatic: G_sf = 0 on every wetted face
+  std::vector<double> Gsf(g.wettedSolid.size(), 0.0), wall(g.wettedSolid.size(), 0.0);
+  EnergyControls c;
+  c.scheme = scheme;
+  Pool pool(resolveWidth(threads, n));
+  std::vector<double> theta(static_cast<std::size_t>(n), 0.0);
+  V5Level lv;
+  lv.cpmm = cpmm;
+  lv.r = solveEnergy(pool, g, mac, props, flow, Gsf, wall, c, theta, &ex);
+  double s1 = 0.0, s2 = 0.0, smax = 0.0;
+  for (int64_t P = 0; P < n; ++P) {
+    const double e = std::fabs(theta[static_cast<std::size_t>(P)] - exact[static_cast<std::size_t>(P)]);
+    s1 += e;
+    s2 += e * e;
+    smax = std::max(smax, e);
+  }
+  lv.e.l1 = s1 / static_cast<double>(n);
+  lv.e.l2 = std::sqrt(s2 / static_cast<double>(n));
+  lv.e.linf = smax;
+  return lv;
+}
+
+std::string energyLine(const EnergyResult& r) {
+  return "sweeps " + fmt(r.sweeps) + (r.sweepCapReached ? " (cap)" : "") + ", BiCGStab iterations " +
+         fmt(r.bicgIterations) + ", BiCGStab failures " + fmt(r.bicgFailures) + ", last change " + fmt(r.lastChange);
+}
+
+void checkV5(Reporter& rep, const CheckOptions& opt) {
+  rep.line("== v5 energy operator, manufactured solution (4 x 4 x 16 mm box, dx 0.5, 0.25, 0.125 mm)");
+  const int cpmms[3] = {2, 4, 8};
+  JsonWriter j;
+  j.kv("schema", "e19-alpha-check-v5-1");
+  j.kvArray("cellsPerMm", std::vector<int>{2, 4, 8});
+  for (const Scheme s : {Scheme::Upwind, Scheme::VanLeer}) {
+    const std::string sn = schemeName(s);
+    std::vector<V5Level> lv;
+    for (const int c : cpmms) {
+      lv.push_back(v5Solve(c, s, opt.threads));
+      const V5Level& l = lv.back();
+      rep.expect(!l.r.sweepCapReached && l.r.bicgFailures == 0,
+                 "v5 " + sn + " dx 1/" + fmt(c) + " mm: " + energyLine(l.r) + ", L1 " + fmt(l.e.l1) + ", L2 " +
+                     fmt(l.e.l2) + ", Linf " + fmt(l.e.linf));
+    }
+    const double lo = s == Scheme::Upwind ? 0.8 : 1.8, hi = s == Scheme::Upwind ? 1.2 : 2.2;
+    std::vector<double> p1s, p2s, pis;
+    for (int q = 0; q < 2; ++q) {
+      const double p1 = order2(lv[static_cast<std::size_t>(q)].e.l1, lv[static_cast<std::size_t>(q + 1)].e.l1);
+      const double p2 = order2(lv[static_cast<std::size_t>(q)].e.l2, lv[static_cast<std::size_t>(q + 1)].e.l2);
+      const double pi = order2(lv[static_cast<std::size_t>(q)].e.linf, lv[static_cast<std::size_t>(q + 1)].e.linf);
+      p1s.push_back(p1);
+      p2s.push_back(p2);
+      pis.push_back(pi);
+      const std::string pair = "(1/" + fmt(cpmms[q]) + ",1/" + fmt(cpmms[q + 1]) + " mm)";
+      const std::string band = " (" + fmt(lo) + " to " + fmt(hi) + ")";
+      rep.expect(p1 >= lo && p1 <= hi, "v5 " + sn + " order L1 " + pair + " = " + fmt(p1) + band);
+      rep.expect(p2 >= lo && p2 <= hi, "v5 " + sn + " order L2 " + pair + " = " + fmt(p2) + band);
+      rep.line("INFO v5 " + sn + " order Linf " + pair + " = " + fmt(pi) + " (reported)");
+    }
+    j.beginObject(sn);
+    std::vector<double> l1, l2, li;
+    std::vector<int64_t> sw, its;
+    for (const V5Level& l : lv) {
+      l1.push_back(l.e.l1);
+      l2.push_back(l.e.l2);
+      li.push_back(l.e.linf);
+      sw.push_back(l.r.sweeps);
+      its.push_back(l.r.bicgIterations);
+    }
+    j.kvArray("L1", l1);
+    j.kvArray("L2", l2);
+    j.kvArray("Linf", li);
+    j.kvArray("pL1", p1s);
+    j.kvArray("pL2", p2s);
+    j.kvArray("pLinf", pis);
+    j.kvArray("sweeps", sw);
+    j.kvArray("bicgIterations", its);
+    j.endObject();
+  }
+  if (!opt.outDir.empty()) writeFile(opt.outDir + "/v5.json", j.finish());
+}
+
 const std::vector<CheckEntry>& registry() {
   static const std::vector<CheckEntry> r = {
       {"v1", checkV1},
@@ -557,6 +747,7 @@ const std::vector<CheckEntry>& registry() {
       {"v3", checkV3},
       {"v4", checkV4},
       {"v4-lite", checkV4Lite},
+      {"v5", checkV5},
   };
   return r;
 }

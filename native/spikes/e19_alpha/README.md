@@ -50,8 +50,9 @@ $E check --which v1,geom,mac,v2,v3,v4-lite    # analytic checks; --out DIR write
 Checks built so far (build steps B1 to B5): `v1` (writer, fixed-block reductions at widths 1, 3,
 8, 20), `geom` (the nine rows of the plan's counts table, port faces, Robin order), `mac` (face
 spaces), `v2` (BiCGStab), `v3` (Poisson operator identity), `v4` (Poisson manufactured solution
-on `bore` at cpm 2, 3, 4; cpm 4 has 921,600 total cells and belongs to the repeat set) and
-`v4-lite` (cpm 2 and 3 only).
+on `bore` at cpm 2, 3, 4; cpm 4 has 921,600 total cells and belongs to the repeat set) 
+`v4-lite` (cpm 2 and 3 only) and `v5` (the fluid energy operator on a 4 x 4 x 16 mm box at three
+spacings, upwind and van Leer orders in L1 and L2).
 
 Run outputs never go into the repository; they go under the E19 scratch folder
 (`e19-scratch/alpha/runs/<series>/<label>/`).

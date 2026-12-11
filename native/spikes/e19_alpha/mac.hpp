@@ -38,6 +38,13 @@ struct Mac {
 
 Mac buildMac(const Geometry& g);
 
+/// The flow state on the MAC layout: the mass flux m (kg/s, signed along +a) on every face of
+/// F[a] (Interior, Inflow and Outflow), and the pressure p (Pa) per fluid cell.
+struct Flow {
+  std::array<std::vector<double>, 3> m;
+  std::vector<double> p;
+};
+
 /// Per axis: number of Interior, Inflow and Outflow faces.
 struct MacCounts {
   std::array<int64_t, 3> interior{}, inflow{}, outflow{};
