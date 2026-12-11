@@ -18,7 +18,7 @@ lists 19 files and no golden, `.sha256` file or fixture.
 
 | Item | Result | Log |
 |---|---|---|
-| Build (incremental, the W1 folder) | exit 0, 234.8 s, 737 steps, no `warning:` line | `logs/build.log` |
+| Build (incremental, the W1 folder) | exit 0, 234.8 s (the log ends at `[736/737]`), no `warning:` line | `logs/build.log` |
 | `ctest -N` | "Total Tests: 313" (W1: 312; the new test is `cryostudio::plate_repeat_large`) | |
 | Runbook `-R "voxelize\|voxel_advisor\|plate_panel_model\|app_state\|e16_defaults\|golden" -V` | 15 of 15 passed, 151.47 s; `plate::singlephase_golden_test` "byte-match (699169 bytes)"; `cryostudio::e16_defaults` 135.37 s | `logs/ctest-named.log` |
 | `app::cold_plate_state`, `cryostudio::region_editor_model` | both passed (0.77 s, 0.09 s) | `logs/ctest-extra.log` |

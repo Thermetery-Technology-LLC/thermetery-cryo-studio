@@ -32,7 +32,7 @@ files are kept on the machine under `D:\thermetery-wt-e19-scratch` (about 768 MB
 | `ctest -N` | 312 tests; 30 labelled shader, 20 labelled gpu | |
 | Battery | exit 8, "99% tests passed, 1 tests failed out of 312", "Total Test time (real) = 469.82 sec"; nothing skipped or not run | `logs/ctest-base.log` |
 | The one failure | `cryostudio::crash_dump`: 16 `LEAK` lines, bytes 0 to 511 of the stack pattern S; filtered dump 31074 bytes, flags 0x1028, 13 streams; control dump 110238 bytes, flags 0x1060 | `logs/ctest-base.log` |
-| Rerun r1 (`document_session`, `plate_panel_model`, `crash_dump`, `window_lifecycle`) | exit 8, 15.15 s; the first three named pass, `gpu::window_lifecycle` 8.49 s; `crash_dump` the same 16 `LEAK` lines, control dump 103201 bytes | `logs/ctest-r1.log` |
+| Rerun r1 (`document_session`, `plate_panel_model`, `crash_dump`, `window_lifecycle`) | exit 8, 15.15 s; `cryostudio::document_session` and `cryostudio::plate_panel_model` pass, `gpu::window_lifecycle` passes in 8.49 s, `cryostudio::crash_dump` fails with the same 16 `LEAK` lines (control dump 103201 bytes) | `logs/ctest-r1.log` |
 | Rerun r2 (verbose, 7 tests) | exit 0, 7 of 7, 41.88 s | `logs/ctest-r2.log` |
 | `shader::fp_contract` | "Checked NoContraction in 24 CG/MG shader binaries" | `logs/ctest-r2.log` |
 | `canary::fp_contract` | PASS, bits=0x3e50000000000000 | `logs/ctest-r2.log` |
@@ -112,6 +112,6 @@ No `shaders\compiled` folder lies beside the built executable.
 
 ## Not done here
 
-W3, W5 and W6 belong to the DGX Spark worker and the owner. W4 waits for the cap branch's SHA. The
-by-hand debugger check of a filtered crash dump and the Windows re-check of E17 step 1A.11 were not
-run. Peak RSS was not measured.
+W3, W5 and W6 belong to the DGX Spark worker and the owner. Peak RSS was not measured in these
+stages. Done later and recorded separately: W4 on the cap branch (`w4/README.md` here), and the
+Windows re-check of E17 step 1A.11 with its debugger check (branch `agent/10900k/e17-1a11-recheck`).
