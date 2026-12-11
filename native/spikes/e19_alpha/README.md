@@ -1,0 +1,56 @@
+# e19_alpha: the E19 alpha CFD spike
+
+**Nothing here is merged.** This directory is a test-only prototype (E19.a1) of resolved
+single-phase laminar coolant flow on the voxel grid, built to measure costs before any production
+code is written (E19.a2 to a4). It lives only on the branch `agent/e19/e19.a1-prototype`, is never
+merged into `agent/e19-integration` or `main`, and has no pull request. No library, app, test,
+golden or fixture changes with it.
+
+The plan of record is the alpha plan (revision 2) and the lead's rulings, kept outside the
+repository in the E19 scratch folder.
+
+## Build
+
+The target exists only with the option `CRYO_BUILD_E19_SPIKE=ON` (default OFF; with it OFF the
+configured build has no new target). Linux, in its own build directory:
+
+```bash
+cd native
+cmake --preset dev-linux-gcc -B build/e19-alpha -DCRYO_BUILD_E19_SPIKE=ON -DCRYO_BUILD_COOLPROP=OFF
+ninja -C build/e19-alpha e19_alpha
+```
+
+Compile check of the Windows side from Linux (mingw GCC 13, compile and link only):
+
+```bash
+cmake --preset check-mingw-cross -B build/e19-alpha-mingw -DCRYO_BUILD_E19_SPIKE=ON -DCRYO_BUILD_COOLPROP=OFF
+cmake --build build/e19-alpha-mingw --target e19_alpha -j 8
+```
+
+Windows (w64devkit GCC 16.1, PowerShell):
+
+```powershell
+$env:PATH = "D:\cryo-toolchain\w64devkit\bin;" + $env:PATH
+$env:CRYO_TOOLCHAIN_ROOT = "D:\cryo-toolchain"
+cd native
+cmake --preset dev-w64devkit -B build\e19-alpha -DCRYO_BUILD_E19_SPIKE=ON
+ninja -C build\e19-alpha e19_alpha
+```
+
+## Run
+
+```bash
+build/e19-alpha/spikes/e19_alpha/e19_alpha --version   # the git SHA the build was configured at
+build/e19-alpha/spikes/e19_alpha/e19_alpha --help
+```
+
+Run outputs never go into the repository; they go under the E19 scratch folder
+(`e19-scratch/alpha/runs/<series>/<label>/`).
+
+## Determinism
+
+Every number written to a compared output file is byte-identical at any thread width: sums use the
+fixed 256-block reduction copied from `libs/conduction/src/cg_cpu.cpp`, elementwise loops use the
+conduction `ThreadPool::parallelFor` (static partition), per-cell sums over faces are gathers in the
+fixed direction order `d = 0..5`, and no clock, random draw or `hardware_concurrency` read feeds a
+compared value.

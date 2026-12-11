@@ -234,6 +234,12 @@ endif()
 # cryoparity guards itself on CRYO_BUILD_COOLPROP + CRYO_BUILD_TESTS (see its CMakeLists).
 add_subdirectory(apps/cryoparity)
 
+# E19 alpha spike (test-only, never part of the app or of the default ctest battery).
+option(CRYO_BUILD_E19_SPIKE "Build the E19 alpha CFD spike (native/spikes/e19_alpha)" OFF)
+if(CRYO_BUILD_E19_SPIKE)
+  add_subdirectory(spikes/e19_alpha)
+endif()
+
 # ============================================================================================
 # tests (determinism ctests available from N0.2 day one)
 # ============================================================================================
