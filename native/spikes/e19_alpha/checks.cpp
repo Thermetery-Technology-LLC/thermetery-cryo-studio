@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "bicgstab.hpp"
 #include "common.hpp"
 #include "geometry.hpp"
 #include "mac.hpp"
@@ -257,11 +258,146 @@ void checkMac(Reporter& rep, const CheckOptions&) {
   }
 }
 
+// ---- V2: BiCGStab -------------------------------------------------------------------------------------
+std::string krylovLine(const KrylovResult& k) {
+  return std::string(krylovStatusName(k.status)) + ", iterations " + fmt(k.iterations) + ", breakdownRestarts " +
+         fmt(k.breakdownRestarts) + ", residualRestarts " + fmt(k.residualRestarts) + ", trueRelRes " +
+         fmt(k.trueRelRes);
+}
+
+/// A non-symmetric 7-point upwind operator on an nx x ny x nz box (V2 c): per face a diffusion
+/// conductance D and a convective flux F (outward from the row) from fixed integer formulas;
+/// a_nb = D + max(-F, 0), a_P = sum over all six faces (D + max(F, 0)) + 0.01. Faces on the box
+/// boundary are Dirichlet-zero walls (their D + max(F, 0) stays on the diagonal).
+Op7 boxUpwindOperator(int nx, int ny, int nz) {
+  Op7 A;
+  A.n = static_cast<int64_t>(nx) * ny * nz;
+  A.diag.assign(static_cast<std::size_t>(A.n), 0.0);
+  A.off.assign(static_cast<std::size_t>(6 * A.n), 0.0);
+  A.nb.assign(static_cast<std::size_t>(6 * A.n), -1);
+  const auto id = [&](int i, int j, int k) { return static_cast<int64_t>(i) + nx * (static_cast<int64_t>(j) + static_cast<int64_t>(ny) * k); };
+  // velocity per axis on the face between a cell and its + neighbour, from the lower cell's (i,j,k)
+  const auto faceU = [&](int axis, int i, int j, int k) {
+    const double base[3] = {2.0, -1.25, 0.75};
+    return base[axis] * (1.0 + 0.125 * static_cast<double>((i + 2 * j + 3 * k) % 4));
+  };
+  const auto faceD = [&](int i, int j, int k) { return 1.0 + 0.1 * static_cast<double>((3 * i + 5 * j + 7 * k) % 4); };
+  for (int k = 0; k < nz; ++k)
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i) {
+        const int64_t P = id(i, j, k);
+        double diag = 0.01;
+        for (int d = 0; d < 6; ++d) {
+          const int axis = d / 2;
+          const int s = (d % 2 == 0) ? -1 : 1;
+          int c[3] = {i, j, k};
+          c[axis] += s;
+          // the face's lower cell
+          int lo[3] = {i, j, k};
+          if (s < 0) lo[axis] -= 1;
+          const double U = faceU(axis, lo[0], lo[1], lo[2]);
+          const double F = s > 0 ? U : -U;  // outward from P
+          const double D = faceD(lo[0], lo[1], lo[2]);
+          const bool inside = c[0] >= 0 && c[0] < nx && c[1] >= 0 && c[1] < ny && c[2] >= 0 && c[2] < nz;
+          diag += D + (F > 0 ? F : 0.0);
+          if (inside) {
+            A.nb[static_cast<std::size_t>(6 * P + d)] = static_cast<int32_t>(id(c[0], c[1], c[2]));
+            A.off[static_cast<std::size_t>(6 * P + d)] = D + (F < 0 ? -F : 0.0);
+          }
+        }
+        A.diag[static_cast<std::size_t>(P)] = diag;
+      }
+  return A;
+}
+
+void zeroResidualHook(double* r, int64_t n) {
+  for (int64_t i = 0; i < n; ++i) r[i] = 0.0;
+}
+
+void checkV2(Reporter& rep, const CheckOptions& opt) {
+  rep.line("== v2 BiCGStab (plan 2.8)");
+  // (a) identity: one iteration
+  {
+    Op7 A;
+    A.n = 50;
+    A.diag.assign(50, 1.0);
+    A.off.assign(300, 0.0);
+    A.nb.assign(300, -1);
+    std::vector<double> b(50), x(50, 0.0);
+    for (int i = 0; i < 50; ++i) b[static_cast<std::size_t>(i)] = 1.0 + 0.5 * i;
+    Pool pool(resolveWidth(opt.threads, A.n));
+    const KrylovResult k = bicgstab(pool, A, b.data(), x.data(), 1e-12, 100);
+    rep.expect(k.status == KrylovStatus::Converged && k.iterations == 1 && x == b, "v2(a) identity: " + krylovLine(k));
+  }
+  // (b) A = [[1, 2], [0, -1]], b = (1, 1): rhat . v = 0 at the first step, again after the restart
+  {
+    Op7 A;
+    A.n = 2;
+    A.diag = {1.0, -1.0};
+    A.off.assign(12, 0.0);
+    A.nb.assign(12, -1);
+    A.nb[1] = 1;      // row 0, +x neighbour = unknown 1
+    A.off[1] = -2.0;  // (A x)_0 = x0 - (-2) x1
+    std::vector<double> b = {1.0, 1.0}, x = {0.0, 0.0};
+    Pool pool(1u);
+    const KrylovResult k = bicgstab(pool, A, b.data(), x.data(), 1e-12, 100);
+    rep.expect(k.status == KrylovStatus::Breakdown && k.breakdownRestarts == 1, "v2(b) breakdown: " + krylovLine(k));
+  }
+  const int bx = 10, by = 7, bz = 5;
+  const Op7 A = boxUpwindOperator(bx, by, bz);
+  std::vector<double> xs(static_cast<std::size_t>(A.n)), b(static_cast<std::size_t>(A.n));
+  for (int64_t i = 0; i < A.n; ++i) xs[static_cast<std::size_t>(i)] = 1.0 + 0.01 * static_cast<double>((i * 13 + (i / 10) * 7 + (i / 70) * 3) % 17);
+  {
+    Pool pool(1u);
+    applyOp7(pool, A, xs.data(), b.data());
+  }
+  // (b') true-residual miss forced by the hook: two residualRestarts, then Stagnated
+  {
+    std::vector<double> x(static_cast<std::size_t>(A.n), 0.0);
+    BicgTestHook hook;
+    hook.onRecursiveResidual = zeroResidualHook;
+    Pool pool(resolveWidth(opt.threads, A.n));
+    const KrylovResult k = bicgstab(pool, A, b.data(), x.data(), 1e-12, 1000, &hook);
+    rep.expect(k.status == KrylovStatus::Stagnated && k.residualRestarts == 2, "v2(b') forced miss: " + krylovLine(k));
+  }
+  // (c) b = A x*, relTol 1e-12: |x - x*|_inf / |x*|_inf <= 1e-9;  (d) widths 1 and 8 identical
+  std::vector<double> x1(static_cast<std::size_t>(A.n), 0.0), x8(static_cast<std::size_t>(A.n), 0.0);
+  KrylovResult k1, k8;
+  {
+    Pool pool(1u);
+    k1 = bicgstab(pool, A, b.data(), x1.data(), 1e-12, 5000);
+  }
+  {
+    Pool pool(8u);
+    k8 = bicgstab(pool, A, b.data(), x8.data(), 1e-12, 5000);
+  }
+  double emax = 0.0, xmax = 0.0;
+  for (int64_t i = 0; i < A.n; ++i) {
+    emax = std::max(emax, std::fabs(x1[static_cast<std::size_t>(i)] - xs[static_cast<std::size_t>(i)]));
+    xmax = std::max(xmax, std::fabs(xs[static_cast<std::size_t>(i)]));
+  }
+  rep.expect(k1.status == KrylovStatus::Converged && emax / xmax <= 1e-9,
+             "v2(c) 10x7x5 upwind box: " + krylovLine(k1) + ", |x-x*|/|x*| = " + fmt(emax / xmax) + " (<= 1e-9)");
+  const bool same = std::memcmp(x1.data(), x8.data(), sizeof(double) * x1.size()) == 0 && k1.iterations == k8.iterations &&
+                    sameBits(k1.trueRelRes, k8.trueRelRes);
+  rep.expect(same, "v2(d) widths 1 and 8: x memcmp equal, iterations " + fmt(k1.iterations) + " and " + fmt(k8.iterations));
+  // b = 0 returns x = 0
+  {
+    std::vector<double> z(static_cast<std::size_t>(A.n), 0.0), x(static_cast<std::size_t>(A.n), 3.0);
+    Pool pool(1u);
+    const KrylovResult k = bicgstab(pool, A, z.data(), x.data(), 1e-12, 10);
+    bool zero = true;
+    for (const double v : x) zero = zero && v == 0.0;
+    rep.expect(k.status == KrylovStatus::Converged && zero, "v2 b = 0 gives x = 0: " + krylovLine(k));
+  }
+}
+
 const std::vector<CheckEntry>& registry() {
   static const std::vector<CheckEntry> r = {
       {"v1", checkV1},
       {"geom", checkGeom},
       {"mac", checkMac},
+      {"v2", checkV2},
   };
   return r;
 }
