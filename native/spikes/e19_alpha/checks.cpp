@@ -8,6 +8,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <functional>
 #include <limits>
 #include <utility>
@@ -19,6 +22,7 @@
 #include "common.hpp"
 #include "convection.hpp"
 #include "energy.hpp"
+#include "fieldio.hpp"
 #include "geometry.hpp"
 #include "mac.hpp"
 #include "momentum.hpp"
@@ -922,6 +926,99 @@ void checkV12(Reporter& rep, const CheckOptions& opt) {
   if (!opt.outDir.empty()) writeFile(opt.outDir + "/v12.json", j.finish());
 }
 
+// ---- V9: field file round trip ------------------------------------------------------------------------
+bool sameBitsVec(const std::vector<double>& a, const std::vector<double>& b) {
+  return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), sizeof(double) * a.size()) == 0);
+}
+
+std::string readBytes(const std::string& path) {
+  std::ifstream f(path, std::ios::binary);
+  return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+void checkV9(Reporter& rep, const CheckOptions& opt) {
+  rep.line("== v9 field file round trip (bore cpm 2, synthetic field)");
+  const Geometry g = buildCase({CaseKind::Bore, 2});
+  const Mac mac = buildMac(g);
+  // a synthetic field from a fixed formula of the indices, with a negative zero and a subnormal
+  Flow f;
+  for (int a = 0; a < 3; ++a) {
+    std::vector<double>& m = f.m[static_cast<std::size_t>(a)];
+    m.resize(static_cast<std::size_t>(mac.F[static_cast<std::size_t>(a)].size()));
+    for (std::size_t i = 0; i < m.size(); ++i)
+      m[i] = (static_cast<double>((static_cast<int64_t>(i) * 31 + 7 * a) % 97) / 97.0 - 0.5) * 1e-5;
+  }
+  f.p.resize(static_cast<std::size_t>(g.fluidCells()));
+  for (std::size_t P = 0; P < f.p.size(); ++P) f.p[P] = static_cast<double>(static_cast<int64_t>(P) % 89) * 0.25 - 3.0;
+  f.m[0][0] = -0.0;
+  f.p[1] = 4.9406564584124654e-324;
+  const double mdot = 6.832e-5;
+  // the files go to --out when given, else to a fresh directory under the system temporary folder
+  namespace fs = std::filesystem;
+  fs::path dir;
+  bool removeDir = false;
+  if (!opt.outDir.empty()) {
+    dir = fs::path(opt.outDir);
+  } else {
+    std::error_code ec;
+    const fs::path tmp = fs::temp_directory_path(ec);
+    for (int i = 0; i < 1000 && dir.empty(); ++i) {
+      const fs::path cand = tmp / ("e19a-v9-" + std::to_string(i));
+      if (fs::create_directory(cand, ec) && !ec) dir = cand;
+    }
+    if (dir.empty()) throw std::runtime_error("v9: cannot create a temporary directory");
+    removeDir = true;
+  }
+  const std::string fa = (dir / "v9-a-field.bin").string(), fb = (dir / "v9-b-field.bin").string();
+  saveField(fa, g, mac, mdot, f, fieldStatusCode("cap"), 1234);
+  double mdotBack = 0.0;
+  FieldHeader h;
+  const Flow back = loadField(fa, g, mac, mdotBack, &h);
+  saveField(fb, g, mac, mdotBack, back, h.status, h.steps);
+  const std::string ba = readBytes(fa), bb = readBytes(fb);
+  rep.expect(!ba.empty() && ba == bb, "v9 save, load, save: the two files are byte-identical (" + fmt(static_cast<int64_t>(ba.size())) + " bytes)");
+  const bool arrays = sameBitsVec(back.m[0], f.m[0]) && sameBitsVec(back.m[1], f.m[1]) && sameBitsVec(back.m[2], f.m[2]) &&
+                      sameBitsVec(back.p, f.p) && sameBits(mdotBack, mdot);
+  rep.expect(arrays, "v9 the loaded arrays equal the originals bit for bit (including -0 and a subnormal)");
+  rep.expect(h.version == 2 && h.caseId == 2 && h.cpm == 2 && h.status == 3 && h.steps == 1234 && h.fluidCells == g.fluidCells(),
+             "v9 header fields: version " + fmt(h.version) + ", case " + fmt(h.caseId) + ", cpm " + fmt(h.cpm) + ", status " +
+                 fmt(h.status) + ", steps " + fmt(h.steps) + ", fluidCells " + fmt(h.fluidCells));
+  // the size is exactly the header (8 + 5 * 4 + 4 * 8 + 8 bytes) plus the arrays: no padding
+  const int64_t want = 8 + 5 * 4 + 4 * 8 + 8 + 8 * (mac.F[0].size() + mac.F[1].size() + mac.F[2].size() + g.fluidCells());
+  rep.expect(static_cast<int64_t>(ba.size()) == want, "v9 file size " + fmt(static_cast<int64_t>(ba.size())) +
+                                                          " = 68 header bytes + 8 per value (no padding)");
+  // a field of another case is refused
+  {
+    const Geometry g3 = buildCase({CaseKind::Bore, 3});
+    const Mac mac3 = buildMac(g3);
+    std::string why;
+    try {
+      double md = 0.0;
+      (void)loadField(fa, g3, mac3, md);
+    } catch (const std::exception& e) {
+      why = e.what();
+    }
+    rep.expect(!why.empty(), "v9 loading into bore cpm 3 is refused (" + why + ")");
+  }
+  // a truncated file is refused
+  {
+    const std::string ft = (dir / "v9-c-truncated.bin").string();
+    writeFile(ft, ba.substr(0, ba.size() - 3));
+    std::string why;
+    try {
+      double md = 0.0;
+      (void)loadField(ft, g, mac, md);
+    } catch (const std::exception& e) {
+      why = e.what();
+    }
+    rep.expect(!why.empty(), "v9 a truncated file is refused (" + why + ")");
+  }
+  if (removeDir) {
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+  }
+}
+
 // ---- M-matrix counts (V8) ---------------------------------------------------------------------------
 std::string violationsLine(const MatrixViolations& v) {
   return "rows " + fmt(v.rows) + ", interior violations " + fmt(v.interior) + ", outflowBackflow " +
@@ -1398,6 +1495,7 @@ const std::vector<CheckEntry>& registry() {
       {"mom", checkMom},
       {"v6", checkV6},
       {"v7", checkV7},
+      {"v9", checkV9},
   };
   return r;
 }

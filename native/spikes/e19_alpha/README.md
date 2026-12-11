@@ -79,6 +79,11 @@ stages against the 2-D discrete Poiseuille problem and the series; V8 is checked
 With `--out` it writes `v7.json` and one `history.tsv` per grid. cpm 4 has 921,600 total cells
 (repeat set, label V47c4).
 
+`v9` writes a synthetic field of `bore cpm 2` to `field.bin` (version 2, header written field by
+field, little-endian), loads it and writes it again: the two files are byte-identical and the
+arrays equal the originals bit for bit; a field of another case and a truncated file are refused.
+Without `--out` the files go to a fresh folder under the system temporary folder, removed after.
+
 Run outputs never go into the repository; they go under the E19 scratch folder
 (`e19-scratch/alpha/runs/<series>/<label>/`).
 
