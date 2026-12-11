@@ -129,8 +129,11 @@ int main() {
   check(deviceOwn.maxStorageBufferRange > 0 && deviceOwn.maxMemoryAllocationSize > 0 &&
             deviceOwn.deviceLocalHeapBytes > 0,
         "the context reports a storage range, an allocation size and a device-local heap");
-  check(deviceOwn.maxMemoryAllocationSize != kMax && deviceOwn.deviceLocalHeapBytes != kMax,
-        "the allocation size and the heap are read from the device, not left at 'no limit'");
+  // Only the heap can show here that the limits were read from the device: a driver may report
+  // UINT64_MAX as its maxMemoryAllocationSize (an NVIDIA TITAN RTX under Windows does), and that
+  // is also DeviceLimits' "no limit" default.
+  check(deviceOwn.deviceLocalHeapBytes != kMax,
+        "the heap is read from the device, not left at 'no limit'");
 
   const ConductionProblem perFace = slab(true);
   const ConductionProblem scalar = slab(false);
