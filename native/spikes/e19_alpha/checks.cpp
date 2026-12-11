@@ -15,6 +15,8 @@
 #include <vector>
 
 #include "common.hpp"
+#include "geometry.hpp"
+#include "mac.hpp"
 
 namespace e19a {
 
@@ -158,9 +160,108 @@ struct CheckEntry {
   std::function<void(Reporter&, const CheckOptions&)> run;
 };
 
+// ---- geom and mac: the plan 2.2 table, the 2.3 ports, the Robin order, the face spaces -------------
+struct TableRow {
+  CaseKind kind;
+  int cpm;
+  int64_t nx, ny, nz, total, solid, fluid, ix, iy, iz, wetted, portTotal, portPerBore;
+};
+// plan 2.2, "Expected counts" (inflow = outflow faces, in total and per bore)
+const TableRow kTable[9] = {
+    {CaseKind::Parallel, 2, 160, 120, 20, 384000, 312320, 71680, 71168, 62720, 62720, 36864, 512, 64},
+    {CaseKind::Parallel, 3, 240, 180, 30, 1296000, 1054080, 241920, 240768, 221760, 221760, 82944, 1152, 144},
+    {CaseKind::Parallel, 4, 320, 240, 40, 3072000, 2498560, 573440, 571392, 537600, 537600, 147456, 2048, 256},
+    {CaseKind::Serpentine, 2, 160, 120, 20, 384000, 310528, 73472, 72736, 64960, 64288, 36864, 64, 64},
+    {CaseKind::Serpentine, 3, 240, 180, 30, 1296000, 1048032, 247968, 246312, 228816, 227304, 82944, 144, 144},
+    {CaseKind::Serpentine, 4, 320, 240, 40, 3072000, 2484224, 587776, 584832, 553728, 551040, 147456, 256, 256},
+    {CaseKind::Bore, 2, 160, 36, 20, 115200, 106240, 8960, 8896, 7840, 7840, 4608, 64, 64},
+    {CaseKind::Bore, 3, 240, 54, 30, 388800, 358560, 30240, 30096, 27720, 27720, 10368, 144, 144},
+    {CaseKind::Bore, 4, 320, 72, 40, 921600, 849920, 71680, 71424, 67200, 67200, 18432, 256, 256},
+};
+
+std::string rowTag(const TableRow& t) { return std::string(caseName(t.kind)) + " cpm " + std::to_string(t.cpm); }
+
+void checkGeom(Reporter& rep, const CheckOptions&) {
+  rep.line("== geom plan 2.2 counts, 2.3 ports, Robin order");
+  for (const TableRow& t : kTable) {
+    const Geometry g = buildCase({t.kind, t.cpm});
+    const GeometryCounts c = countGeometry(g);
+    int64_t in = 0, out = 0;
+    bool perBore = true;
+    for (int b = 0; b < g.nBores; ++b) {
+      in += c.inflowFaces[static_cast<std::size_t>(b)];
+      out += c.outflowFaces[static_cast<std::size_t>(b)];
+      perBore = perBore && c.inflowFaces[static_cast<std::size_t>(b)] == t.portPerBore &&
+                c.outflowFaces[static_cast<std::size_t>(b)] == t.portPerBore;
+    }
+    const bool counts = g.nx == t.nx && g.ny == t.ny && g.nz == t.nz && g.totalCells() == t.total &&
+                        c.solidCells == t.solid && c.fluidCells == t.fluid && c.interiorFaces[0] == t.ix &&
+                        c.interiorFaces[1] == t.iy && c.interiorFaces[2] == t.iz && c.wettedFaces == t.wetted &&
+                        in == t.portTotal && out == t.portTotal && perBore;
+    rep.expect(counts, "geom " + rowTag(t) + " grid " + fmt(g.nx) + "x" + fmt(g.ny) + "x" + fmt(g.nz) + " total " +
+                           fmt(g.totalCells()) + " solid " + fmt(c.solidCells) + " fluid " + fmt(c.fluidCells) +
+                           " interior " + fmt(c.interiorFaces[0]) + "/" + fmt(c.interiorFaces[1]) + "/" +
+                           fmt(c.interiorFaces[2]) + " wetted " + fmt(c.wettedFaces) + " inflow " + fmt(in) +
+                           " outflow " + fmt(out) + " (plan 2.2 table)");
+    rep.expect(c.wallFaceSet == c.wettedFaces && c.capWettedFaces == in + out,
+               "geom " + rowTag(t) + " wallFace set " + fmt(c.wallFaceSet) + " = wetted, cap wetted " +
+                   fmt(c.capWettedFaces) + " = port faces");
+    // ports, plan 2.3 item 5 (x plane in cells: 5 mm and 75 mm)
+    bool ports = true;
+    const int64_t x5 = 5 * t.cpm, x75 = 75 * t.cpm;
+    for (int b = 0; b < g.nBores; ++b) {
+      const PortInfo& pi = g.inletInfo[static_cast<std::size_t>(b)];
+      const PortInfo& po = g.outletInfo[static_cast<std::size_t>(b)];
+      ports = ports && pi.dOpen == 1 && pi.faceDir == 0 && pi.planeIndex == x5;
+      if (t.kind == CaseKind::Serpentine) {
+        ports = ports && po.dOpen == 1 && po.faceDir == 0 && po.planeIndex == x5 && pi.faceBox[1] == 7 * t.cpm &&
+                pi.faceBox[4] + 1 == 11 * t.cpm && po.faceBox[1] == 49 * t.cpm && po.faceBox[4] + 1 == 53 * t.cpm;
+      } else {
+        ports = ports && po.dOpen == 0 && po.faceDir == 1 && po.planeIndex == x75;
+      }
+    }
+    rep.expect(ports, "geom " + rowTag(t) + " port faces as plan 2.3 item 5");
+    const bool robin = t.kind == CaseKind::Parallel ? (c.robinGroupedByBore && !c.robinIsCbfOrder) : c.robinIsCbfOrder;
+    rep.expect(robin, "geom " + rowTag(t) + (t.kind == CaseKind::Parallel ? " Robin order grouped by channel"
+                                                                        : " Robin order = collectBoundaryFaces order"));
+  }
+}
+
+void checkMac(Reporter& rep, const CheckOptions&) {
+  rep.line("== mac face spaces (plan 2.4)");
+  for (const TableRow& t : kTable) {
+    const Geometry g = buildCase({t.kind, t.cpm});
+    const Mac m = buildMac(g);
+    const MacCounts c = countMac(m);
+    const bool interior = c.interior[0] == t.ix && c.interior[1] == t.iy && c.interior[2] == t.iz;
+    rep.expect(interior, "mac " + rowTag(t) + " Interior faces " + fmt(c.interior[0]) + "/" + fmt(c.interior[1]) + "/" +
+                             fmt(c.interior[2]) + " (plan 2.2 table)");
+    const bool ports = c.inflow[0] == t.portTotal && c.outflow[0] == t.portTotal && c.inflow[1] == 0 &&
+                       c.inflow[2] == 0 && c.outflow[1] == 0 && c.outflow[2] == 0;
+    rep.expect(ports, "mac " + rowTag(t) + " x-axis inflow " + fmt(c.inflow[0]) + " outflow " + fmt(c.outflow[0]) +
+                          ", none on y and z");
+    const std::string why = verifyMac(g, m);
+    rep.expect(why.empty(), "mac " + rowTag(t) + " structure (two fluid sides, six entries per cell, round trip)" +
+                                (why.empty() ? "" : ": " + why));
+  }
+  // The verifier itself must see a broken table (a check that cannot fail proves nothing).
+  {
+    const Geometry g = buildCase({CaseKind::Bore, 2});
+    Mac broken = buildMac(g);
+    broken.cellFace[6 * 100 + 1] = -1;  // drop the +x face of fluid cell 100
+    const std::string a = verifyMac(g, broken);
+    Mac broken2 = buildMac(g);
+    broken2.F[1].hi[5] = broken2.F[1].lo[5];  // a y-face whose two sides are the same cell
+    const std::string b = verifyMac(g, broken2);
+    rep.expect(!a.empty() && !b.empty(), "mac verifier rejects two corrupted tables (" + a + "; " + b + ")");
+  }
+}
+
 const std::vector<CheckEntry>& registry() {
   static const std::vector<CheckEntry> r = {
       {"v1", checkV1},
+      {"geom", checkGeom},
+      {"mac", checkMac},
   };
   return r;
 }
