@@ -209,6 +209,140 @@ void structuralFirst() {
             r.error.value_or("(no error)"));
 }
 
+// Lead ruling 13: a refusal that follows from the design file alone reads the same on every
+// machine, so the design's own cap keys are answered before the memory admission.
+void capKeysFirst() {
+  const auto refusedBy = [](const cryo::PlateSimResult& r, const std::string& code,
+                            const std::string& error) {
+    return !r.ok && r.error == std::optional<std::string>(error) && countCode(r, code) == 1 &&
+           countCode(r, "HOST_MEMORY_EXCEEDED") == 0;
+  };
+  {  // an explicit total key below the grid: GRID_TOO_LARGE, not the memory refusal
+    cryo::PlateSimInput in = cubeRig().plate;
+    in.maxTotalCells = 124;
+    in.hostMemoryBudgetBytes = 1;
+    const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
+    ct::check(refusedBy(r, "GRID_TOO_LARGE", "Voxel grid too large"),
+              "ruling 13: total key below the grid, budget 1: GRID_TOO_LARGE, no memory refusal",
+              r.error.value_or("(admitted)"));
+    ct::check(!cp::hostMemoryStageARefusal(in).has_value(),
+              "ruling 13: the app boundary's stage A leaves a total key below the grid to voxelize");
+    in.hostMemoryBudgetBytes.reset();
+    const cryo::PlateSimResult none = cp::simulatePlate(in, std::nullopt);
+    ct::check(sameResult(r, none), "ruling 13: the cap refusal is the same bytes with no budget");
+  }
+  {  // a total key at the grid still meets the memory admission
+    cryo::PlateSimInput in = cubeRig().plate;
+    in.maxTotalCells = 125;
+    in.hostMemoryBudgetBytes = 1;
+    const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
+    const cryo::SimWarning* w = find(r, "HOST_MEMORY_EXCEEDED");
+    ct::check(!r.ok && countCode(r, "HOST_MEMORY_EXCEEDED") == 1 && countCode(r, "GRID_TOO_LARGE") == 0 &&
+                  w != nullptr && w->message.rfind("This run needs at least ", 0) == 0,
+              "ruling 13: a total key at the grid, budget 1: stage A's memory refusal",
+              w ? w->message : r.error.value_or("(admitted)"));
+  }
+  {  // a total key past the structural ceiling: GRID_CAP_UNSUPPORTED
+    cryo::PlateSimInput in = cubeRig().plate;
+    in.maxTotalCells = cp::MAX_STRUCTURAL_CELLS + 1;
+    in.hostMemoryBudgetBytes = 1;
+    const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
+    ct::check(refusedBy(r, "GRID_CAP_UNSUPPORTED", "Grid cell cap exceeds structural limit"),
+              "ruling 13: total key past the ceiling, budget 1: GRID_CAP_UNSUPPORTED",
+              r.error.value_or("(admitted)"));
+  }
+  {  // a solid key past the structural ceiling: GRID_CAP_UNSUPPORTED
+    cryo::PlateSimInput in = cubeRig().plate;
+    in.maxSolidCells = cp::MAX_STRUCTURAL_CELLS + 1;
+    in.hostMemoryBudgetBytes = 1;
+    const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
+    ct::check(refusedBy(r, "GRID_CAP_UNSUPPORTED", "Solid cell cap exceeds structural limit"),
+              "ruling 13: solid key past the ceiling, budget 1: GRID_CAP_UNSUPPORTED",
+              r.error.value_or("(admitted)"));
+  }
+  {  // a solid key below the solid count, budget past stage A: TOO_MANY_SOLID_CELLS before stage B
+    cryo::PlateSimInput in = cubeRig().plate;
+    in.maxSolidCells = 124;
+    in.hostMemoryBudgetBytes = mem::uniformHostLowerBound(125);
+    const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
+    ct::check(refusedBy(r, "TOO_MANY_SOLID_CELLS", "Too many solid voxels"),
+              "ruling 13: solid key below the count: TOO_MANY_SOLID_CELLS before stage B",
+              r.error.value_or("(admitted)"));
+  }
+  {  // an augmentation's cap refusal comes before its memory refusal
+    cryo::PlateSimInput tall = bodyRig(0.1);
+    const cp::VoxelizeOutcome vox = cp::voxelize(tall.mesh, tall.voxelSize);
+    const auto t0 = static_cast<std::uint64_t>(vox.grid.nx) * static_cast<std::uint64_t>(vox.grid.ny) *
+                    static_cast<std::uint64_t>(vox.grid.nz);
+    tall.maxTotalCells = static_cast<int64_t>(t0);  // admits the plate, not the 100 mm body
+    tall.hostMemoryBudgetBytes = mem::uniformHostBytes(t0, static_cast<std::uint64_t>(vox.solidCount));
+    const cryo::PlateSimResult r = cp::simulatePlate(tall, std::nullopt);
+    ct::check(!r.ok && countCode(r, "GRID_CAP_EXCEEDED_AFTER_AUGMENT") == 1 &&
+                  countCode(r, "HOST_MEMORY_EXCEEDED") == 0,
+              "ruling 13: tall body over its total key: the augmentation cap refusal, no memory refusal",
+              r.error.value_or("(admitted)"));
+  }
+}
+
+// The IHS branch of preparePlate: the augmentation's admission total and stage B after it.
+void ihsAugmentation() {
+  cryo::PlateSimInput in;
+  in.mesh = cp::generateWaterblockMesh(0.02, 0.02, 0.006, 0.004, 0.002, 0.018, 0.002, 0.004);
+  in.voxelSize = 1e-3;
+  in.material = cryo::PlateMaterial{"Copper", 390.0};
+  in.hCoolant = 10000.0;
+  in.Tcoolant = 300.0;
+  in.wettedMode = cryo::WettedMode::InternalChannels;
+  in.ihsBlock = cryo::IhsBlockSpec{0.004, 0.004, 0.012, 0.012, 100.0};  // 100 layers at 1 mm
+  in.load.sources.push_back(cryo::HeatSourceRect{0.007, 0.007, 0.006, 0.006, 50.0, std::string("die")});
+  const cp::VoxelizeOutcome vox = cp::voxelize(in.mesh, in.voxelSize);
+  const auto t0 = static_cast<std::uint64_t>(vox.grid.nx) * static_cast<std::uint64_t>(vox.grid.ny) *
+                  static_cast<std::uint64_t>(vox.grid.nz);
+  const auto s0 = static_cast<std::uint64_t>(vox.solidCount);
+  const std::uint64_t ta = static_cast<std::uint64_t>(vox.grid.nx) *
+                           static_cast<std::uint64_t>(vox.grid.ny) *
+                           (static_cast<std::uint64_t>(vox.grid.nz) + 100);
+  const cryo::PlateSimResult free = cp::simulatePlate(in, std::nullopt);
+  const std::uint64_t sa = solidOf(free);
+  ct::check(free.ok && totalOf(free) == ta && sa > s0, "IHS rig: the slab augments the grid",
+            free.error.value_or(std::to_string(totalOf(free))));
+  ct::check(mem::uniformHostBytes(t0, s0) < mem::uniformHostLowerBound(ta) - 1,
+            "IHS rig: the plate alone fits a budget below the augmented lower bound");
+
+  in.hostMemoryBudgetBytes = mem::uniformHostLowerBound(ta) - 1;
+  const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
+  const cryo::SimWarning* w = find(r, "HOST_MEMORY_EXCEEDED");
+  ct::check(!r.ok && r.grid.nx == 0 && countCode(r, "HOST_MEMORY_EXCEEDED") == 1 && w != nullptr &&
+                w->message == "This run needs at least 0.1 GB of memory for " + std::to_string(ta) +
+                                  " grid cells; this machine can give one run 0.1 GB." + kTail,
+            "IHS rig: the augmentation refuses with the stage-A text for its total",
+            w ? w->message : r.error.value_or("(admitted)"));
+
+  in.hostMemoryBudgetBytes = mem::uniformHostBytes(ta, sa) - 1;
+  const cryo::PlateSimResult rb = cp::simulatePlate(in, std::nullopt);
+  const cryo::SimWarning* wb = find(rb, "HOST_MEMORY_EXCEEDED");
+  ct::check(!rb.ok && rb.grid.nx == 0 && wb != nullptr &&
+                wb->message == "This run needs about 0.1 GB of memory (" + std::to_string(ta) +
+                                   " grid cells, " + std::to_string(sa) +
+                                   " solid); this machine can give one run 0.1 GB." + kTail,
+            "IHS rig: stage B after the augmentation refuses, naming the augmented counts",
+            wb ? wb->message : rb.error.value_or("(admitted)"));
+
+  in.hostMemoryBudgetBytes = mem::uniformHostBytes(ta, sa);
+  ct::check(sameResult(cp::simulatePlate(in, std::nullopt), free),
+            "IHS rig: budget = augmented estimate is byte-identical to no budget");
+
+  // Lead ruling 13: a total key that admits the plate but not the slab gives the augmentation's
+  // cap refusal before its memory refusal.
+  in.maxTotalCells = static_cast<int64_t>(t0);
+  in.hostMemoryBudgetBytes = mem::uniformHostBytes(t0, s0);
+  const cryo::PlateSimResult rc = cp::simulatePlate(in, std::nullopt);
+  ct::check(!rc.ok && countCode(rc, "GRID_CAP_EXCEEDED_AFTER_AUGMENT") == 1 &&
+                countCode(rc, "HOST_MEMORY_EXCEEDED") == 0,
+            "ruling 13: IHS slab over its total key: the augmentation cap refusal, no memory refusal",
+            rc.error.value_or("(admitted)"));
+}
+
 void augmentation() {
   // Pre-augmentation counts, from the plate mesh alone.
   const cryo::PlateSimInput small = bodyRig(0.003);
@@ -372,6 +506,8 @@ void solveForFirstProbe() {
 int main() {
   steadyStages();
   structuralFirst();
+  capKeysFirst();
+  ihsAugmentation();
   augmentation();
   transient();
   retainedAndHeadroom();

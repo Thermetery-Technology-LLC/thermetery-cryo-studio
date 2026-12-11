@@ -3088,6 +3088,45 @@ void beginRunPlateFloodedAssembly() {
     if (run) s.cancelRunPlate(run->token);
   }
 
+  // Lead ruling 13 at the app boundary: a design whose own total key is below its grid is not
+  // refused for memory at Run, whatever the budget; Run starts, and the solve answers with
+  // GRID_TOO_LARGE before it allocates the mask, as on a machine with room.
+  {
+    AppState s;
+    s.setPlateMesh(std::make_shared<TriangleMesh>(
+                       cryo::plate::makeBoxMesh({0, 0, 0}, {0.01, 0.01, 0.01})),
+                   std::string("box.stl"));
+    s.engineReady({});
+    const std::optional<PlateSimInput> probe = s.plateInput();
+    const cryo::plate::MeshBounds bb = probe ? cryo::plate::meshBounds(probe->mesh) : cryo::plate::MeshBounds{};
+    const int64_t total =
+        probe ? cryo::plate::voxelGridEstimate({bb.max[0] - bb.min[0], bb.max[1] - bb.min[1],
+                                                bb.max[2] - bb.min[2]},
+                                               probe->voxelSize)
+                    .total
+              : 0;
+    check(total > 1, "E19 ruling 13: the box has a grid", std::to_string(total));
+    s.plate.maxTotalCells = total - 1;
+    s.hostMemoryBudget = 1;
+    const auto run = s.beginRunPlate();
+    check(run.has_value() && s.plate.running,
+          "E19 ruling 13: a total key below the grid with budget 1: Run is not refused for memory",
+          s.plate.result && s.plate.result->error ? *s.plate.result->error : "(no result)");
+    if (run) {
+      const PlateSimResult r = cryo::plate::simulatePlate(run->input, std::nullopt);
+      bool memory = false;
+      bool tooLarge = false;
+      for (const auto& w : r.warnings) {
+        memory = memory || w.code == "HOST_MEMORY_EXCEEDED";
+        tooLarge = tooLarge || w.code == "GRID_TOO_LARGE";
+      }
+      check(!r.ok && r.error == std::optional<std::string>("Voxel grid too large") && tooLarge && !memory,
+            "E19 ruling 13: the submitted run is refused with GRID_TOO_LARGE, not for memory",
+            r.error.value_or("(admitted)"));
+      s.cancelRunPlate(run->token);
+    }
+  }
+
   // manual source with an explicit refrigerant + positive pressure → flooded set.
   {
     AppState s;

@@ -543,7 +543,10 @@ struct PreparedPlate {
 /// E19 no-cap, stage A: before the mask exists, the lower bound (no solid cell) of the grid
 /// voxelize would build, against input.hostMemoryBudgetBytes. Skipped without a budget, for an
 /// invalid size or bounding box, and past the structural ceiling, so voxelize keeps those
-/// refusals. On a refusal `warnings` is moved into it. The app runs the same check before its own
+/// refusals. Also skipped when the design's own cap keys refuse the grid (lead ruling 13): a key
+/// above the ceiling (GRID_CAP_UNSUPPORTED) or a total key below the estimate (GRID_TOO_LARGE).
+/// voxelize gives those refusals before it allocates the mask, so they read the same on every
+/// machine. On a refusal `warnings` is moved into it. The app runs the same check before its own
 /// work on the grid (cryo::plate::hostMemoryStageARefusal).
 inline std::optional<cryo::PlateSimResult> memoryStageARefusal(const cryo::PlateSimInput& input,
                                                                const AdmissionExtras& extras,
@@ -551,6 +554,9 @@ inline std::optional<cryo::PlateSimResult> memoryStageARefusal(const cryo::Plate
   namespace mem = cryo::conduction::memory;
   const std::optional<std::uint64_t> budget = input.hostMemoryBudgetBytes;
   if (!budget || !std::isfinite(input.voxelSize) || !(input.voxelSize > 0)) return std::nullopt;
+  if (input.maxTotalCells.value_or(0) > MAX_STRUCTURAL_CELLS ||
+      input.maxSolidCells.value_or(0) > MAX_STRUCTURAL_CELLS)
+    return std::nullopt;
   const MeshBounds bb = meshBounds(input.mesh);
   for (int a = 0; a < 3; a++)
     if (!std::isfinite(bb.min[static_cast<std::size_t>(a)]) ||
@@ -559,6 +565,7 @@ inline std::optional<cryo::PlateSimResult> memoryStageARefusal(const cryo::Plate
   const VoxelGridEstimate e = voxelGridEstimate(
       {bb.max[0] - bb.min[0], bb.max[1] - bb.min[1], bb.max[2] - bb.min[2]}, input.voxelSize);
   if (e.total > MAX_STRUCTURAL_CELLS) return std::nullopt;
+  if (input.maxTotalCells && e.total > *input.maxTotalCells) return std::nullopt;
   const auto t = static_cast<std::uint64_t>(e.total);
   const std::uint64_t need =
       mem::saturatingAdd(mem::uniformHostLowerBound(t), admissionExtraBytes(extras, t));
