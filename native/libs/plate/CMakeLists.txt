@@ -164,7 +164,8 @@ if(CRYO_BUILD_TESTS)
       heat_region load_face   # E14 (EXISTS-guarded: lanes drop files without editing this list)
       duct                    # E18/2D
       thin_features           # E18/2C
-      cold_plate_generator)   # E18/2A
+      cold_plate_generator    # E18/2A
+      host_memory_admission)  # E19 no-cap: the engine's host memory admission
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()

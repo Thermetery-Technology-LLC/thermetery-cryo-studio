@@ -232,13 +232,19 @@ MarchContext buildMarchContext(const TransientInput& input, const TransientSpec&
   // --- shared prep (D-E9-8) ----------------------------------------------------------------
   const std::function<void(double, const std::string&)> noProgress = [](double,
                                                                         const std::string&) {};
-  ctx.prep = preparePlate(pin, table, noProgress);
+  // E19 no-cap: the march adds its per-cell fields and its keyframe budget to the estimate.
+  const int64_t frameBudget = spec.frames.budgetBytes.value_or(kTransientDefaultFrameBudgetBytes);
+  const simprep::AdmissionExtras marchExtras{
+      cryo::conduction::memory::kTransientBytesPerTotalCell,
+      frameBudget > 0 ? static_cast<std::uint64_t>(frameBudget) : std::uint64_t{0}, true};
+  ctx.prep = preparePlate(pin, table, noProgress, nullptr, marchExtras);
   if (ctx.prep.refusal.has_value()) {
     ctx.refusal = std::move(*ctx.prep.refusal);
     ctx.refused = true;
     ctx.error = ctx.refusal.error.value_or("plate prep refused");
     return ctx;
   }
+  simprep::applyHostHeadroom(pin, ctx.prep, *be);
   for (const auto& w : ctx.prep.warnings) ctx.warnings.push_back(w);
   ctx.prep.warnings.clear();
   const VoxelGrid& grid = ctx.prep.grid();

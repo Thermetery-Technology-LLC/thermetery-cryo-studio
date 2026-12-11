@@ -579,4 +579,27 @@ AssembledSystem AssemblyCache::assemble(const ConductionProblem& problem) {
   return A;
 }
 
+std::uint64_t AssemblyCache::retainedBytes() const {
+  std::shared_ptr<const AssemblyTopology> topo;
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    topo = topo_;
+  }
+  if (!topo) return 0;
+  const auto bytes = [](const auto& v) {
+    return static_cast<std::uint64_t>(v.capacity()) * sizeof(v[0]);
+  };
+  std::uint64_t total = sizeof(AssemblyTopology) + bytes(topo->robinCells) + bytes(topo->robinHZero) +
+                        bytes(topo->activeIdx) + bytes(topo->deg);
+  if (topo->solid) total += bytes(*topo->solid);
+  if (topo->active) total += bytes(*topo->active);
+  if (topo->nbTable) total += bytes(*topo->nbTable);
+  return total;
+}
+
+void AssemblyCache::clear() {
+  std::lock_guard<std::mutex> lock(mu_);
+  topo_.reset();
+}
+
 }  // namespace cryo::conduction

@@ -119,6 +119,9 @@ cryo::PlateSimResult simulatePlateForward(
     owned = cc::makeConductionBackend(cc::BackendPreference::Cpu);
     be = owned.get();
   }
+  // E19 no-cap: release retained backend state only if it is in the way, and hand the backend
+  // the headroom this admitted run leaves (no budget ⇒ none).
+  simprep::applyHostHeadroom(input, prep, *be);
 
   // --- E7α bath branch (LN2 pot / dry-ice bath) ------------------------------------------------
   // The interior-cavity wetted set was collected above (Bath -> InternalChannels on the sealed

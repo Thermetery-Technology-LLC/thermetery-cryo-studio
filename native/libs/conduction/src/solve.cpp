@@ -93,6 +93,19 @@ class CpuBackend final : public ConductionBackend {
     if(!adaptive_)adaptive_=std::make_shared<UnavailableAdaptiveExecution>(reason_);
     return adaptive_;
   }
+  // E19 no-cap: the PCG workspace and the assembly topology cache outlive a solve.
+  std::uint64_t retainedHostBytes() const override {
+    std::uint64_t total = asmCache_.retainedBytes();
+    std::lock_guard<std::mutex> lock(solveMutex_);
+    for (const std::vector<double>* v : {&workspace_.x, &workspace_.r, &workspace_.z, &workspace_.p, &workspace_.q})
+      total += static_cast<std::uint64_t>(v->capacity()) * sizeof(double);
+    return total;
+  }
+  void releaseRetained() override {
+    std::lock_guard<std::mutex> lock(solveMutex_);
+    workspace_ = CpuWorkspace{};
+    asmCache_.clear();
+  }
 
  private:
   std::string reason_;  ///< empty when CPU was the requested preference.
@@ -102,7 +115,7 @@ class CpuBackend final : public ConductionBackend {
   // requested width changes, while the mutex guarantees no worker observes a torn lifetime.
   std::unique_ptr<ThreadPool> pool_;
   CpuWorkspace workspace_;
-  std::mutex solveMutex_;
+  mutable std::mutex solveMutex_;
   AssemblyCache asmCache_;  ///< topology reuse across this backend's solves (byte-neutral).
   std::shared_ptr<adaptive::DiffusionExecutionBackend> adaptive_;
 };
