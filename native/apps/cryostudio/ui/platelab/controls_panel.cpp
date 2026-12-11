@@ -14,18 +14,22 @@
 
 #include <imgui.h>
 
+#include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 
 #include "cryo/app/plate_geometry.hpp"
 #include "cryo/app/plate_material.hpp"
 #include "cryo/app/units.hpp"
-#include "cryo/plate/voxelize.hpp"  // D-V4-2: MAX_TOTAL_CELLS / MAX_STRUCTURAL_CELLS (app links cryo_plate)
+#include "cryo/plate/voxelize.hpp"  // D-V4-2: MAX_STRUCTURAL_CELLS (app links cryo_plate)
 #include "cryo/types.hpp"
+#include "port_placement_model.hpp"  // E18 2B.5: the port check, PortEnd, the lock tooltip
 
 namespace cryostudio::ui {
 
@@ -74,6 +78,95 @@ bool chargeInverseArmed(const cryo::app::AppState& st) {
   return flooded.has_value() && flooded->chargeInverse.has_value();
 }
 
+// E18 2B.5: one port's typed fields (plate-local mm): box min / max x, y, z, or an old file's
+// sphere centre x, y, z and radius. Each committed value goes through withPortField into
+// intent.ports, which marks the frame's document transaction; a refused value changes and marks
+// nothing and its reason shows under the fields. `locked` (the generator lock) disables every
+// field with the Detach tooltip.
+void drawPortFields(cryo::app::AppState& st, PlateLabUiState& ui, PlateControlIntent& intent,
+                    PortEnd end, const std::optional<cryo::PortRegion>& port, bool locked) {
+  const bool inlet = end == PortEnd::Inlet;
+  mutedText(inlet ? "inlet" : "outlet");
+  if (!port) {
+    ImGui::SameLine();
+    ImGui::TextWrapped("%s", portReadout(port).c_str());
+    return;
+  }
+  const char* title = locked ? kPortGeneratorLockTooltip : nullptr;
+  struct Field {
+    const char* id;
+    double metres;
+    PortField field;
+  };
+  const auto row = [&](const char* label, const std::array<Field, 3>& fields) {
+    mutedText(label);
+    ImGui::SameLine();
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float widthPx =
+        std::max(1.0f, (ImGui::GetContentRegionAvail().x - 2.0f * spacing) / 3.0f) /
+        cryostudio::ui::uiScale();
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+      if (i > 0) ImGui::SameLine();
+      if (auto v = plateNumberField(ui, fields[i].id, fields[i].metres * 1000.0, 3, std::nullopt,
+                                    std::nullopt, nullptr, locked, widthPx, title)) {
+        const PortFieldEdit edit = withPortField(st, intent, end, fields[i].field, *v);
+        if (edit.rejected) ui.portFieldRejection = portFieldRejection(st, edit);
+        else if (edit.applied) ui.portFieldRejection.reset();
+      }
+    }
+  };
+  if (const auto* box = std::get_if<cryo::PortBox>(&*port)) {
+    row("min x y z mm", {Field{inlet ? "Inlet min x" : "Outlet min x", box->min[0], PortField::MinX},
+                         Field{inlet ? "Inlet min y" : "Outlet min y", box->min[1], PortField::MinY},
+                         Field{inlet ? "Inlet min z" : "Outlet min z", box->min[2], PortField::MinZ}});
+    row("max x y z mm", {Field{inlet ? "Inlet max x" : "Outlet max x", box->max[0], PortField::MaxX},
+                         Field{inlet ? "Inlet max y" : "Outlet max y", box->max[1], PortField::MaxY},
+                         Field{inlet ? "Inlet max z" : "Outlet max z", box->max[2], PortField::MaxZ}});
+    return;
+  }
+  const auto& sphere = std::get<cryo::PortSphere>(*port);
+  row("centre x y z mm",
+      {Field{inlet ? "Inlet centre x" : "Outlet centre x", sphere.center[0], PortField::CentreX},
+       Field{inlet ? "Inlet centre y" : "Outlet centre y", sphere.center[1], PortField::CentreY},
+       Field{inlet ? "Inlet centre z" : "Outlet centre z", sphere.center[2], PortField::CentreZ}});
+  mutedText("radius");
+  ImGui::SameLine();
+  if (auto v = plateNumberField(ui, inlet ? "Inlet radius" : "Outlet radius",
+                                sphere.radius * 1000.0, 3, std::nullopt, std::nullopt, "mm",
+                                locked, -1.0f, title)) {
+    const PortFieldEdit edit = withPortField(st, intent, end, PortField::Radius, *v);
+    if (edit.rejected) ui.portFieldRejection = portFieldRejection(st, edit);
+    else if (edit.applied) ui.portFieldRejection.reset();
+  }
+}
+
+// E18 2B.5: the port verdict under the port fields. Uniform reads the shell's cached check
+// (refreshed each frame in window_app.cpp) when it describes the ports shown; Adaptive reads the
+// Prepare / check Adaptive report. Shown only where the check applies: channels on in
+// InternalChannels with both ports set. Run is never blocked by it (D-E18-3).
+void drawPortCheckStatus(const cryo::app::AppState& st, const PlateLabUiState& ui) {
+  const auto& channels = st.plate.channels;
+  if (!portToolsOffered(channels.enabled, st.plate.wettedMode) || !channels.inlet ||
+      !channels.outlet)
+    return;
+  const cryo::DiscretizationMode method =
+      st.plate.discretization ? st.plate.discretization->mode : cryo::DiscretizationMode::Uniform;
+  if (method == cryo::DiscretizationMode::Adaptive) {
+    const bool current = st.plate.preparationInputRevision == st.plateInputRevision;
+    // Prepare checks the ports only when the prepared input carries channels. plateInput() sets
+    // them from effectiveChannelSpec, and every input it reads (a solved cycle included) advances
+    // plateInputRevision, so at the current revision this is what the report was prepared with.
+    const bool portsChecked = st.effectiveChannelSpec().has_value();
+    hintText(adaptivePortStatus(st.plate.preparationReport, current, portsChecked));
+    return;
+  }
+  const PortCheck* check = currentPortCheck(ui.portCheck, channels.inlet, channels.outlet,
+                                            st.plate.wettedMode, channels.enabled, method);
+  if (!check) return;  // edited this frame: the shell's refresh follows before the next frame
+  if (!check->status.empty()) styledWrapped(check->status, check->feeds ? kOk : kWarn);
+  if (!check->previewNote.empty()) hintText(check->previewNote);
+}
+
 // ChannelsCard.tsx — drawn as the "Refrigerant channels" sibling card of drawPlateSimPanel.
 bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
                       PlateControlIntent& intent) {
@@ -89,7 +182,8 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
   // regardless of channels.enabled — so the card shows just that, always visible,
   // instead of the enable-gated march UI. Mirrors ChannelsCard.tsx.
   const ChannelsCardPresentation presentation =
-      channelsCardPresentation(st.plate.wettedMode, channels, hasMesh, hasCycle);
+      channelsCardPresentation(st.plate.wettedMode, channels, hasMesh, hasCycle,
+                               /*generatorActive=*/st.plate.generator.has_value());  // E18 2A.4
   const bool isFlooded = presentation.isFlooded;
   const bool isBath = presentation.isBath;
   const bool enabledAtFrameStart = channels.enabled;
@@ -112,7 +206,7 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
   }
 
   if (isBath) {
-    hintText("Bath cooling is configured in the Plate sim panel above — the per-channel march "
+    hintText("Bath cooling is configured under Simulation setup. The per-channel march "
              "never runs in bath mode.");
   } else if (isFlooded) {
     // ---- Pool source ----
@@ -133,7 +227,7 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
     }
     ImGui::PopID();
     if (presentation.showSourceMissingHint) {
-      hintText("No cycle result yet — run the cycle in Builder, or switch to Manual.");
+      hintText("No cycle result yet. Run the cycle or select Manual.");
     }
 
     if (sourceAtFrameStart == ChannelsSource::Manual) {
@@ -268,7 +362,7 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
       }
       ImGui::PopID();
       if (presentation.showSourceMissingHint) {
-        hintText("No cycle result yet — run the cycle in Builder, or switch to Manual.");
+        hintText("No cycle result yet. Run the cycle or select Manual.");
       }
 
       if (presentation.showTwoPhaseSourceFields) {
@@ -320,14 +414,15 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
       ImGui::PopID();
     }
 
-    // ---- Port regions ----
+    // ---- Port regions (E18 2B.5: typed fields, the port check, the generator lock) ----
     mutedText("Port regions");
-    mutedText("inlet");
-    ImGui::SameLine();
-    ImGui::TextWrapped("%s", portReadout(channels.inlet).c_str());
-    mutedText("outlet");
-    ImGui::SameLine();
-    ImGui::TextWrapped("%s", portReadout(channels.outlet).c_str());
+    // Every port writer below is gated on the presentation; while a 2A generator drives the plate
+    // each disabled writer says why (kPortGeneratorLockTooltip).
+    const bool portsLocked = presentation.generatorActive;
+    dropStalePortFieldRejection(ui.portFieldRejection, st);
+    drawPortFields(st, ui, intent, PortEnd::Inlet, channels.inlet, !presentation.canEditPorts);
+    drawPortFields(st, ui, intent, PortEnd::Outlet, channels.outlet, !presentation.canEditPorts);
+    if (ui.portFieldRejection) warnText(ui.portFieldRejection->message);
 
     const float btnW = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
     if (!presentation.canAutoPropose) ImGui::BeginDisabled();
@@ -336,13 +431,14 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
         if (auto ports = cryo::app::proposePorts((*st.plate.meshBounds)[0],
                                                   (*st.plate.meshBounds)[1])) {
           intent.ports = PlatePortSelection{ports->inlet, ports->outlet};
+          ui.portFieldRejection.reset();
         }
       }
     }
     // AllowWhenDisabled: the web keeps the title tooltip while disabled (N5.2 precedent).
     if (!presentation.canAutoPropose &&
         ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      wrappedTooltip(noPlateTooltip(st));
+      wrappedTooltip(portsLocked ? std::string(kPortGeneratorLockTooltip) : noPlateTooltip(st));
     }
     if (!presentation.canAutoPropose) ImGui::EndDisabled();
     ImGui::SameLine();
@@ -350,6 +446,10 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
     if (clearDisabled) ImGui::BeginDisabled();
     if (ImGui::Button("Clear", ImVec2(btnW, 0.0f))) {
       intent.ports = PlatePortSelection{};
+      ui.portFieldRejection.reset();
+    }
+    if (clearDisabled && portsLocked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      wrappedTooltip(kPortGeneratorLockTooltip);
     }
     if (clearDisabled) ImGui::EndDisabled();
 
@@ -357,6 +457,7 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
     if (presentation.showPortsIncompleteWarning) {
       warnText("Both ports must be set before the per-channel march runs.");
     }
+    drawPortCheckStatus(st, ui);
   }
 
   endCardGroup();
@@ -368,8 +469,59 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
 
 }  // namespace
 
+namespace {
+
+std::string deviceChoiceLabel(const std::vector<cryo::conduction::ConductionDevice>& devices,
+                              const cryo::conduction::ConductionDevice& device) {
+  // A short ordinal comes first so identical board names remain distinct in a narrow inspector.
+  const auto sameName = [&](const auto& candidate) { return candidate.name == device.name; };
+  if (std::count_if(devices.begin(), devices.end(), sameName) == 1) return device.name;
+  const auto it = std::find_if(devices.begin(), devices.end(),
+      [&](const auto& candidate) { return candidate.id == device.id; });
+  const auto ordinal = 1 + std::count_if(devices.begin(), it, sameName);
+  return "GPU " + std::to_string(ordinal) + " · " + device.name;
+}
+
+void drawComputeDevicePicker(std::string& selectedId,
+    std::optional<std::vector<cryo::conduction::ConductionDevice>>& devices) {
+  const bool firstLookup = !devices;
+  if (firstLookup) devices = cryo::conduction::listConductionDevices();
+  const auto selected = std::find_if(devices->begin(), devices->end(),
+      [&](const auto& device) { return device.id == selectedId; });
+  const bool unavailable = !selectedId.empty() && selected == devices->end();
+  const std::string preview = selectedId.empty() ? "Automatic" :
+      unavailable ? "Unavailable GPU" : deviceChoiceLabel(*devices, *selected);
+  mutedText("Compute GPU");
+  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+  if (ImGui::BeginCombo("##computeDevice", preview.c_str())) {
+    // Refresh hot-plugged adapters when the list opens. Never enumerate on each frame.
+    if (!firstLookup && ImGui::IsWindowAppearing()) devices = cryo::conduction::listConductionDevices();
+    if (ImGui::Selectable("Automatic", selectedId.empty())) selectedId.clear();
+    if (selectedId.empty()) ImGui::SetItemDefaultFocus();
+    for (const auto& device : *devices) {
+      ImGui::PushID(device.id.c_str());
+      const auto label = deviceChoiceLabel(*devices, device);
+      if (ImGui::Selectable(label.c_str(), device.id == selectedId)) selectedId = device.id;
+      if (device.id == selectedId) ImGui::SetItemDefaultFocus();
+      ImGui::SetItemTooltip("%s", device.id.c_str());
+      ImGui::PopID();
+    }
+    ImGui::EndCombo();
+  }
+  if (!selectedId.empty()) ImGui::SetItemTooltip("%s", selectedId.c_str());
+  if (!selectedId.empty() && std::none_of(devices->begin(), devices->end(),
+      [&](const auto& device) { return device.id == selectedId; }))
+    warnText("Selected GPU " + selectedId + " is unavailable. The next solve will fall back to CPU.");
+  else if (devices->empty())
+    hintText("No compatible Vulkan compute GPU is available. The next solve will use CPU.");
+}
+
+}  // namespace
+
 void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
-                       const PlateLabActions& actions, bool& plateGpuEngine,
+                       bool& plateGpuEngine,
+                       std::string& computeGpuId,
+                       std::optional<std::vector<cryo::conduction::ConductionDevice>>& computeDevices,
                        int& cpuThreads, const std::string& engineDesc) {
   using cryo::app::PlateMaterialKind;
   using cryo::app::TcoolantMode;
@@ -377,7 +529,6 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   cryo::app::PlateLabState& plate = st.plate;
   beginPlateDraftDomain(ui, PlateDraftDomain::Controls);
   PlateControlIntent controlIntent;
-  bool runRequested = false;
   bool inputChanged = false;
   std::optional<cryo::DiscretizationMode> discretizationMode;
   // E14 (D-E14-24) voxel-size advisor, drained in the epilogue with every other edit.
@@ -478,29 +629,31 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   // ---- Coolant temperature ----
   mutedText("Coolant temperature");
   const bool hasCycleTe = st.cycleResult && st.cycleResult->ok && !st.cycleResult->loops.empty();
-  const double effT = st.effectiveTcoolant();
+  const bool cyclePowerSearch = st.platePowerSearchUsesCycle();
   ImGui::PushID("tcool-fromcycle");
   if (ImGui::RadioButton("##r", plate.tcoolantMode == TcoolantMode::FromCycle)) {
     controlIntent.tcoolantMode = TcoolantMode::FromCycle;
   }
   ImGui::SameLine();
   ImGui::TextUnformatted("from cycle result");
-  if (plate.tcoolantMode == TcoolantMode::FromCycle) {
+  if (plate.tcoolantMode == TcoolantMode::FromCycle && !cyclePowerSearch) {
     ImGui::SameLine();
     ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
-    ImGui::TextUnformatted(cryo::app::fmtT(effT).c_str());
+    ImGui::TextUnformatted(cryo::app::fmtT(st.effectiveTcoolant()).c_str());
     ImGui::PopStyleColor();
   }
   ImGui::PopID();
-  if (plate.tcoolantMode == TcoolantMode::FromCycle && !hasCycleTe) {
-    hintText(
-        "No cycle result yet — run the cycle in Builder, or the manual value below is used as "
-        "fallback.");
-  }
-  if (plate.tcoolantMode == TcoolantMode::FromCycle && hasCycleTe && st.cycleStale) {
-    hintText(
-        "Design changed since the last cycle solve — this temperature is stale; re-run the "
-        "cycle in Builder.");
+  if (plate.tcoolantMode == TcoolantMode::FromCycle && !cyclePowerSearch) {
+    if (!hasCycleTe) {
+      hintText("No cycle result yet. Run the cycle in Builder to replace the manual fallback.");
+    } else if (st.cycleStale) {
+      warnText("The cycle design has changed. Run the cycle in Builder to refresh this temperature.");
+    }
+    if (hasCycleTe && !plate.solveFor.enabled && !plate.channels.enabled &&
+        (plate.wettedMode == WettedMode::InternalChannels || plate.wettedMode == WettedMode::AllExceptBase)) {
+      hintText("A fixed-load plate run holds this temperature at the value from the " +
+               cryo::app::fmtQ(st.cycleResult->loops.front().Qevap) + " cycle operating point.");
+    }
   }
   ImGui::PushID("tcool-manual");
   if (ImGui::RadioButton("##r", plate.tcoolantMode == TcoolantMode::Manual)) {
@@ -972,6 +1125,13 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
                                 std::nullopt,std::nullopt,"K")) {
         policy.temperatureTolerance=*v;inputChanged=true;
       }
+      // E17 1D.8: the optional marking fraction shows 1 when the key is absent.
+      mutedText("Marking fraction");
+      if(auto v=plateNumberField(ui,"Marking fraction",policy.markingFraction.value_or(1.0),6,
+                                1e-6,1.0,"")) {
+        policy.markingFraction=*v;inputChanged=true;
+      }
+      hintText("Cells are marked for refinement above this fraction of the temperature tolerance.");
       hintText("Requested limits; realized cell sizes and thermal resolution are reported separately.");
     }
   }
@@ -984,24 +1144,28 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     mutedText("Voxel size");
     const double voxelMm = cryo::app::toMm(plate.voxelSize);
     // Resolution is hardware/workload policy, not a UI policy. Keep this field unbounded and let
-    // the engine's finite-positive validation plus the authored total/solid-cell caps govern it.
+    // the engine's finite-positive validation, any authored total/solid-cell cap and (E19 no-cap)
+    // the run's memory admission govern it.
     if (auto v = plateNumberField(ui, "Voxel size", voxelMm, 6, std::nullopt,
                                   std::nullopt, "mm")) {
       plate.voxelSize = cryo::app::fromMm(*v);
       inputChanged = true;
     }
+    // E17 1D.9: no fixed-size slowness caution (it warned on the Waterblock template's own 0.25 mm,
+    // which solves in about 2 s). The grid line and its cap note below carry the cost.
     if (!std::isfinite(voxelMm) || voxelMm <= 0.0)
       warnText("Voxel size must be greater than 0 mm.");
-    else if (voxelMm < 0.5)
-      warnText("Voxels under 0.5 mm can make the solve very slow.");
     if (const std::optional<double> cellEstimate =
             estimateGridCells(plate.meshBounds, plate.voxelSize)) {
       std::string note = "grid ≈ " + formatGridCells(*cellEstimate) + " cells";
-      // D-V4-2/D-V4-7: the note reflects the ACTIVE caps (overrides or the 2.5M/600k defaults).
+      // D-V4-2/D-V4-7: the note reflects the ACTIVE caps (the design's keys; E19 no-cap: else none).
       if (const std::optional<std::string> cap = gridCellCapNote(
-              *cellEstimate, plate.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS),
-              plate.maxSolidCells.value_or(cryo::plate::MAX_SOLID_CELLS)))
+              *cellEstimate, plate.maxTotalCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS),
+              plate.maxSolidCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS)))
         note += *cap;
+      // E19 no-cap: the estimate against this machine's per-run memory budget.
+      if (const std::optional<std::string> memory = gridMemoryNote(*cellEstimate, st.hostMemoryBudget))
+        note += *memory;
       hintText(note);
     }
 
@@ -1019,6 +1183,7 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
         warnText(advisor.question);
         hintText(advisor.detail);
         hintText(advisor.projection);
+        if (advisor.limitLine.has_value()) warnText(*advisor.limitLine);
         if (advisor.capLine.has_value()) warnText(*advisor.capLine);
         ImGui::PushID("voxel-advisor");
         if (ImGui::SmallButton(advisor.applyLabel.c_str()))
@@ -1035,38 +1200,42 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     }
   }
 
-  // ---- Grid cell cap (D-V4-2, mirror of ControlsPanel.tsx) ----
-  {
+  // ---- Grid cell cap (D-V4-2) ----
+  // E19 no-cap: there is no default cap. The field is drawn only for a design that carries the
+  // key (a web v5 file, or a design saved with a cap), and "Remove cap" drops the key in the
+  // panel's one edit transaction (inputChanged), so it is one undoable edit. No UI adds a cap.
+  if (plate.maxTotalCells.has_value()) {
     mutedText("Grid cell cap");
-    const int64_t activeCellCap = plate.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS);
     // The NATIVE field clamps only at the STRUCTURAL ceiling — deliberately higher than the web
     // field's 8M clamp (the recorded same-field-different-clamp divergence). Floor on commit.
-    if (auto v = plateNumberField(ui, "Grid cell cap", static_cast<double>(activeCellCap), 0, 1.0,
+    if (auto v = plateNumberField(ui, "Grid cell cap", static_cast<double>(*plate.maxTotalCells), 0, 1.0,
                                   static_cast<double>(cryo::plate::MAX_STRUCTURAL_CELLS), "")) {
       plate.maxTotalCells = static_cast<int64_t>(std::floor(*v));
       inputChanged = true;
     }
-    hintText("Solver working set is about 64 B per cell.");
-    hintText("≈ " + formatCellMemory(static_cast<double>(activeCellCap)) + " at this cap");
-    // D-V4-7: the old solid-cell-solve-limit disclosure hint is now FALSE (the Solid cell cap field
-    // below lifts that limit) — removed from both engines + the manifest; the two cap fields' own
-    // helper copy carries the story.
-    hintText("The GPU backend pairs well with large grids.");
+    if (ImGui::SmallButton("Remove cap##grid")) {
+      plate.maxTotalCells.reset();
+      inputChanged = true;
+    }
+    hintText("Set by this design. Runs over it are refused; remove it to run without a cap.");
   }
 
-  // ---- Solid cell cap (D-V4-7, mirror of ControlsPanel.tsx) ----
-  {
+  // ---- Solid cell cap (D-V4-7) ----
+  // E19 no-cap: as the Grid cell cap, drawn only for a design that carries the key.
+  if (plate.maxSolidCells.has_value()) {
     mutedText("Solid cell cap");
-    const int64_t activeSolidCap = plate.maxSolidCells.value_or(cryo::plate::MAX_SOLID_CELLS);
     // The NATIVE field clamps only at the STRUCTURAL ceiling — deliberately higher than the web
     // field's 2M clamp (the recorded same-field-different-clamp divergence). Floor on commit.
-    if (auto v = plateNumberField(ui, "Solid cell cap", static_cast<double>(activeSolidCap), 0, 1.0,
+    if (auto v = plateNumberField(ui, "Solid cell cap", static_cast<double>(*plate.maxSolidCells), 0, 1.0,
                                   static_cast<double>(cryo::plate::MAX_STRUCTURAL_CELLS), "")) {
       plate.maxSolidCells = static_cast<int64_t>(std::floor(*v));
       inputChanged = true;
     }
-    hintText("Solid cells are the linear solver's unknowns.");
-    hintText("The GPU backend handles large solid counts best.");
+    if (ImGui::SmallButton("Remove cap##solid")) {
+      plate.maxSolidCells.reset();
+      inputChanged = true;
+    }
+    hintText("Set by this design. Runs over it are refused; remove it to run without a cap.");
   }
 
   }  // Uniform/manual resolution controls
@@ -1083,12 +1252,10 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     ImGui::BeginDisabled(!discretization.canSolve);
     bool gpu = plateGpuEngine;
     if (checkboxLine("plate-gpu-engine", "GPU (Vulkan f64)", gpu) && discretization.canSolve) plateGpuEngine = gpu;
+    if (plateGpuEngine) drawComputeDevicePicker(computeGpuId, computeDevices);
     ImGui::EndDisabled();
     if(uniformBackend) {
-      hintText("Applies from the next Uniform solve. Needs a float64-capable GPU; falls back to CPU "
-               "with a note otherwise.");
-      hintText("GPU solves are deterministic per device; the CPU engine stays the "
-               "byte-reproducible reference.");
+      if (plateGpuEngine) hintText("Applies to the next solve. GPU results are deterministic per device.");
     } else if(discretization.canSolve) {
       hintText("GPU accelerates the Adaptive linear solve. Geometry and matrix preparation run on CPU.");
       hintText("A GPU failure retries the same Adaptive problem on CPU and is reported with the result.");
@@ -1102,8 +1269,8 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     ImGui::EndDisabled();
     if(uniformBackend) {
       hintText("0 = automatic. Applies from the next Uniform solve, including CPU fallback.");
-      if (!engineDesc.empty()) hintText("Engine used: " + engineDesc);
     } else if(discretization.canSolve) hintText("Uniform CPU thread preference is retained.");
+    if (!engineDesc.empty()) hintText("Solver backend: " + engineDesc);
   }
 
   // ---- E5γ Solve for power (mirror of ControlsPanel.tsx) ----
@@ -1140,10 +1307,14 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
         inputChanged = true;
       }
     }
-    hintText("Solve for the allowable power of a designated source under a "
-             "junction-temperature limit.");
-
     if (sf.enabled) {
+      if (auto blocker = st.platePowerSearchBlocker())
+        warnText(*blocker);
+      else if (st.platePowerSearchUsesCycle())
+        hintText("The cycle is solved at each trial heat load. Refrigeration capacity can limit "
+                 "power before the junction reaches its target.");
+      else
+        hintText("Plate-only power uses the supplied cooling conditions.");
       if (!labels.empty()) {
         mutedText("Designated source");
         ImGui::PushID("solvefor-src");
@@ -1172,39 +1343,12 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
       } else {
         warnText("Label a heat source to designate it as the solve-for source.");
       }
-    }
-  }
-
-  // ---- Run button + progress ----
-  {
-    const bool canRun = discretization.canSolve && plate.mesh != nullptr &&
-                        st.workerStatus() == cryo::app::WorkerStatus::Ready && !plate.running;
-    if (!canRun) ImGui::BeginDisabled();
-    if (ImGui::Button(plate.preparing ? "Preparing…" : plate.running ? "Solving…" : "Run plate sim",
-                      ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
-      runRequested = true;
-    }
-    if (!plate.mesh && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      wrappedTooltip(noPlateTooltip(st));
-    }
-    if (!canRun) ImGui::EndDisabled();
-
-    if (plate.running) {
-      const std::optional<double> pct =
-          plate.progress.has_value() ? plate.progress->pct : std::nullopt;
-      const float frac = pct.has_value() ? static_cast<float>(*pct / 100.0)
-                                         : static_cast<float>(-1.0 * ImGui::GetTime());
-      ImGui::ProgressBar(frac, ImVec2(-1.0f, 0.0f), "");
-      std::string line = plate.progress.has_value() ? plate.progress->note : std::string("working");
-      if (pct.has_value()) line += " — " + cryo::app::fmt(*pct, 0) + "%";
-      hintText(line);
+    } else {
+      hintText("Find the power a heat source can dissipate within its junction-temperature limit.");
     }
   }
 
   endCardGroup();
-  ImGui::Dummy(ImVec2(0.0f, 10.0f * cryostudio::ui::uiScale()));
-
-  inputChanged = drawChannelsCard(st, ui, controlIntent) || inputChanged;
   endPlateDraftDomain(ui, PlateDraftDomain::Controls);
 
   // E14 (D-E14-24): accepting the offer is ONE ordinary store edit — the same write the voxel
@@ -1229,7 +1373,50 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   if (voxelAdvisorDismiss) ui.voxelAdvisorDismissedRevision = st.plateInputRevision;
   if (transition.structureChanged || methodChanged)
     invalidatePlateDraftDomain(ui, PlateDraftDomain::Controls);
-  if (runRequested) actions.runPlate();
+}
+
+void drawPlateChannelsPanel(cryo::app::AppState& st, PlateLabUiState& ui) {
+  beginPlateDraftDomain(ui, PlateDraftDomain::Controls);
+  PlateControlIntent intent;
+  const bool changed = drawChannelsCard(st, ui, intent);
+  endPlateDraftDomain(ui, PlateDraftDomain::Controls);
+  const auto transition = reducePlateControlIntent(plateControlSnapshot(st.plate), intent);
+  if (transition.changed) applyPlateControlSnapshot(st.plate, transition.next);
+  if (changed || transition.changed) st.markPlateInputChanged();
+  if (transition.structureChanged) invalidatePlateDraftDomain(ui, PlateDraftDomain::Controls);
+}
+
+bool drawPlatePortPanel(cryo::app::AppState& st, PlateLabUiState& ui, PortEnd end) {
+  auto& plate = st.plate;
+  const bool inlet = end == PortEnd::Inlet;
+  const bool offered = portToolsOffered(plate.channels.enabled, plate.wettedMode);
+  const bool generated = plate.generator.has_value();
+  ImGui::SeparatorText(inlet ? "Inlet port" : "Outlet port");
+  if (!offered) {
+    hintText("Enable internal channels to assign ports.");
+    return false;
+  }
+  const auto& port = inlet ? plate.channels.inlet : plate.channels.outlet;
+  if (generated) hintText(kPortGeneratorLockTooltip);
+  if (!port) hintText(plate.mesh ? "No port assigned. Pick a face above a channel to place one."
+                                  : "No port assigned. Add plate geometry to place one.");
+  ImGui::BeginDisabled(generated || !plate.mesh);
+  const bool place = ImGui::Button(inlet ? "Place inlet" : "Place outlet");
+  ImGui::EndDisabled();
+
+  beginPlateDraftDomain(ui, PlateDraftDomain::Controls);
+  PlateControlIntent intent;
+  dropStalePortFieldRejection(ui.portFieldRejection, st);
+  drawPortFields(st, ui, intent, end, port, generated);
+  if (ui.portFieldRejection) warnText(ui.portFieldRejection->message);
+  endPlateDraftDomain(ui, PlateDraftDomain::Controls);
+  const auto transition = reducePlateControlIntent(plateControlSnapshot(plate), intent);
+  if (transition.changed) {
+    applyPlateControlSnapshot(plate, transition.next);
+    st.markPlateInputChanged();
+  }
+  drawPortCheckStatus(st, ui);
+  return place;
 }
 
 }  // namespace cryostudio::ui

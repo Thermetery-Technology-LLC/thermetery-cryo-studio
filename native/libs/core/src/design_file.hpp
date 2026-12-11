@@ -94,9 +94,9 @@ class DesignFile {
     /// E13/P0 (D-E13-9): source bodies + interfaces — MODELED plate-section arrays (empty ⇒ none).
     std::vector<SourceBodySpec> sourceBodies;
     std::vector<InterfaceSpec> interfaces;
-    /// D-V4-2: grid-cell cap override — a MODELED optional (absent ⇒ engine default 2.5M).
+    /// D-V4-2: grid-cell cap — a MODELED optional (absent ⇒ no cap since E19 no-cap).
     std::optional<int64_t> maxTotalCells;
-    /// D-V4-7: solid-cell cap override — a MODELED optional (absent ⇒ engine default 600k).
+    /// D-V4-7: solid-cell cap — a MODELED optional (absent ⇒ no cap since E19 no-cap).
     std::optional<int64_t> maxSolidCells;
     std::optional<std::string> meshName;
   };

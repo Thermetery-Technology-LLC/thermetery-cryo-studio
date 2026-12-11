@@ -358,9 +358,9 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
     out.warnings = std::move(warnings);
     return out;
   }
-  // D-V4-2: effective total-cell cap (nullopt ⇒ 2.5M default, byte-identical). Refuse a cap above
+  // D-V4-2: effective total-cell cap (nullopt ⇒ MAX_STRUCTURAL_CELLS, E19 no-cap). Refuse a cap above
   // the structural ceiling — index arithmetic would overflow (mirror of the TS voxelize).
-  const int64_t cap = maxTotalCells.value_or(MAX_TOTAL_CELLS);
+  const int64_t cap = maxTotalCells.value_or(MAX_STRUCTURAL_CELLS);
   if (cap > MAX_STRUCTURAL_CELLS) {
     warnings.push_back(
         {"GRID_CAP_UNSUPPORTED", cryo::WarningSeverity::Critical, "Grid cell cap exceeds structural limit"});
@@ -370,10 +370,10 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
     out.warnings = std::move(warnings);
     return out;
   }
-  // D-V4-7: effective solid-cell cap (nullopt ⇒ 600k default, byte-identical). Refuse a cap above
+  // D-V4-7: effective solid-cell cap (nullopt ⇒ MAX_STRUCTURAL_CELLS, E19 no-cap). Refuse a cap above
   // the structural ceiling identically to maxTotalCells — the EXISTING GRID_CAP_UNSUPPORTED code
   // (mirror of the TS voxelize; the message names the solid cap it rejected, code-only for parity).
-  const int64_t solidCap = maxSolidCells.value_or(MAX_SOLID_CELLS);
+  const int64_t solidCap = maxSolidCells.value_or(MAX_STRUCTURAL_CELLS);
   if (solidCap > MAX_STRUCTURAL_CELLS) {
     warnings.push_back(
         {"GRID_CAP_UNSUPPORTED", cryo::WarningSeverity::Critical, "Solid cell cap exceeds structural limit"});
@@ -426,7 +426,7 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
   if (parityColumns > 0) {
     warnings.push_back({"MESH_PARITY", cryo::WarningSeverity::Warning, "mesh may not be watertight"});
   }
-  // D-V4-7: gate on the EFFECTIVE solid cap (absent ⇒ MAX_SOLID_CELLS, byte-identical).
+  // D-V4-7: gate on the EFFECTIVE solid cap (absent ⇒ MAX_STRUCTURAL_CELLS, E19 no-cap).
   if (solidCount > solidCap) {
     warnings.push_back({"TOO_MANY_SOLID_CELLS", cryo::WarningSeverity::Critical, "Too many solid voxels"});
     VoxelizeOutcome out;
@@ -501,7 +501,8 @@ bool ihsLandingContained(int64_t nx, int64_t ny, double dx, double rx, double ry
 
 AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec& ihs,
                               std::optional<int64_t> maxTotalCells,
-                              std::optional<int64_t> maxSolidCells) {
+                              std::optional<int64_t> maxSolidCells,
+                              std::optional<int64_t> admissionTotalCells) {
   AugmentedGrid out;
   const int64_t nx = grid.nx, ny = grid.ny, nz = grid.nz;
   const double dx = grid.dx;
@@ -517,8 +518,13 @@ AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec&
   const int64_t nz2 = nz + addedLayers;
   const int64_t nxny = nx * ny;
   if (boundedGridProduct(nx, ny, nz2) >
-      std::min(maxTotalCells.value_or(MAX_TOTAL_CELLS), MAX_STRUCTURAL_CELLS)) {
+      std::min(maxTotalCells.value_or(MAX_STRUCTURAL_CELLS), MAX_STRUCTURAL_CELLS)) {
     out.capExceeded = true;
+    return out;
+  }
+  // E19 no-cap: the memory admission, after the caps and before the mask is allocated.
+  if (admissionTotalCells && boundedGridProduct(nx, ny, nz2) > *admissionTotalCells) {
+    out.memoryRefusedTotal = boundedGridProduct(nx, ny, nz2);
     return out;
   }
   std::vector<uint8_t> solid2(static_cast<std::size_t>(nxny) * static_cast<std::size_t>(nz2), 0);
@@ -549,7 +555,7 @@ AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec&
   out.grid.solid = std::move(solid2);
   out.addedLayers = addedLayers;
   out.capExceeded = std::count(out.grid.solid.begin(), out.grid.solid.end(), uint8_t{1}) >
-                    maxSolidCells.value_or(MAX_SOLID_CELLS);
+                    maxSolidCells.value_or(MAX_STRUCTURAL_CELLS);
   return out;
 }
 
@@ -570,7 +576,8 @@ namespace {
 BodyAugmentation augmentComponentBodies(
     const VoxelGrid& grid, const std::vector<const cryo::SourceBodySpec*>& bodies,
     const std::vector<std::optional<cryo::TriangleMesh>>& components,
-    std::optional<int64_t> maxTotalCells, std::optional<int64_t> maxSolidCells) {
+    std::optional<int64_t> maxTotalCells, std::optional<int64_t> maxSolidCells,
+    std::optional<int64_t> admissionTotalCells) {
   BodyAugmentation out;
   out.placements.resize(bodies.size());
   const int64_t nx = grid.nx, ny = grid.ny, nxny = nx * ny;
@@ -630,8 +637,13 @@ BodyAugmentation augmentComponentBodies(
   }
   const int64_t nz = static_cast<int64_t>(grid.nz) + below + above;
   const int64_t total = boundedGridProduct(nx, ny, nz);
-  if (total > std::min(maxTotalCells.value_or(MAX_TOTAL_CELLS), MAX_STRUCTURAL_CELLS)) {
+  if (total > std::min(maxTotalCells.value_or(MAX_STRUCTURAL_CELLS), MAX_STRUCTURAL_CELLS)) {
     out.capExceeded = true;
+    return out;
+  }
+  // E19 no-cap: the memory admission, after the caps and before the mask is allocated.
+  if (admissionTotalCells && total > *admissionTotalCells) {
+    out.memoryRefusedTotal = total;
     return out;
   }
   out.grid = grid;
@@ -643,10 +655,17 @@ BodyAugmentation augmentComponentBodies(
   std::copy(grid.solid.begin(), grid.solid.end(), out.grid.solid.begin() + shift);
   const std::vector<uint8_t> plateMask = out.grid.solid;
   for (std::size_t n = 0; n < boxes.size(); ++n) {
-    BodyAugmentation analytic = augmentGridForBodies(grid, {boxes[n]}, {}, maxTotalCells, maxSolidCells);
+    BodyAugmentation analytic =
+        augmentGridForBodies(grid, {boxes[n]}, {}, maxTotalCells, maxSolidCells, admissionTotalCells);
     if (analytic.capExceeded) {
       out.capExceeded = true;
       return out;
+    }
+    if (analytic.memoryRefusedTotal) {  // a box's grid is never taller than this one; kept whole
+      BodyAugmentation refused;
+      refused.placements.resize(bodies.size());
+      refused.memoryRefusedTotal = analytic.memoryRefusedTotal;
+      return refused;
     }
     const int64_t delta = (below - analytic.addedLayers) * nxny;
     BodyPlacement pl = std::move(analytic.placements[0]);
@@ -740,7 +759,7 @@ BodyAugmentation augmentComponentBodies(
                                           bounds[b].max[2] - out.grid.origin[2]};
   }
   const int64_t solidCount = std::count(out.grid.solid.begin(), out.grid.solid.end(), uint8_t{1});
-  out.capExceeded = solidCount > maxSolidCells.value_or(MAX_SOLID_CELLS);
+  out.capExceeded = solidCount > maxSolidCells.value_or(MAX_STRUCTURAL_CELLS);
   return out;
 }
 
@@ -749,10 +768,12 @@ BodyAugmentation augmentComponentBodies(
 BodyAugmentation augmentGridForBodies(
     const VoxelGrid& grid, const std::vector<const cryo::SourceBodySpec*>& bodies,
     const std::vector<std::optional<cryo::TriangleMesh>>& components,
-    std::optional<int64_t> maxTotalCells, std::optional<int64_t> maxSolidCells) {
+    std::optional<int64_t> maxTotalCells, std::optional<int64_t> maxSolidCells,
+    std::optional<int64_t> admissionTotalCells) {
   if (std::any_of(bodies.begin(), bodies.end(),
                   [](const cryo::SourceBodySpec* b) { return b->component.has_value(); }))
-    return augmentComponentBodies(grid, bodies, components, maxTotalCells, maxSolidCells);
+    return augmentComponentBodies(grid, bodies, components, maxTotalCells, maxSolidCells,
+                                  admissionTotalCells);
   const int64_t nx = grid.nx, ny = grid.ny, nz = grid.nz;
   const double dx = grid.dx;
   const int64_t nxny = nx * ny;
@@ -772,8 +793,13 @@ BodyAugmentation augmentGridForBodies(
   }
   const int64_t nz2 = nz + addedLayers;
   if (boundedGridProduct(nx, ny, nz2) >
-                     std::min(maxTotalCells.value_or(MAX_TOTAL_CELLS), MAX_STRUCTURAL_CELLS)) {
+                     std::min(maxTotalCells.value_or(MAX_STRUCTURAL_CELLS), MAX_STRUCTURAL_CELLS)) {
     out.capExceeded = true;
+    return out;
+  }
+  // E19 no-cap: the memory admission, after the caps and before the mask is allocated.
+  if (admissionTotalCells && boundedGridProduct(nx, ny, nz2) > *admissionTotalCells) {
+    out.memoryRefusedTotal = boundedGridProduct(nx, ny, nz2);
     return out;
   }
   std::vector<uint8_t> solid2(static_cast<std::size_t>(nxny) * static_cast<std::size_t>(nz2), 0);
@@ -863,7 +889,7 @@ BodyAugmentation augmentGridForBodies(
   out.grid.solid = std::move(solid2);
   out.addedLayers = addedLayers;
   out.capExceeded = std::count(out.grid.solid.begin(), out.grid.solid.end(), uint8_t{1}) >
-                    maxSolidCells.value_or(MAX_SOLID_CELLS);
+                    maxSolidCells.value_or(MAX_STRUCTURAL_CELLS);
   return out;
 }
 

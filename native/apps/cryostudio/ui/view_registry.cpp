@@ -6,12 +6,12 @@
 namespace cryostudio::ui {
 
 const std::array<ViewDescriptor, 4>& viewRegistry() {
-  // TopBar.tsx/viewRegistry.ts order and labels, byte-verbatim.
+  // The persisted dock titles and serialized workspace keys outlive display-label changes.
   static constexpr std::array<ViewDescriptor, 4> kViews{{
       {cryo::app::AppView::Builder, "builder", "Builder", "Builder"},
       {cryo::app::AppView::Workshop, "workshop", "Workshop", "Workshop"},
       {cryo::app::AppView::Platelab, "platelab", "Plate Lab", "Plate Lab"},
-      {cryo::app::AppView::Results, "results", "Results", "Results"},
+      {cryo::app::AppView::Results, "results", "Cycle results", "Results"},
   }};
   return kViews;
 }

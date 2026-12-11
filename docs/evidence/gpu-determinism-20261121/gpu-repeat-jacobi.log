@@ -1,0 +1,61 @@
+UpdateCTestConfiguration  from :C:/Users/Administrator.COPEGE/cryo-multicore-audit/e17-e18-current/native/build/dev-w64devkit-full/DartConfiguration.tcl
+Test project C:/Users/Administrator.COPEGE/cryo-multicore-audit/e17-e18-current/native/build/dev-w64devkit-full
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 120
+    Start 120: gpu::plate_couple_parity
+
+120: Test command: C:\Users\Administrator.COPEGE\cryo-multicore-audit\e17-e18-current\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+120: Working Directory: C:/Users/Administrator.COPEGE/cryo-multicore-audit/e17-e18-current/native/build/dev-w64devkit-full/libs/plate
+120: Environment variables: 
+120:  CRYO_VALIDATION_DIR=C:/Users/Administrator.COPEGE/cryo-multicore-audit/e17-e18-current/native/../validation
+120: Test timeout computed to be: 10000000
+120: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA GeForce RTX 5080 [precond=jacobi] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+120:   couple-sample-plate-r134a        |dT|inf=1.116e-04 K  dutyRel=1.105e-05  mdotRel=6.367e-06  dPRel=3.185e-06  outer(gpu=12,cpu=12)  headroom=8.957x
+120:   couple-sample-plate-synthetic    |dT|inf=2.474e-04 K  dutyRel=3.636e-06  mdotRel=3.097e-05  dPRel=2.427e-05  outer(gpu=11,cpu=11)  headroom=4.042x
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=400/400
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=350/350
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=300/300
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=300/300
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=300/300
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=250/250
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=250/250
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=250/250
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=250/250
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=200/200
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=200/200
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=200/200
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=150/150
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=400/400
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=350/350
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=300/300
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=300/300
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=300/300
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=250/250
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=250/250
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=250/250
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=250/250
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=200/200
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=200/200
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=200/200
+120: IDENTICAL INPUT: equal=1 delta=0 iterations=150/150
+120: GPU repeat: ok=1/1 changed=44800/230400 maxDelta=0 outer=12/12 duty=199.99899250745918/199.99899250745918
+120: GPU fresh: deltaFirst=0 deltaSecond=0 ok=1
+120:   0.5mm-synthetic (MG-ENGAGED)     |dT|inf=2.093e-04 K  dutyRel=1.536e-06  mdotRel=6.113e-06  dPRel=1.612e-05  outer(gpu=12,cpu=12)  headroom=4.778x
+120: perf 0.5mm (230k cells): GPU 3.09 s, CPU 4.08 s (gate: GPU <=25s, GPU not slower)
+1/1 Test #120: gpu::plate_couple_parity .........   Passed   17.79 sec
+
+The following tests passed:
+	gpu::plate_couple_parity
+
+100% tests passed, 0 tests failed out of 1
+
+Label Time Summary:
+gpu      =  17.79 sec*proc (1 test)
+plate    =  17.79 sec*proc (1 test)
+
+Total Test time (real) =  17.80 sec

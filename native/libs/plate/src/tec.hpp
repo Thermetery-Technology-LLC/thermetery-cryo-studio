@@ -152,6 +152,9 @@ class TecFold {
   TecFold(std::vector<TecTrack> tracks, std::vector<cryo::conduction::NeumannSource> nonTecNeumann,
           double omega = TEC_FOLD_OMEGA);
   std::vector<cryo::conduction::NeumannSource> neumannFor(const std::vector<double>* T);
+  const std::vector<double>& depositedWatts() const { return qh_; }
+  bool matchesDepositedHeat(const std::vector<double>& T, const std::vector<double>& watts) const;
+  double appliedPower(const std::vector<double>& watts) const;
   /// TEC_NOT_CONVERGED honesty warnings (one per folded rect), emitted by the base-mode solver when
   /// its outer loop CAPS with the TEC load folded in (D-E7-14; contracts MINOR 3). Mirror of
   /// tec/fold.ts notConvergedWarnings.
@@ -163,7 +166,7 @@ class TecFold {
     std::vector<cryo::SimWarning> warnings;
     double appliedPower{0};
   };
-  FinalizeResult finalize(const std::vector<double>& T);
+  FinalizeResult finalize(const std::vector<double>& T) const;
 
  private:
   std::vector<TecTrack> tracks_;

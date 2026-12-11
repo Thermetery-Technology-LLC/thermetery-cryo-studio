@@ -478,4 +478,35 @@ ResolvePortsResult resolvePorts(const VoxelGrid& grid, const std::vector<uint8_t
   return {fedChannelIds, inletCells, outletCells, warnings};
 }
 
+/** E18 2B.1: a plate-local port region moved into the mesh frame (adds meshMin; radius kept). */
+static cryo::PortRegion shiftPortRegion(const cryo::PortRegion& r,
+                                        const std::array<double, 3>& meshMin) {
+  if (std::holds_alternative<cryo::PortBox>(r)) {
+    cryo::PortBox b = std::get<cryo::PortBox>(r);
+    for (std::size_t a = 0; a < 3; a++) {
+      b.min[a] = b.min[a] + meshMin[a];
+      b.max[a] = b.max[a] + meshMin[a];
+    }
+    return b;
+  }
+  cryo::PortSphere sph = std::get<cryo::PortSphere>(r);
+  for (std::size_t a = 0; a < 3; a++) sph.center[a] = sph.center[a] + meshMin[a];
+  return sph;
+}
+
+ResolveChannelPortsResult resolveChannelPorts(const VoxelGrid& grid, const cryo::PortRegion& inlet,
+                                              const cryo::PortRegion& outlet,
+                                              const std::array<double, 3>& meshMin,
+                                              int64_t addedLayers,
+                                              std::optional<int64_t> plateTopLayer) {
+  const cryo::PortRegion inletMesh = shiftPortRegion(inlet, meshMin);
+  const cryo::PortRegion outletMesh = shiftPortRegion(outlet, meshMin);
+  ResolveChannelPortsResult out;
+  out.cls = classifyVoidsSealed(grid, inletMesh, outletMesh, plateTopLayer);
+  out.labeled = labelComponents(grid, out.cls);
+  out.ports = resolvePorts(grid, out.cls, out.labeled.compId, out.labeled.count, inletMesh,
+                           outletMesh, addedLayers, plateTopLayer);
+  return out;
+}
+
 }  // namespace cryo::plate

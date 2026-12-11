@@ -5,10 +5,12 @@
 #include "cryo/plate/adaptive_resolution.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/stl.hpp"
+#include "cryo/plate/thin_features.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstdio>
 #include <iomanip>
 #include <limits>
 #include <map>
@@ -187,6 +189,276 @@ std::string physicalFingerprint(const AdaptivePlatePreparation& p) {
   }
   std::ostringstream out;out<<"physical-e16-v1-"<<std::hex<<std::setw(16)<<std::setfill('0')<<h;return out.str();
 }
+
+// ---- Spec 2C: thin features against the Adaptive partition ----------------------------------
+// The plate mesh is measured once (thin_features.hpp) and classified against the partition a
+// preparation actually built. A surviving feature is unresolved when the cell widths its probe
+// segment spans, `S = \sum_i \ell_i / h_i`, plus the tolerance term, come to fewer than
+// kMinCellsAcross ([F] ruling 21, amended 2026-11-23); on leaves of one size this is the Uniform
+// rule t + tol < 2h. Midpoint occupancy still identifies lost features. Warnings are appended
+// only after success; refusals keep their text as a prefix. Nothing here feeds the physical
+// model or its fingerprint.
+
+/// Leaves of a complete partition by (level, i, j, k): the dyadic index each leaf carries.
+struct PartitionLeaves {
+  using Key = std::array<uint32_t,4>;
+  static constexpr double parameterRoundoff=16*std::numeric_limits<double>::epsilon();
+  static constexpr double infinity=std::numeric_limits<double>::infinity();
+
+  /// What a probe segment crosses. `cells` is S, accumulated leaf by leaf in ascending order
+  /// along the (canonically oriented) segment. `minSize` is h_min: the smallest leaf crossed over
+  /// a length greater than the measurement tolerance, so a float32 sliver past a leaf face adds
+  /// its tiny share to S but never names the cell size. `anySize` is the smallest leaf crossed
+  /// at all, the readout only when no crossing is longer than the tolerance.
+  struct ProbeSpan {
+    bool crossed{false};
+    double cells{0};
+    double minSize{infinity};
+    double anySize{infinity};
+    double cellSize() const {return std::isfinite(minSize)?minSize:anySize;}
+  };
+
+  const ad::Mesh& mesh;
+  const std::vector<uint8_t>& solid;
+  std::map<Key,size_t> index;
+  uint32_t maxLevel{0};
+  PartitionLeaves(const ad::Mesh& m,const std::vector<uint8_t>& s):mesh(m),solid(s) {
+    for(size_t c=0;c<m.cells.size();++c) {
+      const auto& cell=m.cells[c];
+      index.emplace(Key{cell.level,cell.coordinate[0],cell.coordinate[1],cell.coordinate[2]},c);
+      maxLevel=std::max(maxLevel,cell.level);
+    }
+  }
+  double cellSize(size_t leaf) const {
+    const auto& box=mesh.cells[leaf].bounds;
+    return std::max({box.max[0]-box.min[0],box.max[1]-box.min[1],box.max[2]-box.min[2]});
+  }
+
+  std::optional<ThinFeatureCell> operator()(const Point& p) const {
+    Point fraction{};
+    for(size_t d=0;d<3;++d) {
+      const double span=mesh.domain.max[d]-mesh.domain.min[d];
+      if(!(span>0))return std::nullopt;
+      fraction[d]=(p[d]-mesh.domain.min[d])/span;
+      // A point on the domain's outer face (to rounding) belongs to the boundary leaf.
+      if(!(fraction[d]>=-1e-12 && fraction[d]<=1+1e-12))return std::nullopt;
+    }
+    for(uint32_t level=0;level<=maxLevel;++level) {
+      const double n=std::ldexp(1.0,static_cast<int>(level));
+      Key key{level,0,0,0};
+      for(size_t d=0;d<3;++d)key[d+1]=static_cast<uint32_t>(std::clamp(std::floor(fraction[d]*n),0.0,n-1));
+      const auto found=index.find(key);
+      if(found==index.end())continue;
+      return ThinFeatureCell{cellSize(found->second),solid[found->second]!=0};
+    }
+    return std::nullopt;
+  }
+
+  // Measured endpoints are on the CAD inside the root partition. At each octree node, split
+  // their parameter interval by its three dyadic child planes and visit only the children
+  // traversed for positive length, in ascending parameter order. A probe parallel to a plane
+  // uses the same normalized coordinate and tie convention as point lookup. Intervals caused
+  // only by roundoff at a shared edge/corner do not count. At a leaf the segment adds
+  // (length inside the leaf) / (leaf size) to S. The walk stops once S reaches `stopAt`: the
+  // probe is then resolved whatever else it crosses.
+  void cross(const ThinFeatureProbe& probe,const Key& key,double begin,double end,double length,
+             double tolerance,double stopAt,ProbeSpan& span) const {
+    if(const auto leaf=index.find(key);leaf!=index.end()) {
+      const double h=cellSize(leaf->second);
+      const double inside=(end-begin)*length;
+      span.crossed=true;
+      span.cells+=inside/h;
+      span.anySize=std::min(span.anySize,h);
+      if(inside>tolerance)span.minSize=std::min(span.minSize,h);
+      return;
+    }
+    if(key[0]>=maxLevel)return;
+
+    std::array<double,5> cuts{begin,end,end,end,end};
+    Point splitParameters{};
+    for(size_t d=0;d<3;++d) {
+      const double fraction=std::ldexp(static_cast<double>(key[d+1])+.5,-static_cast<int>(key[0]));
+      const double width=mesh.domain.max[d]-mesh.domain.min[d];
+      if(probe.halfSegment[d]==0) {
+        const double position=(probe.midpoint[d]-mesh.domain.min[d])/width;
+        splitParameters[d]=position>=fraction?-infinity:infinity;
+        continue;
+      }
+      const double plane=mesh.domain.min[d]+width*fraction;
+      splitParameters[d]=(plane-probe.midpoint[d])/probe.halfSegment[d];
+      cuts[d+1]=std::clamp(splitParameters[d],begin,end);
+    }
+    std::sort(cuts.begin(),cuts.end());
+    for(size_t i=1;i<cuts.size() && span.cells<stopAt;++i) {
+      if(cuts[i]-cuts[i-1]<=parameterRoundoff)continue;
+      const double parameter=std::midpoint(cuts[i-1],cuts[i]);
+      Key child{key[0]+1,0,0,0};
+      for(size_t d=0;d<3;++d) {
+        const bool high=probe.halfSegment[d]>=0?parameter>=splitParameters[d]:parameter<splitParameters[d];
+        child[d+1]=2*key[d+1]+static_cast<uint32_t>(high);
+      }
+      cross(probe,child,cuts[i-1],cuts[i],length,tolerance,stopAt,span);
+    }
+  }
+
+  /// The cell widths `given` spans (see ProbeSpan). `stopAt` ends the walk early once S reaches
+  /// it; pass infinity for a full walk (the readout of a lost feature). A segment and its
+  /// reverse are walked in one orientation (first non-zero component of halfSegment positive),
+  /// so both accumulate S in the same order and give the same bits. That bit identity holds
+  /// under exact negation (same midpoint, halfSegment negated); a reverse measured from the
+  /// other face carries its own rounding, and the tolerance term, not bit identity, keeps its
+  /// verdict.
+  ProbeSpan crossedBy(const ThinFeatureProbe& given,double tolerance,double stopAt) const {
+    if(given.halfSegment==Point{})return {};
+    ThinFeatureProbe probe=given;
+    for(const double component:probe.halfSegment) {
+      if(component==0)continue;
+      if(component<0)for(double& c:probe.halfSegment)c=-c;
+      break;
+    }
+    const auto& half=probe.halfSegment;
+    const double length=std::sqrt(half[0]*half[0]+half[1]*half[1]+half[2]*half[2]);
+    if(!(length>0) || !std::isfinite(length))return {};
+    // Clip endpoint roundoff at the outer box before assigning intervals to leaves.
+    double begin=-1,end=1;
+    for(size_t d=0;d<3;++d) {
+      const double middle=probe.midpoint[d],half=probe.halfSegment[d];
+      if(!std::isfinite(middle) || !std::isfinite(half))return {};
+      if(half==0) {
+        if(middle<mesh.domain.min[d] || middle>mesh.domain.max[d])return {};
+        continue;
+      }
+      const double a=(mesh.domain.min[d]-middle)/half;
+      const double b=(mesh.domain.max[d]-middle)/half;
+      begin=std::max(begin,std::min(a,b));
+      end=std::min(end,std::max(a,b));
+    }
+    ProbeSpan span;
+    if(end-begin>parameterRoundoff)cross(probe,Key{},begin,end,length,tolerance,stopAt,span);
+    return span;
+  }
+};
+
+/// Metres as millimetres for message text: the one formatter the Uniform text uses too
+/// (thin_features.hpp; no exponent form, 2C.5b).
+std::string thinMm(double metres,int sigFigs) {return thinFeatureMmText(metres,sigFigs);}
+std::string thinLocation(const Point& p) {return thinFeatureLocationText(p);}
+const char* thinKind(ThinFeatureKind k) {return k==ThinFeatureKind::Wall?"wall":"gap";}
+std::string thinResolves(const ThinFeatureGroup& g) {
+  return thinMm(g.recommendedCellSize,3)+" mm or finer resolves it ("+std::to_string(kMinCellsAcross)+" cells across).";
+}
+
+/// One warning for the thinnest of `groups` (all Lost or all Unresolved, thinnest first).
+SimWarning adaptiveThinWarning(const std::vector<ThinFeatureGroup>& groups,bool lost) {
+  const ThinFeatureGroup& g=groups.front();
+  const std::string kind=thinKind(g.kind);
+  std::string msg=lost?
+      "Thin "+kind+" lost by the adaptive mesh: a "+thinMm(g.thickness,3)+" mm "+kind+" at "+thinLocation(g.location)+
+          (g.kind==ThinFeatureKind::Wall?" is mostly missing from the adaptive mesh":" is mostly filled solid")+
+          " at a cell size of "+thinMm(g.cellSize,3)+" mm.":
+      "Thin "+kind+" under-resolved: a "+thinMm(g.thickness,3)+" mm "+kind+" at "+thinLocation(g.location)+
+          " spans fewer than "+std::to_string(kMinCellsAcross)+" cells at a cell size of "+thinMm(g.cellSize,3)+" mm.";
+  // h is h_min, the smallest leaf the thinnest probe crosses over more than the tolerance. The
+  // maximum cell size, the refinement regions or a coarse pass may set it as well as the
+  // minimum cell size: name the local size only.
+  msg+=" A cell size of "+thinResolves(g);
+  const size_t others=groups.size()-1;
+  if(others>0)
+    msg+=" "+std::to_string(others)+(others==1?" other thin feature is":" other thin features are")+
+        (lost?" also lost":" also under-resolved")+"; the same cell size resolves "+(others==1?"it.":"them.");
+  return {lost?kThinFeatureLostCode:kThinFeatureUnresolvedCode,WarningSeverity::Warning,std::move(msg)};
+}
+
+/// Classify a successful preparation: thinWarnings (at most one per code) and one diagnostic
+/// per warning, located on the thinnest group of its code, with the RefineRegion action.
+void classifyAdaptiveThinFeatures(AdaptivePlatePreparation& p,const ThinFeatureMeasurement& m) {
+  if(m.skipped) {
+    SimWarning w{kThinFeatureCheckSkippedCode,WarningSeverity::Info,
+        "Thin-feature check skipped: the mesh needs more than "+std::to_string(m.triangleTests)+
+        " ray-triangle tests. Walls, fins and gaps under "+std::to_string(kMinCellsAcross)+
+        " cells across are not reported."};
+    AdaptivePreparationDiagnostic diagnostic;diagnostic.code=w.code;diagnostic.message=w.message;
+    diagnostic.severity=w.severity;diagnostic.entityId="plate";
+    p.preparationDiagnostics.push_back(std::move(diagnostic));p.thinWarnings.push_back(std::move(w));
+    return;
+  }
+  if(m.probes.empty())return;
+  const PartitionLeaves leaves(*p.partition,p.solid);
+  // The cell-width sum only changes the under-resolution rule. A fin can still vanish across two
+  // void leaves, so retain the existing midpoint-occupancy and grouping test for loss.
+  auto midpointGroups=classifyThinFeatures(m,[&leaves](const Point& x){return leaves(x);});
+  std::vector<ThinFeatureGroup> lost;
+  std::vector<uint8_t> lostKinds(m.triangleCount,0);
+  const auto kindBit=[](ThinFeatureKind kind){return uint8_t{1}<<static_cast<unsigned>(kind);};
+  for(auto& group:midpointGroups) {
+    if(!group.lost)continue;
+    for(size_t triangle:group.triangles)lostKinds[triangle]|=kindBit(group.kind);
+    lost.push_back(std::move(group));
+  }
+  if(!lost.empty()) {
+    auto& first=lost.front();
+    // The group keeps the first thinnest probe in measurement order. Find the same probe
+    // to report h_min, the smallest leaf it crossed, rather than the leaf at its midpoint.
+    for(const auto& probe:m.probes) {
+      if(probe.kind!=first.kind || probe.thickness!=first.thickness || probe.midpoint!=first.location ||
+          !std::binary_search(first.triangles.begin(),first.triangles.end(),probe.source))continue;
+      const auto span=leaves.crossedBy(probe,m.tolerance,PartitionLeaves::infinity);
+      if(span.crossed)first.cellSize=span.cellSize();
+      break;
+    }
+  }
+  // [F] ruling 21: unresolved when S + tol / h_min < kMinCellsAcross. On leaves of one size h,
+  // S = t / h and this is the Uniform rule t + tol < kMinCellsAcross * h.
+  constexpr double cellsAcross=static_cast<double>(kMinCellsAcross);
+  const auto unresolved=classifyThinFeatureProbes(m,[&](const ThinFeatureProbe& probe)
+      ->std::optional<ThinFeatureCell> {
+    const auto cell=leaves(probe.midpoint);
+    const auto bit=kindBit(probe.kind);
+    if(!cell || ((lostKinds[probe.source]|lostKinds[probe.hit])&bit))return std::nullopt;
+    const auto span=leaves.crossedBy(probe,m.tolerance,cellsAcross);
+    if(!span.crossed || !(span.cells<cellsAcross))return std::nullopt;
+    const double h=span.cellSize();
+    if(!(span.cells+m.tolerance/h<cellsAcross))return std::nullopt;
+    return ThinFeatureCell{h,cell->solid};
+  });
+  // The second pass keeps only the probes under two cell widths, a different denominator. Its
+  // midpoint majority cannot turn a feature into LOST after the original grouping says it survives.
+  for(const bool isLost:{true,false}) {
+    const auto& set=isLost?lost:unresolved;
+    if(set.empty())continue;
+    auto w=adaptiveThinWarning(set,isLost);
+    AdaptivePreparationDiagnostic diagnostic;diagnostic.code=w.code;diagnostic.message=w.message;
+    diagnostic.severity=w.severity;diagnostic.entityId="plate";diagnostic.worldLocation=set.front().location;
+    diagnostic.actions={AdaptivePreparationAction::RefineRegion};
+    p.preparationDiagnostics.push_back(std::move(diagnostic));p.thinWarnings.push_back(std::move(w));
+  }
+}
+
+/// The geometry refusal's suffix: the thin feature nearest the refused region (thinnest first
+/// on a tie, or with no region), kept against the minimum cell size. Empty when none is thin.
+std::string thinRefusalSuffix(const ThinFeatureMeasurement& m,double minCellSize,const std::optional<ad::Box>& region) {
+  if(m.skipped || !positive(minCellSize))return {};
+  const auto groups=classifyThinFeatures(m,[minCellSize](const Point&){return std::optional<ThinFeatureCell>(ThinFeatureCell{minCellSize,true});});
+  if(groups.empty())return {};
+  const auto distance=[&](const Point& x) {
+    double s=0;
+    for(size_t d=0;d<3;++d){const double e=std::max({region->min[d]-x[d],0.0,x[d]-region->max[d]});s+=e*e;}
+    return s;
+  };
+  const ThinFeatureGroup* nearest=&groups.front();
+  if(region) {
+    double best=std::numeric_limits<double>::infinity();
+    for(const auto& g:groups) {
+      double closest=std::numeric_limits<double>::infinity();
+      for(const auto& probe:m.probes)
+        if(probe.kind==g.kind && std::binary_search(g.triangles.begin(),g.triangles.end(),probe.source))
+          closest=std::min(closest,distance(probe.midpoint));
+      if(closest<best){best=closest;nearest=&g;}
+    }
+  }
+  const auto& g=*nearest;
+  return " Nearest thin feature: a "+thinMm(g.thickness,3)+" mm "+thinKind(g.kind)+" at "+thinLocation(g.location)+"; a minimum cell size of "+thinResolves(g);
+}
 } // namespace
 
 std::optional<PlateSourceAttachment> describePlateSourceAttachment(const HeatSourceRect& source,
@@ -218,10 +490,30 @@ std::optional<std::string> adaptivePlateCapabilityIssue(const PlateSimInput& inp
   return std::nullopt;
 }
 
+/// How a preparation gets the plate mesh's thin-feature measurement (spec 2C, step 2C.5b).
+struct ThinFeatureSource {
+  /// The measurement, filled on first use and then shared: the caller's holder, so a simulate's
+  /// later passes reuse what an earlier pass measured.
+  std::shared_ptr<const ThinFeatureMeasurement>& held;
+  /// Where a missing measurement comes from: this cache when given, else measureThinFeatures.
+  ThinFeatureMeasurementCache* cache{nullptr};
+  /// False when the caller discards an E16_GEOMETRY_UNRESOLVED refusal unread (a simulate pass
+  /// that will retry finer): the suffix is then not built, and nothing is measured for it.
+  bool refusalSuffix{true};
+};
+
 static AdaptivePlatePreparation prepareAdaptivePlateImpl(const PlateSimInput& input,
     const AdaptiveDiscretizationPolicy& policy,const std::function<bool()>& cancel,
-    const std::vector<ad::RefinementRegion>& solutionRegions) {
+    const std::vector<ad::RefinementRegion>& solutionRegions,const ThinFeatureSource& thin) {
   AdaptivePlatePreparation p;p.input=input;
+  // Spec 2C: measured on first use only, where its result is written: the classification of a
+  // successful preparation, or the suffix of a geometry refusal about the plate that the caller
+  // keeps. Every earlier refusal, and a cancel, returns before anything is measured (2C.5b).
+  const auto thinFeatures=[&]()->const ThinFeatureMeasurement& {
+    if(!thin.held)thin.held=thin.cache?thin.cache->measure(input.mesh):
+        std::make_shared<const ThinFeatureMeasurement>(measureThinFeatures(input.mesh));
+    return *thin.held;
+  };
   const auto fail=[&](const std::string& code,const std::string& message,const std::string& entity="") {
     p.refusal=refusal(code,message);
     AdaptivePreparationDiagnostic diagnostic;diagnostic.code=code;diagnostic.message=message;
@@ -327,6 +619,15 @@ static AdaptivePlatePreparation prepareAdaptivePlateImpl(const PlateSimInput& in
   if(!g.ok()) {
     std::string message="Adaptive geometry preparation refused.";
     if(!g.diagnostics.empty())message+=" "+g.diagnostics.front().solidId+": "+g.diagnostics.front().message;
+    // The suffix names a feature of the plate mesh, so it is added only when the refusal is about
+    // the plate's own geometry: its diagnostic names the plate, or names no solid while the plate
+    // is the only solid. A refusal that names a source body or the IHS slab, or that cannot be
+    // attributed among several solids, keeps its text unchanged (2C.5b, [F] ruling 18).
+    const bool aboutPlate=g.diagnostics.empty()?solids.size()==1:
+        g.diagnostics.front().solidId=="plate" || (g.diagnostics.front().solidId.empty() && solids.size()==1);
+    if(g.status==GeometryStatus::Unresolved && aboutPlate && thin.refusalSuffix)
+      message+=thinRefusalSuffix(thinFeatures(),policy.minCellSize,
+          g.diagnostics.empty()?std::nullopt:g.diagnostics.front().region);
     fail(g.status==GeometryStatus::BudgetExceeded || g.status==GeometryStatus::AllocationFailed?"E16_RESOURCE_LIMIT":
          g.status==GeometryStatus::Cancelled?"E16_CANCELLED":
          g.status==GeometryStatus::Unresolved?"E16_GEOMETRY_UNRESOLVED":"E16_GEOMETRY_INVALID",message);
@@ -579,18 +880,25 @@ static AdaptivePlatePreparation prepareAdaptivePlateImpl(const PlateSimInput& in
   p.diffusion.limits.maxIterations=static_cast<size_t>(std::max(1,input.maxIterations.value_or(10000)));
   p.diffusion.limits.relativeTolerance=1e-11;p.diffusion.limits.absoluteTolerance=1e-9;
   field->physicalFingerprint=physicalFingerprint(p);p.geometryField=std::move(field);
+  classifyAdaptiveThinFeatures(p,thinFeatures());
   return p;
 }
 
-AdaptivePlatePreparation prepareAdaptivePlate(const PlateSimInput& input,
+static AdaptivePlatePreparation prepareAdaptivePlateGuarded(const PlateSimInput& input,
     const AdaptiveDiscretizationPolicy& policy,const std::function<bool()>& cancel,
-    const std::vector<ad::RefinementRegion>& solutionRegions) {
-  try {return prepareAdaptivePlateImpl(input,policy,cancel,solutionRegions);}
+    const std::vector<ad::RefinementRegion>& solutionRegions,const ThinFeatureSource& thin) {
+  try {return prepareAdaptivePlateImpl(input,policy,cancel,solutionRegions,thin);}
   catch(const std::bad_alloc&) {
     AdaptivePlatePreparation p;p.refusal=refusal("E16_RESOURCE_LIMIT","Adaptive physical preparation allocation failed; no partial model was published.");return p;
   } catch(const std::length_error&) {
     AdaptivePlatePreparation p;p.refusal=refusal("E16_RESOURCE_LIMIT","Adaptive physical preparation exceeded an allocation limit; no partial model was published.");return p;
   }
+}
+
+AdaptivePlatePreparation prepareAdaptivePlate(const PlateSimInput& input,
+    const AdaptiveDiscretizationPolicy& policy,const std::function<bool()>& cancel,
+    const std::vector<ad::RefinementRegion>& solutionRegions,std::shared_ptr<const ThinFeatureMeasurement> thinFeatures) {
+  return prepareAdaptivePlateGuarded(input,policy,cancel,solutionRegions,ThinFeatureSource{thinFeatures,nullptr,true});
 }
 
 PlateSimResult publishAdaptivePlate(const AdaptivePlatePreparation& p,const ad::DiffusionResult& sol) {
@@ -713,6 +1021,7 @@ PlateSimResult publishAdaptivePlate(const AdaptivePlatePreparation& p,const ad::
   if(r.loadPlacements)for(const auto& placement:*r.loadPlacements)
     valid=valid&&std::isfinite(placement.appliedPower)&&std::isfinite(placement.landedArea)&&std::isfinite(placement.fluxDensity);
   if(!valid)return refusal("E16_FIELD_INVALID","Derived adaptive physical observables are not representable; no field was published.");
+  r.warnings.insert(r.warnings.end(),p.thinWarnings.begin(),p.thinWarnings.end()); // spec 2C, success only
   r.adaptive=std::move(field);return r;
 }
 
@@ -742,7 +1051,8 @@ static PlateSimResult retainAdaptiveFailure(std::optional<PlateSimResult>& last,
 static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const std::optional<SatTable>& table,
     const std::function<void(std::optional<double>,const std::string&)>& progress,
     const std::optional<LiquidPropTable>& liquidTable,const std::optional<SupercriticalPropTable>& scTable,
-    const std::function<bool()>& cancel,std::optional<PlateSimResult>& last,conduction::ConductionBackend* backend) {
+    const std::function<bool()>& cancel,std::optional<PlateSimResult>& last,conduction::ConductionBackend* backend,
+    ThinFeatureMeasurementCache* thinFeatureCache,size_t requestLimit) {
   if(!input.discretization || validateDiscretization(*input.discretization) ||
       input.discretization->mode!=DiscretizationMode::Adaptive)
     return refusal("E16_DISCRETIZATION_INVALID","Adaptive execution requires a valid explicit policy.");
@@ -757,8 +1067,12 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
       [&](const auto& source){return policy.minCellSize<policy.maxCellSize && .5*std::min(source.w,source.d)<policy.maxCellSize;}));
   const size_t sealRequests=input.mesh.positions.size()%9==0 &&
       bathSealTarget(input,policy,meshBounds(input.mesh)).has_value()?1:0;
-  const size_t requestCapacity=8192-std::min<size_t>(8192,sourceRequests+sealRequests);
+  const size_t requestCapacity=requestLimit-std::min<size_t>(requestLimit,sourceRequests+sealRequests);
   const auto retainFailure=[&](const PlateSimResult& failure) {return retainAdaptiveFailure(last,failure);};
+  // Spec 2C: the plate mesh is fixed for the whole run, so it is measured at most once. Not here:
+  // the first pass that classifies a preparation or writes a refusal suffix measures, and every
+  // later pass reuses it, so a run refused early or cancelled pays nothing (2C.5b).
+  std::shared_ptr<const ThinFeatureMeasurement> thinFeatures;
   for(uint32_t pass=0;pass<=policy.maxRefinementPasses;++pass) {
     if(cancel && cancel()) {
       if(last)return retainFailure(refusal("E16_CANCELLED","Adaptive refinement cancelled; the last completed level is retained."));
@@ -770,9 +1084,12 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
     for(const auto& [bounds,target]:refinementTargets)
       solutionRegions.push_back({"solution:"+std::to_string(solutionRegions.size()),{bounds.first,bounds.second},std::max(current.minCellSize,target)});
     if(progress)progress(5.0+85.0*pass/(policy.maxRefinementPasses+1),"adaptive geometry and physical assignments");
-    auto prep=prepareAdaptivePlate(input,current,cancel,solutionRegions);
+    // A geometry refusal at a level that can still refine is retried finer and never read.
+    const bool retryFiner=current.minCellSize>policy.minCellSize && pass<policy.maxRefinementPasses;
+    auto prep=prepareAdaptivePlateGuarded(input,current,cancel,solutionRegions,
+        ThinFeatureSource{thinFeatures,thinFeatureCache,!retryFiner});
     if(!prep.ok()) {
-      if(prep.refusal && prep.refusal->warnings.front().code=="E16_GEOMETRY_UNRESOLVED" && current.minCellSize>policy.minCellSize && pass<policy.maxRefinementPasses)continue;
+      if(prep.refusal && prep.refusal->warnings.front().code=="E16_GEOMETRY_UNRESOLVED" && retryFiner)continue;
       if(last)return retainFailure(*prep.refusal);
       return *prep.refusal;
     }
@@ -839,12 +1156,30 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
     std::stable_sort(marks.begin(),marks.end(),[&](size_t a,size_t b){return indicator[a]>indicator[b];});
     level.maxIndicator=indicator.empty()?0:indicator[marks.front()];
     bool requestBudgetExhausted=false;
+    // E17 1D.8: marking may sit below the assessed target (markingFraction,
+    // absent means 1); the levels are still assessed against the tolerance.
+    const double markingThreshold=policy.markingFraction.value_or(1.0)*policy.temperatureTolerance;
+    // E17 1D.12 ([F] rulings 61 (c) and 63): a marked cell that the mesher would not split makes
+    // no request. Its width, a subtraction of two reconstructed faces, can come out a rounding
+    // step above the floor and pass the size test, but a request whose target is the floor then
+    // refines nothing and only used up the budget. Whether it refines is asked of buildMesh's own
+    // test, ad::exceedsTarget, for the solved mesh's domain and the cell's tree level, so the two
+    // agree by construction; no tolerance is chosen here. A target above the floor goes through
+    // untouched. The test is confined to a level built with the floor as its minimum cell, the
+    // level the loop ends on: a tree for the same minimum has the same domain, so the request's
+    // box is that very leaf. A level above the floor has a domain sized for its own minimum, and
+    // there every request is kept as before.
+    const bool floorLevel=current.minCellSize==policy.minCellSize;
+    const auto refinable=[&](size_t c,double target) {
+      return target>policy.minCellSize || !floorLevel ||
+          ad::exceedsTarget(solvedMesh.domain,solvedMesh.cells[c].level,target);
+    };
     for(size_t c:marks) {
-      if(indicator[c]<=policy.temperatureTolerance)break;
+      if(indicator[c]<=markingThreshold)break;
       const auto& box=solvedMesh.cells[c].bounds;double width=0;
       for(size_t d=0;d<3;++d)width=std::max(width,box.max[d]-box.min[d]);
       const double target=std::max(policy.minCellSize,width*.5);
-      if(target<width) {
+      if(target<width && refinable(c,target)) {
         const RegionKey key{box.min,box.max};const auto found=refinementTargets.find(key);
         if(found!=refinementTargets.end())found->second=std::min(found->second,target);
         else {
@@ -863,9 +1198,11 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
     f->resolution=target?AdaptiveResolutionState::TargetMet:AdaptiveResolutionState::BudgetExhausted;
     f->resolutionReason=assessment.reason;
     result.adaptive=std::move(f);
-    if(!target && requestBudgetExhausted)
-      return retainFailure(refusal("E16_RESOURCE_LIMIT","Physical refinement request budget exhausted; all earlier requests and the latest completed level are retained."));
+    // E17 1D.12 ([F] ruling 61 (c)): the floor level ends with its assessment. Requests it could
+    // not store were for a level below the floor, which no pass builds.
     if(target || current.minCellSize==policy.minCellSize)break;
+    if(requestBudgetExhausted)
+      return retainFailure(refusal("E16_RESOURCE_LIMIT","Physical refinement request budget exhausted; all earlier requests and the latest completed level are retained."));
   }
   if(!last)return refusal("E16_GEOMETRY_UNRESOLVED","No complete adaptive level could be prepared within the requested limits.");
   if(last->adaptive->resolution!=AdaptiveResolutionState::TargetMet)
@@ -874,12 +1211,17 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
   return std::move(*last);
 }
 
-PlateSimResult simulateAdaptivePlate(const PlateSimInput& input,const std::optional<SatTable>& table,
+// The level loop's request capacity before the source and seal requests are taken from it. The
+// preparation (physicalRegions) and AdaptiveGeometryLimits::maxPhysicalRegions hold the same 8,192.
+constexpr size_t kAdaptiveRequestLimit=8192;
+
+static PlateSimResult simulateAdaptivePlateLimited(const PlateSimInput& input,const std::optional<SatTable>& table,
     const std::function<void(std::optional<double>,const std::string&)>& progress,
     const std::optional<LiquidPropTable>& liquidTable,const std::optional<SupercriticalPropTable>& scTable,
-    const std::function<bool()>& cancel,conduction::ConductionBackend* backend) {
+    const std::function<bool()>& cancel,conduction::ConductionBackend* backend,
+    ThinFeatureMeasurementCache* thinFeatureCache,size_t requestLimit) {
   std::optional<PlateSimResult> last;
-  try {return simulateAdaptivePlateImpl(input,table,progress,liquidTable,scTable,cancel,last,backend);}
+  try {return simulateAdaptivePlateImpl(input,table,progress,liquidTable,scTable,cancel,last,backend,thinFeatureCache,requestLimit);}
   catch(const std::bad_alloc&) {
     auto failure=refusal("E16_RESOURCE_LIMIT","Adaptive solve allocation failed; any last complete level is retained.");
     if(last)return retainAdaptiveFailure(last,failure);
@@ -890,4 +1232,23 @@ PlateSimResult simulateAdaptivePlate(const PlateSimInput& input,const std::optio
     return failure;
   }
 }
+
+PlateSimResult simulateAdaptivePlate(const PlateSimInput& input,const std::optional<SatTable>& table,
+    const std::function<void(std::optional<double>,const std::string&)>& progress,
+    const std::optional<LiquidPropTable>& liquidTable,const std::optional<SupercriticalPropTable>& scTable,
+    const std::function<bool()>& cancel,conduction::ConductionBackend* backend,
+    ThinFeatureMeasurementCache* thinFeatureCache) {
+  return simulateAdaptivePlateLimited(input,table,progress,liquidTable,scTable,cancel,backend,thinFeatureCache,
+                                      kAdaptiveRequestLimit);
+}
+
+namespace detail {
+// Test seam (E17 1D.12), in no header: the level loop's request limit, which the public entry
+// point fixes at kAdaptiveRequestLimit. Only adaptive_plate_test.cpp declares and calls it, to
+// reach the budget with a small case. It does not raise the two preparation limits of 8,192.
+PlateSimResult simulateAdaptivePlateWithRequestLimit(const PlateSimInput& input,size_t requestLimit);
+PlateSimResult simulateAdaptivePlateWithRequestLimit(const PlateSimInput& input,size_t requestLimit) {
+  return simulateAdaptivePlateLimited(input,std::nullopt,{},std::nullopt,std::nullopt,{},nullptr,nullptr,requestLimit);
+}
+} // namespace detail
 } // namespace cryo::plate

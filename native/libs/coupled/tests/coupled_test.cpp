@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -22,12 +24,14 @@
 #include <vector>
 
 #include "cryo/coupled/coupled.hpp"
+#include "cryo/coupled_htc_version.hpp"
 #include "cryo/coupled/transient_pool.hpp"  // E9/β quasi-static cycle evaluation (D-E9β-6)
 #include "cryo/cycle/cycle.hpp"             // solveSystem (the v0.6 steady anchor)
 #include "cryo/plate/sample.hpp"            // generateSamplePlate (the β march rig)
 #include "cryo/plate/simulate.hpp"          // simulatePlate (the α steady field anchor)
 #include "cryo/plate/solve_for.hpp"         // kSolveForChfResolutionRel (E12 inheritance band)
 #include "cryo/plate/stl.hpp"  // parseSTL / scaleMesh / rotateMesh90 / splitComponents
+#include "cryo/plate/thin_features.hpp"  // 2C.5b: the measurement count and the cache test switch
 #include "cryo/plate/transient.hpp"         // runTransient + PoolDynamics (the β march)
 #include "cryo/props.hpp"      // makeCoolPropBackend
 #include "golden.hpp"          // cryo::testing::{validationRoot, check, exitCode}
@@ -55,6 +59,7 @@ struct CountingDiscretizationProps final : cryo::PropsAPI {
 void checkDiscretizationBeforeCycle() {
   CountingDiscretizationProps props;
   cryo::coupled::CoupledPlateArgs args;
+  args.input.wettedMode = cryo::WettedMode::Bath;  // no cycle-backed bath closure
   cryo::DiscretizationSpec method;
   method.mode = cryo::DiscretizationMode::Adaptive;
   method.adaptive = cryo::AdaptiveDiscretizationPolicy{};
@@ -364,11 +369,68 @@ cryo::PlateSimInput jetPlateInput(double power, const char* solveForLabel, doubl
   return in;
 }
 
+void checkCycleHtcCapacity(cryo::PropsAPI& props) {
+  cryo::coupled::CoupledPlateArgs args;
+  args.cycleSpec = cascadeSpec();
+  auto& input = args.input;
+  input.mesh = cp::generateSamplePlate();
+  input.voxelSize = 0.001;
+  input.material = {"copper", 390};
+  input.hCoolant = 6000;
+  input.Tcoolant = 0;  // No cached cycle result available.
+  input.load.sources = {{.015, .015, .030, .030, 400, "die", 2},
+                        {.002, .003, .008, .008, 20, "other"}};
+  input.solveFor = cryo::SolveForSpec{"die", 358.15};
+  const auto ceiling = cryo::coupled::runCoupledPlate(args, props);
+  ct::check(ceiling.ok && ceiling.solveForResult && ceiling.solveForResult->loop &&
+            ceiling.solveForResult->loop->capacity && ceiling.solveForResult->allowablePower,
+            "Cycle-backed HTC returns a verified die and cold-stage operating point",
+            ceiling.error.value_or(""));
+  if (!ceiling.ok || !ceiling.solveForResult || !ceiling.solveForResult->loop ||
+      !ceiling.solveForResult->loop->capacity || !ceiling.solveForResult->allowablePower) return;
+  const auto& sf = *ceiling.solveForResult;
+  const double duty = *sf.loop->capacity;
+  ct::check(duty > 329 && duty < 331 && sf.bindingConstraint == "loop" &&
+            sf.loop->cycleConverged && std::abs(*sf.allowablePower + 20 - duty) < 1e-8 &&
+            ceiling.provenance && ceiling.provenance->coupledEngineVersion == cryo::COUPLED_HTC_ENGINE_VERSION,
+            "1 hp cascade caps aggregate watts and budgets the other 20 W", std::to_string(duty));
+  auto independentSpec = args.cycleSpec;
+  const auto baseline = cryo::cycle::solveSystem(independentSpec, props);
+  std::get<cryo::EvaporatorImposedLoad>(*independentSpec.loops[0].evaporator).Q = duty;
+  const auto independent = cryo::cycle::solveSystem(independentSpec, props);
+  ct::check(independent.ok && baseline.ok && !independent.loops.empty() && !baseline.loops.empty() &&
+            std::abs(sf.loop->poolTemp - independent.loops[0].Te) < 1e-6 &&
+            std::abs(sf.loop->poolTemp - baseline.loops[0].Te) > 1,
+            "HTC uses the actual DX cycle at final watts and preserves its superheat");
+  auto independentInput = cp::withDesignatedPower(input, 0, *sf.allowablePower);
+  independentInput.solveFor.reset();
+  independentInput.Tcoolant = sf.loop->poolTemp;
+  const auto forward = cp::simulatePlate(independentInput, std::nullopt);
+  ct::check(forward.ok && std::abs(ceiling.Tmax - forward.Tmax) < 1e-7,
+            "accepted field matches a separate forward solve at the updated Te and die watts");
+
+  input.solveFor->maxJunctionTemp = *sf.achievedJunctionTemp - 8;
+  const auto junction = cryo::coupled::runCoupledPlate(args, props);
+  ct::check(junction.ok && junction.solveForResult && junction.solveForResult->loop &&
+            junction.solveForResult->bindingConstraint == "junction" &&
+            junction.solveForResult->allowablePower < sf.allowablePower &&
+            junction.solveForResult->achievedJunctionTemp <= input.solveFor->maxJunctionTemp &&
+            std::abs(junction.solveForResult->loop->poolTemp - sf.loop->poolTemp) > .1,
+            "junction-bound HTC search updates Te while bisecting die power", junction.error.value_or(""));
+  input.load.sources[1].power = 400;
+  const auto overloaded = cryo::coupled::runCoupledPlate(args, props);
+  ct::check(!overloaded.ok && !overloaded.solveForResult && hasWarning(overloaded, "LOOP_CAPACITY_EXCEEDED"),
+            "infeasible other loads cannot publish an allowable die power");
+  input.hAmbient = 10;
+  const auto ambient = cryo::coupled::runCoupledPlate(args, props);
+  ct::check(!ambient.ok && !ambient.solveForResult, "unsupported ambient exchange cannot fall back to fixed cooling");
+}
 }  // namespace
 
 int main() {
   checkDiscretizationBeforeCycle();
   std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  checkCycleHtcCapacity(*props);
   const cryo::TriangleMesh mesh = loadRigMesh();
   ct::check(!mesh.positions.empty(), "coupled: rig mesh imported");
 
@@ -480,6 +542,47 @@ int main() {
     };
     ct::check(cap(r).has_value() && cap(r) == cap(r2) && cap(r) == cap(r3),
               "coupled loop-generous: loop.capacity byte-repeatable across divergent-state solves");
+  }
+
+  // (b2) Step 2C.5b (spec 2C's risks table): one cycle-coupled search measures the plate mesh's thin
+  // features once, through the run's cache, where it measured once per plate solve before. With the
+  // cache forced off (the test switch) every plate solve measures again, and the result, warnings
+  // and field included, is the same bytes. The rig is case (b)'s: cpu-evap.stl at 3 mm, which
+  // carries THIN_FEATURE_LOST and THIN_FEATURE_UNRESOLVED.
+  {
+    namespace dt = cryo::plate::detail;
+    cryo::coupled::CoupledPlateArgs args;
+    args.input = rigInput(mesh, "GPU die", 245, rigSources());
+    args.cycleSpec = singleGenerousSpec();
+    std::uint64_t c0 = dt::thinFeatureMeasurementCount();
+    const cryo::PlateSimResult on = cryo::coupled::runCoupledPlate(args, *props);
+    const std::uint64_t measuredOn = dt::thinFeatureMeasurementCount() - c0;
+    dt::setThinFeatureCacheForTesting(false);
+    c0 = dt::thinFeatureMeasurementCount();
+    const cryo::PlateSimResult off = cryo::coupled::runCoupledPlate(args, *props);
+    const std::uint64_t measuredOff = dt::thinFeatureMeasurementCount() - c0;
+    dt::setThinFeatureCacheForTesting(true);
+    std::printf("coupled 2C.5b: measurements with the cache %llu, without %llu, solves %d\n",
+                static_cast<unsigned long long>(measuredOn), static_cast<unsigned long long>(measuredOff),
+                on.solveForResult.has_value() ? on.solveForResult->solves : -1);
+    ct::check(measuredOn == 1, "coupled 2C.5b: one search measures the plate mesh once",
+              std::to_string(measuredOn));
+    ct::check(measuredOff > 1, "coupled 2C.5b: without the cache every plate solve measures",
+              std::to_string(measuredOff));
+    ct::check(hasWarning(on, "THIN_FEATURE_LOST") && hasWarning(on, "THIN_FEATURE_UNRESOLVED"),
+              "coupled 2C.5b: the rig result carries both thin codes");
+    bool sameWarnings = on.warnings.size() == off.warnings.size();
+    for (std::size_t i = 0; sameWarnings && i < on.warnings.size(); ++i)
+      sameWarnings = on.warnings[i].code == off.warnings[i].code &&
+                     on.warnings[i].severity == off.warnings[i].severity &&
+                     on.warnings[i].message == off.warnings[i].message;
+    ct::check(sameWarnings, "coupled 2C.5b: warnings byte-identical with and without the cache");
+    const bool sameField = on.T.size() == off.T.size() &&
+                           (on.T.empty() || std::memcmp(on.T.data(), off.T.data(), on.T.size() * sizeof(on.T[0])) == 0);
+    ct::check(sameField && on.solveForResult.has_value() && off.solveForResult.has_value() &&
+                  on.solveForResult->allowablePower == off.solveForResult->allowablePower &&
+                  on.solveForResult->solves == off.solveForResult->solves,
+              "coupled 2C.5b: field, allowable power and solves unchanged by the cache");
   }
 
   // (c) Infeasible-at-zero: the other sources alone exceed the loop capacity → 0 W, 'loop'.

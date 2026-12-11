@@ -381,7 +381,8 @@ void testRegionTransitions() {
         "an invalid region's watts are skipped by the engine and by the advisory");
   // The three tool hints and the face-load note, byte-pinned.
   check(std::string(placementToolHint(PlacementTool::Orbit))==
-        "Drag to rotate. Choose Place region or Place load to author on a face.",
+        "Drag to rotate. Choose Place region, Place load, Place inlet or Place outlet to author "
+        "on a face.",
         "orbit tool hint pinned");
   check(std::string(placementToolHint(PlacementTool::Region))==
         "Drag an axis-aligned body face to place a hot spot. Right-drag rotates. Escape cancels.",
@@ -1248,9 +1249,9 @@ void testWarningCodeConstants() {
 // preview is rebuilt coarser (noted), loads stay drawable, and a refused preview still draws them.
 void testPreviewSurvivesSolveCaps() {
   const auto plate=cryo::plate::makeBoxMesh({0,0,0},{0.06,0.06,0.008});
-  // 0.25 mm over the default 600k solid cap: the user's report ("Too many solid voxels", every
-  // load tint gone, every drag refused).
-  const auto fine=buildPlacementPreview(plate,0.00025,{},nullptr,nullptr,{},{});
+  // 0.25 mm over a 600,000 solid cap (the default of that time, passed explicitly): the user's
+  // report ("Too many solid voxels", every load tint gone, every drag refused).
+  const auto fine=buildPlacementPreview(plate,0.00025,{},nullptr,nullptr,{},600'000);
   check(fine.ok&&fine.requestedVoxelSize&&near(*fine.requestedVoxelSize,0.00025)&&
         fine.grid.dx>0.00025,"a solve-cap-tripping voxel size still builds a coarser preview");
   check(placementPreviewNote(&fine).find("0.25 mm")!=std::string::npos,
@@ -1272,6 +1273,45 @@ void testPreviewSurvivesSolveCaps() {
     check(near(q.points[0][2],0.008)&&near(q.points[2][2],0.008),"+z load sits on the top plane");
     check(near(q.points[0][0],0.01)&&near(q.points[2][0],0.015)&&near(q.points[0][1],0.02)&&
           near(q.points[2][1],0.025),"the bbox quad is the authored rectangle");
+  }
+  // E19 no-cap (S6): an explicit key trips: today's note, which says the solve refuses.
+  check(!fine.previewBoundOnly &&
+            placementPreviewNote(&fine).find("exceeds a solve cell cap, so the solve will refuse") !=
+                std::string::npos &&
+            placementPreviewNote(&fine).find("too fine to preview") == std::string::npos,
+        "E19: an explicit solid key trip keeps the solve-cap note");
+  // E19 no-cap (S6): the preview runs on the UI thread and is bounded at 10,000,000 total /
+  // 5,000,000 solid cells whatever the keys. A 480 x 400 x 64 = 12,288,000-cell grid with no key
+  // is previewed coarser with the bound's note; the solve keeps the design's size.
+  {
+    const auto wide=cryo::plate::makeBoxMesh({0,0,0},{0.06,0.05,0.008});
+    const std::string boundNote=
+        "mm: the 0.125 mm voxel size is too fine to preview interactively. The solve uses 0.125 mm. "
+        "Loads stay placeable.";
+    const auto noKey=buildPlacementPreview(wide,0.000125,{},nullptr,nullptr,{},{});
+    check(noKey.ok&&noKey.requestedVoxelSize&&near(*noKey.requestedVoxelSize,0.000125)&&
+              noKey.grid.dx>0.000125&&noKey.previewBoundOnly,
+          "E19: a 12,288,000-cell grid with no key gives a coarsened preview");
+    const std::string note=placementPreviewNote(&noKey);
+    check(note.rfind("Preview shown at ",0)==0&&note.find(boundNote)!=std::string::npos,
+          "E19: the coarsened no-key preview says it is too fine to preview interactively");
+    // Keys above the bound: the bound still binds (the preview never builds 12,288,000 cells).
+    const auto highKeys=buildPlacementPreview(wide,0.000125,{},nullptr,nullptr,20'000'000,20'000'000);
+    check(highKeys.ok&&highKeys.requestedVoxelSize&&highKeys.previewBoundOnly&&
+              placementPreviewNote(&highKeys).find(boundNote)!=std::string::npos,
+          "E19: keys above the bound: the preview is bounded, with the bound's note");
+    // The solid bound: 400 x 334 x 54 = 7,214,400 cells (under the total bound), all solid (over
+    // the 5,000,000-solid bound), no key: previewed coarser with the bound's note.
+    const auto solidBound=buildPlacementPreview(wide,0.00015,{},nullptr,nullptr,{},{});
+    check(solidBound.ok&&solidBound.requestedVoxelSize&&near(*solidBound.requestedVoxelSize,0.00015)&&
+              solidBound.previewBoundOnly,
+          "E19: a 7.2M-cell all-solid grid with no key is previewed coarser (the solid bound)");
+    // A total key the grid is over: the solve refuses too, so today's note.
+    const auto lowKey=buildPlacementPreview(wide,0.000125,{},nullptr,nullptr,11'000'000,{});
+    check(lowKey.ok&&lowKey.requestedVoxelSize&&!lowKey.previewBoundOnly&&
+              placementPreviewNote(&lowKey).find("exceeds a solve cell cap, so the solve will refuse")!=
+                  std::string::npos,
+          "E19: an explicit total key under the grid keeps the solve-cap note");
   }
   cryostudio::ui::PlacementPreview refused;
   refused.ok=false; refused.error="Mesh bounding box is not finite";

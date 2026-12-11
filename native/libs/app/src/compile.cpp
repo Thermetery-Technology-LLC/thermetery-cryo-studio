@@ -746,4 +746,13 @@ CompileGraphTraceResult compileGraphWithTrace(const std::vector<PartNode>& nodes
   return result;
 }
 
+// E18 2E.8 (native only; compile.ts has no counterpart): see compile.hpp.
+CompileOutput compileGraphForRun(const std::vector<PartNode>& nodes,
+                                 const std::vector<PartEdge>& edges,
+                                 const AmbientConditions& ambient) {
+  CompileOutput out = compileGraph(nodes, edges);
+  if (out.spec.has_value()) out.spec->ambient = ambient;
+  return out;
+}
+
 }  // namespace cryo::app

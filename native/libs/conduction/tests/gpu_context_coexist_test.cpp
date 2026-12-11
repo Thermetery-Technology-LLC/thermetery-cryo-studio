@@ -18,10 +18,10 @@
 // ============================================================================================
 #include <volk.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
@@ -29,6 +29,7 @@
 #include "cryo/conduction.hpp"
 #include "cryo/adaptive_gpu.hpp"
 #include "gpu_test_util.hpp"
+#include "vk/csr_gpu.hpp"
 
 namespace {
 
@@ -143,9 +144,54 @@ int main() {
            before.getInstanceProcAddr == vkGetInstanceProcAddr;
   };
 
-  // ---- 2. the conduction backend, created + used WHILE the volk device is alive -------------
   {
-    std::unique_ptr<cryo::conduction::vk::GpuBackend> gpu = cryo::testing::acquireGpuBackendOrSkip();
+    using namespace cryo::conduction::vk;
+    std::vector<DeviceCandidate> devices(2);
+    devices[0].uuid = "123456789abcdef0123456789abcdef0";
+    devices[1].uuid = "123456789abcdef0123456789abcdef1";
+    constexpr char sharedName[] = "Same GPU model";
+    for (auto& device : devices) std::copy_n(sharedName, sizeof(sharedName), device.props.deviceName);
+    const auto requested = devices[1].uuid;
+    check(chooseConductionDevice(devices, {}) == &devices[0], "Auto uses first ranked compute device");
+    check(chooseConductionDevice(devices, requested) == &devices[1], "UUID selects the second same-name device");
+    std::reverse(devices.begin(), devices.end());
+    check(chooseConductionDevice(devices, requested) == &devices[0], "UUID follows hardware across enumeration reorder");
+    check(!chooseConductionDevice(devices, "missing"), "missing requested device never substitutes Auto");
+  }
+
+  // ---- 2. enumerate, select and solve WHILE the volk device is alive ------------------------
+  const auto devices = cryo::conduction::listConductionDevices();
+  std::shared_ptr<cryo::conduction::adaptive::DiffusionExecutionBackend> csr;
+  std::string selectedName;
+  {
+    auto automatic = cryo::testing::acquireGpuBackendOrSkip();
+    if (devices.empty()) {
+      std::printf("FAIL: GPU backend is usable but its device is absent from inventory\n");
+      return 1;
+    }
+    check(devices.front().id == automatic->context().deviceUuid(), "Auto uses the first enumerated device");
+    automatic.reset();
+    std::vector<std::string> ids;
+    for (const auto& device : devices) {
+      check(!device.name.empty() && device.id.size() == 32 &&
+            device.id.find_first_not_of("0123456789abcdef") == std::string::npos,
+            "device has a name and canonical physical UUID");
+      check(std::find(ids.begin(), ids.end(), device.id) == ids.end(), "device IDs are unique");
+      ids.push_back(device.id);
+    }
+    const auto missing = cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu, 0, "missing");
+    check(std::string(missing->kind()) == "cpu" && missing->fallbackReason().find("missing") != std::string::npos,
+          "unavailable requested device falls back to CPU with the requested ID");
+    auto gpu = cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu, 0, devices.back().id);
+    auto* concrete = dynamic_cast<cryo::conduction::vk::GpuBackend*>(gpu.get());
+    if (!concrete) {
+      std::printf("FAIL: selected GPU could not be created: %s\n", gpu->fallbackReason().c_str());
+      return 1;
+    }
+    check(concrete->context().deviceUuid() == devices.back().id, "Uniform opened the requested physical device");
+    selectedName = concrete->context().deviceName();
+    csr = gpu->adaptiveExecution();
+    check(snapshotUnchanged(), "enumeration and explicit selection preserve window dispatch");
 
     std::vector<uint8_t> solidStorage;
     const cryo::conduction::ConductionProblem problem = slabProblem(solidStorage);
@@ -174,18 +220,24 @@ int main() {
   }  // backend destroyed here — its device/instance teardown must not touch volk either
 
   {
-    auto csr=cryo::conduction::adaptive::makeAdaptiveGpuExecutionBackend();
     cryo::conduction::adaptive::DiffusionCsr problem;
     problem.rowOffsets={0,2,4};problem.columns={0,1,0,1};problem.values={2,-1,-1,2};problem.rhs={1,0};
+    const std::string missingId = "unavailable-csr-device-for-test";
+    const auto missing = cryo::conduction::vk::makeCsrGpuExecutionBackend(missingId)->solve(problem, {}, 1e-10, {});
+    check(missing.status == cryo::conduction::adaptive::DiffusionStatus::NotConverged &&
+          missing.freeTemperature.empty() && missing.message.find(missingId) != std::string::npos,
+          "lazy Adaptive CSR reports unavailable requested hardware while another GPU is available");
     for(int pass=0;pass<2;++pass) {
       const auto solved=csr->solve(problem,{},1e-10,{});
       check(solved.status==cryo::conduction::adaptive::DiffusionStatus::Complete&&solved.freeTemperature.size()==2,
             "Adaptive CSR GPU solves while volk window device remains alive");
+      check(solved.deviceName == selectedName, "Adaptive CSR reports the selected compute device");
       check(snapshotUnchanged(),"CSR context creation and solve preserve every snapshotted volk dispatch");
       check(vkDeviceWaitIdle(windowDevice)==VK_SUCCESS,"volk window remains usable after CSR dispatch");
     }
   }
 
+  csr.reset();
   // ---- 3. after backend destruction ----------------------------------------------------------
   check(snapshotUnchanged(), "volk global dispatch is bit-identical after backend destruction");
   check(vkDeviceWaitIdle(windowDevice) == VK_SUCCESS,

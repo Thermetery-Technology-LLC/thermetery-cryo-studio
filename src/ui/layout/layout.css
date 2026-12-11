@@ -67,6 +67,35 @@
   text-overflow: ellipsis;
 }
 
+/* E17 W1: the freeze notice. Always shown (it does not hide with the tag); wraps to two lines
+   inside the 52px bar rather than truncating. */
+.freeze-notice {
+  color: var(--warn);
+  font-size: 11px;
+  line-height: 1.25;
+  max-width: 300px;
+  align-self: center;
+  white-space: normal;
+}
+
+/* E17 W1: the freeze guard's Save/Run refusals, a strip under the top bar. */
+.freeze-refusals {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 14px;
+  background: color-mix(in srgb, var(--danger) 10%, var(--panel));
+  border-bottom: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+}
+
+.freeze-refusal {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
 @media (max-width: 900px) {
   .brand-tag {
     display: none;

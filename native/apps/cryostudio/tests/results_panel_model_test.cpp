@@ -11,6 +11,8 @@
 #include <variant>
 #include <vector>
 
+#include "cryo/coupled_htc_version.hpp"
+#include "cryo/plate/channels/singlePhase/duct.hpp"  // kDuctModelTooltip (E18 2D.7)
 #include "ui/platelab/results_panel_model.hpp"
 #include "ui/platelab/plate_warning_codes.hpp"  // UI warning-code constants (ui NOTE 7)
 #include "warnings_registry.hpp"                 // isRegisteredCode (core/src, public include path)
@@ -87,7 +89,7 @@ int main() {
   const auto idle = cryostudio::ui::presentPlateResults(nullptr, false, nullptr);
   const auto solving = cryostudio::ui::presentPlateResults(nullptr, true, nullptr);
   check(std::get<PlateResultsEmptyView>(idle).message ==
-            "No plate result yet. Load a mesh and run the plate sim." &&
+            "No plate result yet. Choose Run plate when the plate geometry is ready." &&
             std::get<PlateResultsEmptyView>(solving).message == "Solving" + kEllipsis,
         "empty states use exact idle/running messages");
 
@@ -110,9 +112,9 @@ int main() {
                  cryostudio::ui::presentPlateResultsCached(reasonCache, none, false, nullptr,
                                                            reason)).message;
     };
-    check(message("") == "No plate result yet. Load a mesh and run the plate sim." &&
+    check(message("") == "No plate result yet. Choose Run plate when the plate geometry is ready." &&
               message(emptyImport) == "No plate result yet. " + emptyImport &&
-              message("") == "No plate result yet. Load a mesh and run the plate sim.",
+              message("") == "No plate result yet. Choose Run plate when the plate geometry is ready.",
           "the cached empty view tracks the import reason in both directions");
   }
 
@@ -172,6 +174,15 @@ int main() {
             ready.junctions[0].tooltip ==
                 std::optional<std::string>("mean of 1 loaded voxel columns"),
         "junction projection uses result origin plus solve-time local sources");
+  {
+    auto snapshot = provenance;
+    snapshot.fixedCoolantCycleDutyW = 300.0;
+    const auto held = cryostudio::ui::presentPlateResults(&result, false, &snapshot);
+    const auto& rows = std::get<PlateResultsReadyView>(held).main;
+    check(rows.size() == 9 && rows.back().label == "Fixed coolant temperature" &&
+              rows.back().value == "from 300 W cycle",
+          "the forward result identifies the cycle duty that supplied its fixed temperature");
+  }
 
   result.energyBalance.relError = 0.01;
   readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
@@ -417,7 +428,8 @@ int main() {
     result.sourceBodies.reset();
   }
 
-  // E5γ solve-for-power presentation (mirror of resultsPanelModel.test.ts).
+  const std::string plateOnlyAdvisory =
+      "Cooling follows the plate boundary conditions. This solve did not check refrigeration capacity.";
   result = readyResult();
   readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
   check(!std::get<PlateResultsReadyView>(readyVariant).solveFor.has_value(),
@@ -433,7 +445,7 @@ int main() {
     result.solveForResult = sfr;
     readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
     const PlateSolveForView& view = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
-    check(view.rows.size() == 5 && view.rows[0].label == "Allowable power" &&
+    check(view.rows.size() == 5 && view.rows[0].label == "Plate-only power" &&
               view.rows[0].value == "247 W" && view.rows[0].tone == PlateResultTone::Default &&
               view.rows[1].label == "Achieved junction" &&
               view.rows[1].value == "1.9 " + kDegree + "C" &&
@@ -441,8 +453,8 @@ int main() {
               view.rows[3].label == "Solves" && view.rows[3].value == "3" &&
               view.rows[4].label == "Convergence" && view.rows[4].value == "converged" &&
               view.rows[4].chip && view.rows[4].tone == PlateResultTone::Ok &&
-              !view.note.has_value(),
-          "converged affine solve rows: allowable power, achieved junction, method, solves, chip");
+              !view.note.has_value() && view.advisory == plateOnlyAdvisory,
+          "a converged standalone solve labels the wattage and explains the unchecked refrigeration capacity");
   }
   {
     cryo::SolveForResult sfr;
@@ -454,7 +466,8 @@ int main() {
     result.solveForResult = sfr;
     readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
     const PlateSolveForView& view = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
-    check(view.rows[0].value == "1,000,000 W" && view.rows[0].tone == PlateResultTone::Warning &&
+    check(view.rows[0].label == "Plate-only power" && view.advisory == plateOnlyAdvisory &&
+              view.rows[0].value == "1,000,000 W" && view.rows[0].tone == PlateResultTone::Warning &&
               view.rows[1].value == kEmDash && view.rows[2].value == "bisection" &&
               view.rows[4].tone == PlateResultTone::Warning &&
               view.note == std::optional<std::string>(
@@ -470,15 +483,22 @@ int main() {
     result.solveForResult = sfr;  // allowablePower + achievedJunctionTemp absent (degenerate)
     readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
     const PlateSolveForView& view = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
-    check(view.rows[0].value == kEmDash &&
+    check(view.rows[0].label == "Plate-only power" && view.rows[0].value == kEmDash &&
+              view.advisory == plateOnlyAdvisory &&
               view.note == std::optional<std::string>("Not converged: solved at the input powers."),
           "degenerate not-converged: no allowable power, solved-at-input-powers note");
+
+    auto incompleteCoupled = result;
+    incompleteCoupled.provenance.emplace().coupledEngineVersion = cryo::COUPLED_ENGINE_VERSION;
+    const auto coupledVariant = cryostudio::ui::presentPlateResults(&incompleteCoupled, false, nullptr);
+    const auto& coupled = *std::get<PlateResultsReadyView>(coupledVariant).solveFor;
+    check(coupled.rows.size() == 5 && coupled.rows[0].label == "Allowable power" &&
+              coupled.rows[0].value == kEmDash && coupled.note == view.note &&
+              coupled.advisory == "The coupled solve reported no refrigeration operating point.",
+          "a stamped coupled solve without a loop readout preserves nonconvergence and reports its missing operating point");
   }
   {
-    // D-V5-5: a plate-local pool solve-for (no loop block) shows the binding-constraint row (warning
-    // tone) but NO advisory. v0.5 REPLACED the 0.4.2 plate-local advisory with a COUPLED-only one
-    // gated on the loop block, so it no longer keys on provenance.poolFromCycle. Mirror of
-    // resultsPanelModel.test.ts.
+    // A local boiling limit can bind even when the input pool conditions came from a prior cycle.
     cryo::SolveForResult sfr;
     sfr.label = "die";
     sfr.method = "bisection";
@@ -499,18 +519,14 @@ int main() {
                 view.rows[2].value == "critical heat flux" &&
                 view.rows[2].tone == PlateResultTone::Warning,
             "plate-local CHF-binding: binding-constraint row (warning tone), no loop rows");
-      check(!view.advisory.has_value(),
-            "plate-local pool solve-for: no advisory (v0.5 advisory is coupled-only)");
+      check(view.rows[0].label == "Plate-only power" && view.advisory == plateOnlyAdvisory,
+            "pool source provenance cannot turn a plate-only solve into a cycle capacity check");
     }
     provenance.channelCycleContext = savedCtx;
     provenance.poolFromCycle = false;
   }
   {
-    // 0.4.2 review MAJOR-1 END-TO-END: provenance built by the REAL app-state run path
-    // (beginRunPlate → finishRunPlate) for a flooded-from-cycle solve. v0.5 REPLACED the plate-local
-    // advisory with a COUPLED-only one gated on the loop block, so this PLATE-LOCAL result (no loop
-    // block) shows no advisory even though the app-state provenance carries poolFromCycle (mirror of
-    // the plateSlice.test.ts store-level test).
+    // Follow a plate-local result through the app's flooded-from-cycle provenance path.
     cryo::app::AppState s;
     auto mesh = std::make_shared<cryo::TriangleMesh>();
     mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
@@ -546,8 +562,8 @@ int main() {
     const auto e2eVariant = cryostudio::ui::presentPlateResults(
         s.plate.result.get(), false, &*s.plate.resultPresentationProvenance);
     const PlateSolveForView& e2eView = *std::get<PlateResultsReadyView>(e2eVariant).solveFor;
-    check(!e2eView.advisory.has_value(),
-          "e2e: a plate-local result shows no advisory (v0.5 advisory is coupled-only)");
+    check(e2eView.rows[0].label == "Plate-only power" && e2eView.advisory == plateOnlyAdvisory,
+          "a saved result without a loop readout retains its plate-only scope");
   }
   {
     // D-V5-5: a COUPLED result carries the `loop` readout block. The presenter adds the Pool
@@ -575,7 +591,7 @@ int main() {
     const PlateSolveForView& lv = *std::get<PlateResultsReadyView>(loopVariant).solveFor;
     // Row order: allowable, achieved, BINDING, Pool pressure, Pool temperature, Cycle residual,
     // method, solves, convergence.
-    check(lv.rows.size() == 9 && lv.rows[2].label == "Binding constraint" &&
+    check(lv.rows.size() == 9 && lv.rows[0].label == "Allowable power" && lv.rows[2].label == "Binding constraint" &&
               lv.rows[2].value == "loop capacity" && lv.rows[2].tone == PlateResultTone::Warning,
           "loop-binding coupled: 'loop capacity' binding row with warning tone");
     check(lv.rows[3].label == "Pool pressure" && lv.rows[3].value == "5 bar" &&
@@ -583,12 +599,22 @@ int main() {
               lv.rows[4].value == "-100 " + kDegree + "C" &&
               lv.rows[5].label == "Cycle residual" && lv.rows[5].value == "1.00e-8",
           "coupled loop rows: pool pressure (bar), pool temperature (°C), cycle residual (exponential)");
-    check(lv.advisory ==
-              std::optional<std::string>(
-                  "Allowable incorporates loop capacity " + kEmDash +
-                  " the cycle was re-solved at each candidate load. Loop capacity binds: the cycle "
-                  "has no sub-critical operating point above this load."),
+    check(lv.advisory == "The refrigeration cycle was solved at each trial heat load. "
+                         "The cycle search found no higher load with a subcritical operating point.",
           "loop-binding coupled: base advisory + loop-binds sentence");
+    for (const bool nested : {false, true}) {
+      auto htc = result;
+      auto& stamp = htc.provenance.emplace();
+      if (nested) stamp.coupledEngineVersion = cryo::COUPLED_HTC_ENGINE_VERSION;
+      else stamp.engineVersion = cryo::COUPLED_HTC_ENGINE_VERSION;
+      const auto htcVariant = cryostudio::ui::presentPlateResults(&htc, false, nullptr);
+      const auto& hv = *std::get<PlateResultsReadyView>(htcVariant).solveFor;
+      check(hv.rows[0].label == "Allowable power" && hv.rows[2].value == "loop capacity" &&
+                hv.rows[3].label == "Evaporating pressure" && hv.rows[3].value == "5 bar" &&
+                hv.rows[4].label == "Evaporating temperature" && hv.rows[4].value == "-100 " + kDegree + "C" &&
+                hv.rows[7].label == "Plate solves",
+            "both HTC engine stamp positions identify the cold-stage refrigerant at the accepted duty");
+    }
     // A junction/chf coupled result (loop block present, binding not 'loop') keeps the loop rows but
     // shows only the BASE advisory.
     sfr.bindingConstraint = std::string("chf");
@@ -597,9 +623,7 @@ int main() {
     const PlateSolveForView& cv = *std::get<PlateResultsReadyView>(chfVariant).solveFor;
     check(cv.rows.size() == 9 && cv.rows[2].value == "critical heat flux" &&
               cv.rows[3].label == "Pool pressure" &&
-              cv.advisory ==
-                  std::optional<std::string>("Allowable incorporates loop capacity " + kEmDash +
-                                             " the cycle was re-solved at each candidate load."),
+              cv.advisory == "The refrigeration cycle was solved at each trial heat load.",
           "plate-bound coupled: loop rows present, base advisory only (no loop-binds sentence)");
   }
   {
@@ -667,8 +691,7 @@ int main() {
     check(cv.rows.size() == 11 && cv.rows[6].label == "Loop capacity" && cv.rows[6].value == "329 W" &&
               cv.rows[6].tooltip ==
                   std::optional<std::string>(
-                      "Stage-1 loop capacity ceiling: the maximum imposed load the attached cycle "
-                      "sustains sub-critically."),
+                      "Highest total heat load at which the cycle search found a subcritical operating point."),
           "D-V6-2: coupled loop block renders the Loop capacity row (Q_total ceiling) with tooltip");
     check(cv.rows.size() == 11 && cv.rows[7].label == "Loop turndown floor" &&
               cv.rows[7].value == "2 W" &&
@@ -748,7 +771,7 @@ int main() {
                 "exit SH vs TXV setpoint: 7 K vs 5 K (2 K off)",
         "TXV line uses captured matching-loop setpoint");
   check(channels.table.size() == 1 && channels.table[0].mdotGs == "1.25" &&
-            channels.table[0].deltaPKpa == "12.3" && channels.table[0].exit == "x 0" &&
+            channels.table[0].deltaP == "12.3 kPa" && channels.table[0].exit == "x 0" &&
             channels.table[0].dryout == "dryout" && channels.table[0].dryoutChip &&
             channels.table[0].dryoutTone == PlateResultTone::Warning &&
             channels.table[0].dryoutTooltip == "dryout margin -1.3 K" &&
@@ -1095,8 +1118,12 @@ int main() {
   stage.powerElec = 19.1;
   stage.COP = 1.047;
   result.tecStages = std::vector<cryo::TecStageResult>{stage};
-  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  cryo::app::PlateResultPresentationProvenance tecInputs;
+  tecInputs.loadSources = {source};
+  tecInputs.loadSources.front().tec.emplace();
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &tecInputs);
   const auto& tecReady = std::get<PlateResultsReadyView>(readyVariant);
+  check(tecReady.junctions.empty(), "the copper beneath a TEC is never presented as the die junction");
   check(tecReady.tec.has_value() && !tecReady.tec->note.has_value() &&
             tecReady.tec->stages.size() == 1 && tecReady.tec->stages[0].title == "die TEC" &&
             tecReady.tec->stages[0].rows.size() == 8 &&
@@ -1181,12 +1208,162 @@ int main() {
     }
     check(hasMixedT && !hasMixedSH && !spReady.channels->txvLine.has_value() &&
               spReady.channels->accuracy.text ==
-                  "single-phase h: fully-developed laminar (conservative)" &&
+                  "single-phase h: developing laminar, duct shape" &&
               spReady.channels->table[0].exit == "302.4 K" &&
               spReady.channels->table[0].dryout == kEmDash,
           "single-phase channels: mixed exit T, temperature exit column, sp accuracy (E7β)");
   }
   result.channels.reset();
+
+  // ---- E18 2D.7: the duct-model chip, the ΔP split row and the channel ΔP units (spec 2D test 9)
+  {
+    const auto findRow = [](const std::vector<cryostudio::ui::PlateResultRow>& rows,
+                            const std::string& label) -> const cryostudio::ui::PlateResultRow* {
+      for (const auto& r : rows)
+        if (r.label == label) return &r;
+      return nullptr;
+    };
+    const std::string splitLabel = kDelta + "P split";
+    // Two single-phase channels with their split (the self-golden's channel 0 values, Pa); the
+    // second has the higher dP, so it is the one the row shows.
+    cryo::PlateChannelsResult sp2 = spChannels;
+    cryo::ChannelResult low = sp2.channels[0];
+    low.id = 0;
+    low.dP = 63.45164469850715;
+    low.dPParts = cryo::ChannelDpParts{30.47235293808435, 29.057097207324457, 3.922194553211432};
+    cryo::ChannelResult high = low;
+    high.id = 4;
+    high.dP = 63.467735007579904;
+    high.dPParts = cryo::ChannelDpParts{30.51508196873442, 29.03551656293947, 3.9171364757711333};
+    sp2.channels = {low, high};
+    sp2.totalDP = 63.45687802216643;
+    result.channels = sp2;
+    const auto spView = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+    const auto& sp = *std::get<PlateResultsReadyView>(spView).channels;
+    const std::string duct(cryo::plate::kDuctModelTooltip);
+    check(sp.accuracy.text == "single-phase h: developing laminar, duct shape" && sp.accuracy.chip,
+          "2D.7: single-phase chip names the developing laminar, duct-shape model");
+    check(sp.accuracy.tooltip.has_value() &&
+              *sp.accuracy.tooltip == duct + " Single-phase engine e7-sp-native-1.1.0.",
+          "2D.7: the tooltip is duct.hpp's text plus the engine version (compiled, no provenance)");
+    check(sp.accuracy.tooltip &&
+              sp.accuracy.tooltip->find("+5 %/-20 %") != std::string::npos &&
+              sp.accuracy.tooltip->find("Turn and header losses are not included") !=
+                  std::string::npos &&
+              sp.accuracy.tooltip->find("lower bound for serpentine") != std::string::npos,
+          "2D.7: the tooltip gives the uncertainty and the lower-bound sentence");
+    const auto* split = findRow(sp.rows, splitLabel);
+    check(split != nullptr && split->value == "friction 30.5 Pa " + kMiddleDot + " ports 29 Pa " +
+                                                  kMiddleDot + " acceleration 3.9 Pa",
+          ("2D.7: the split row shows the highest-dP channel's three parts in Pa: " +
+           std::string(split ? split->value : "<none>"))
+              .c_str());
+    check(split != nullptr && split->tooltip.has_value() &&
+              split->tooltip->rfind("Channel 4, the channel with the highest " + kDelta +
+                                        "P (63.5 Pa)",
+                                    0) == 0,
+          "2D.7: the split row's tooltip names channel 4 and its dP");
+    // The row follows Total ΔP directly.
+    for (std::size_t i = 0; i + 1 < sp.rows.size(); ++i)
+      if (sp.rows[i].label == "Total " + kDelta + "P")
+        check(sp.rows[i + 1].label == splitLabel, "2D.7: the split row follows Total dP");
+    // E18 2D.8 (phase-2 review notes): Total ΔP follows the channel rule, Pa below 1 kPa, where it
+    // read "0.1 kPa" above a split row in Pa; and a part that rounds to zero has no sign.
+    const auto* total = findRow(sp.rows, "Total " + kDelta + "P");
+    check(total != nullptr && total->value == "63.5 Pa",
+          ("2D.8: Total dP reads Pa below 1 kPa: " + std::string(total ? total->value : "<none>")).c_str());
+    {
+      cryo::PlateChannelsResult tiny = sp2;
+      tiny.channels[1].dPParts->acceleration = -2.908964366268671e-05;  // the F1 Adaptive probe
+      result.channels = tiny;
+      const auto tinyView = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+      const auto* row = findRow(std::get<PlateResultsReadyView>(tinyView).channels->rows, splitLabel);
+      check(row != nullptr && row->value.find("acceleration 0 Pa") != std::string::npos &&
+                row->value.find("-0") == std::string::npos,
+            ("2D.8: a near-zero negative acceleration prints 0 Pa: " +
+             std::string(row ? row->value : "<none>"))
+                .c_str());
+      result.channels = sp2;
+    }
+    // The shared helper (the export reads the same): parts in order, summing to the channel dP.
+    const auto parts = cryostudio::ui::channelDpSplit(high);
+    check(parts.has_value() && std::string((*parts)[0].quantity) == "dP_friction" &&
+              std::string((*parts)[1].quantity) == "dP_ports" &&
+              std::string((*parts)[2].quantity) == "dP_accel" &&
+              std::abs((*parts)[0].pascals + (*parts)[1].pascals + (*parts)[2].pascals - high.dP) <=
+                  0.1,
+          "2D.7: channelDpSplit returns friction, ports, acceleration summing to dP within 0.1 Pa");
+    check(sp.table.size() == 2 && sp.table[0].deltaP == "63.5 Pa" && sp.table[1].deltaP == "63.5 Pa",
+          "2D.7: the channel table shows a waterblock dP in Pa");
+
+    // The version is the result's own stamp: Adaptive channelsEngineVersion, Uniform engineVersion.
+    result.provenance = cryo::ResultProvenance{};
+    result.provenance->engineVersion = "e7-sp-uniform-sentinel";
+    const auto uniformStamp = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+    check(std::get<PlateResultsReadyView>(uniformStamp).channels->accuracy.tooltip ==
+              duct + " Single-phase engine e7-sp-uniform-sentinel.",
+          "2D.7: a Uniform result's tooltip names its provenance engineVersion");
+    result.provenance->channelsEngineVersion = "e7-sp-adaptive-sentinel";
+    const auto adaptiveStamp = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+    check(std::get<PlateResultsReadyView>(adaptiveStamp).channels->accuracy.tooltip ==
+              duct + " Single-phase engine e7-sp-adaptive-sentinel.",
+          "2D.7: a result's channelsEngineVersion wins");
+    result.provenance.reset();
+
+    // A floored highest-dP channel ([F] rulings 30(c), 37): no dPParts, so no split row, and no
+    // other channel stands in; its warning stays on the list.
+    cryo::PlateChannelsResult floored = sp2;
+    floored.channels[1].dPParts.reset();
+    floored.channels[1].dP = 100000.0;
+    result.channels = floored;
+    const std::string floorCode = "CHANNEL_MARCH_PRESSURE_FLOOR";
+    check(cryo::isRegisteredCode(floorCode), "2D.7: the floor code is registered");
+    result.warnings = {{floorCode, cryo::WarningSeverity::Warning, "floored"}};
+    const auto flooredView = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+    const auto& flooredReady = std::get<PlateResultsReadyView>(flooredView);
+    check(findRow(flooredReady.channels->rows, splitLabel) == nullptr,
+          "2D.7: a floored highest-dP channel shows no split row");
+    check(flooredReady.warnings.size() == 1 &&
+              flooredReady.warnings[0].code == floorCode,
+          "2D.7: the floored channel keeps its warning");
+    check(flooredReady.channels->table[1].deltaP == "100 kPa" &&
+              flooredReady.channels->accuracy.text == "single-phase h: developing laminar, duct shape",
+          "2D.7: the floored run keeps the chip and shows its dP in kPa");
+    check(!cryostudio::ui::channelDpSplit(floored.channels[1]).has_value(),
+          "2D.7: channelDpSplit is empty without dPParts");
+    result.warnings.clear();
+
+    // The Pa / kPa boundary: below 999.95 Pa in Pa, from there in kPa (never "1,000 Pa").
+    cryo::PlateChannelsResult edge = sp2;
+    edge.channels[0].dP = 999.94;
+    edge.channels[1].dP = 999.96;
+    edge.channels[1].dPParts.reset();
+    result.channels = edge;
+    const auto edgeView = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+    const auto& edgeTable = std::get<PlateResultsReadyView>(edgeView).channels->table;
+    check(edgeTable[0].deltaP == "999.9 Pa" && edgeTable[1].deltaP == "1 kPa",
+          ("2D.7: the Pa / kPa switch: " + edgeTable[0].deltaP + ", " + edgeTable[1].deltaP).c_str());
+    result.channels.reset();
+
+    // Two-phase and supercritical: no split row and their own chips.
+    result.channels = channelsResult();
+    const auto twoView = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+    const auto& two = *std::get<PlateResultsReadyView>(twoView).channels;
+    check(findRow(two.rows, splitLabel) == nullptr &&
+              two.accuracy.text != "single-phase h: developing laminar, duct shape",
+          "2D.7: a two-phase result has no split row and not the duct chip");
+    cryo::PlateChannelsResult scOnly = channelsResult();
+    scOnly.phase = cryo::ChannelPhase::Supercritical;
+    scOnly.channels[0].phase = cryo::ChannelPhase::Supercritical;
+    scOnly.channels[0].exitQuality.reset();
+    result.channels = scOnly;
+    const auto scView = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+    const auto& scv = *std::get<PlateResultsReadyView>(scView).channels;
+    check(findRow(scv.rows, splitLabel) == nullptr &&
+              scv.accuracy.text == "supercritical h: Jackson correlation (EXPERIMENTAL)",
+          "2D.7: a supercritical result has no split row and keeps its chip");
+    result.channels.reset();
+  }
 
   // ---- E7ζ supercritical channel presentation (integration Part 3; mirror of the web case) ----
   cryo::PlateChannelsResult scChannels = channelsResult();
@@ -1465,6 +1642,24 @@ int main() {
     for(const auto& item:ready.main) if(item.label=="Resolution check")
       budget=item.value=="budget exhausted" && item.tone==PlateResultTone::Warning;
     check(budget,"adaptive budget exhaustion remains separate from successful solve status");
+    check(!ready.resolutionNote, "an unspecified budget limit gets no physical-region advice");
+    field->resolutionReason = "Physical refinement request budget exhausted; all earlier requests and the latest completed level are retained.";
+    field->requestedPolicy.temperatureTolerance = 0.125;
+    const auto summary = [&]() {
+      return std::get<PlateResultsReadyView>(cryostudio::ui::presentPlateResults(&adaptive, false, &provenance));
+    };
+    const auto fixedLimit = summary();
+    check(fixedLimit.resolutionNote && fixedLimit.resolutionNote->find("8192") != std::string::npos &&
+          fixedLimit.resolutionNote->find("0.125 K") != std::string::npos &&
+          fixedLimit.resolutionNote->find("Temperature tolerance") != std::string::npos,
+          "physical-region exhaustion identifies the limit and this run's accuracy target");
+    field->requestedPolicy.markingFraction = 0.5;
+    const auto lowerFraction = summary();
+    check(lowerFraction.resolutionNote && lowerFraction.resolutionNote->find("Marking fraction") != std::string::npos,
+          "a sub-unit marking fraction can mark fewer regions without relaxing the target");
+    field->resolutionReason = "Adaptive solve allocation failed; any last complete level is retained.";
+    check(!summary().resolutionNote, "memory exhaustion is distinct from region request exhaustion");
+
   }
   return failures == 0 ? 0 : 1;
 }

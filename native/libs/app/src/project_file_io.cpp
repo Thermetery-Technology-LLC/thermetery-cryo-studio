@@ -108,8 +108,10 @@ bool writeProjectFileAtomic(const std::string& path, const std::string& bytes, s
 
 bool saveDesignFileAtomic(const AppState& app, const std::string& path, std::string& error) {
   try {
-    const auto bytes = app.serializeDesign();
-    return writeProjectFileAtomic(path, bytes, error);
+    // E17 1B.7 ([F] ruling 49, K1): the backing document takes the save's patch only when the
+    // write succeeded, so a failed save leaves it, and every later save's bytes, as they were.
+    return app.writeDesignWith(
+        [&](const std::string& bytes) { return writeProjectFileAtomic(path, bytes, error); });
   } catch (const std::exception& exception) {
     error = std::string("Cannot encode project: ") + exception.what();
     return false;

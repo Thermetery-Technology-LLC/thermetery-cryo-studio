@@ -44,7 +44,8 @@ void drawTransientResultsSection(const TransientLiveData& live,
   // BAD_SPEC / …) must be SHOWN, never a silent nothing. Render it above everything else.
   if (live.error.has_value()) {
     ImGui::PushStyleColor(ImGuiCol_Text, panel::kDanger);
-    ImGui::TextWrapped("March refused: %s", live.error->c_str());
+    if (live.summary) ImGui::TextWrapped("March stopped. Showing completed steps. %s", live.error->c_str());
+    else ImGui::TextWrapped("March refused: %s", live.error->c_str());
     ImGui::PopStyleColor();
   }
   for (const std::string& w : live.warningLines) panel::warnText(w);
@@ -91,8 +92,9 @@ void drawTransientResultsSection(const TransientLiveData& live,
     if (ImGui::Button("Export CSV\xE2\x80\xA6")) controller.exportCsv();
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(
-          "Save the march series as CSV: t, T_max, per-source T_j (K), pool state when "
-          "dynamic, \xCE\xB3 film fraction when enabled (SI units, full precision).");
+          "Save the march series as CSV: t, T_max, per-source T_j (\xC2\xB0" "C), pool state when "
+          "dynamic (SI units), \xCE\xB3 film fraction when enabled, with the export stamp "
+          "(full precision).");
     }
   }
 }

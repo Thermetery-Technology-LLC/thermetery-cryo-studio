@@ -27,9 +27,13 @@
 #include <string>
 #include <vector>
 
+#include "cryo/conduction.hpp"         // ConductionBackend (E19 no-cap: headroom + retained state)
+#include "cryo/conduction_memory.hpp"  // E19 no-cap: the Uniform memory model (one home of its bytes)
 #include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed (E7α bath interior cavity)
+#include "cryo/plate/stl.hpp"             // meshBounds (E19 no-cap stage A estimate)
 #include "cryo/plate/contact_materials.hpp"  // ContactLayer, contactLayerResistance (E13/P1 TIM)
 #include "cryo/plate/heat_region.hpp"     // E14/M1 (D-E14-3): partitionBodyRegions
+#include "cryo/plate/thin_features.hpp"   // E18/2C: measureThinFeatures, uniformThinFeatureWarnings, the 2C.5b cache
 #include "cryo/plate/voxelize.hpp"        // voxelize, VoxelGrid, IHS helpers
 #include "cryo/types.hpp"
 #include "faces.hpp"    // cryo::conduction::{GridView, LoadRect, WettedMode, classifyVoids, ...}
@@ -69,6 +73,56 @@ inline std::optional<cryo::PlateSimResult> discretizationRefusal(const cryo::Pla
   const char* code = "E16_DISCRETIZATION_INVALID";
   const std::string message = *invalid;
   return emptyResult(message, {W(code, WarningSeverity::Critical, message)});
+}
+
+// --------------------------------------------------------------------------------------------
+// E19 no-cap: the host memory admission. A run is refused only when the machine cannot hold it:
+// the estimate of cryo/conduction_memory.hpp against PlateSimInput::hostMemoryBudgetBytes, which
+// the app sets from the machine (nothing in libs/plate reads it). Absent budget ⇒ no admission.
+// --------------------------------------------------------------------------------------------
+
+/// What a caller adds to the steady estimate (a transient's per-cell fields and keyframes).
+struct AdmissionExtras {
+  std::uint64_t perTotalCellBytes{0};
+  std::uint64_t fixedBytes{0};
+  bool timeMarch{false};  ///< the refusal says "This time march needs" instead of "This run needs"
+};
+
+inline std::uint64_t admissionExtraBytes(const AdmissionExtras& e, std::uint64_t totalCells) {
+  namespace mem = cryo::conduction::memory;
+  return mem::saturatingAdd(mem::saturatingMul(e.perTotalCellBytes, totalCells), e.fixedBytes);
+}
+
+/// The largest grid total whose lower bound (with the extras) fits the budget.
+inline int64_t admissionTotalLimit(std::uint64_t budget, const AdmissionExtras& e) {
+  namespace mem = cryo::conduction::memory;
+  const std::uint64_t fixed = mem::saturatingAdd(mem::kBaseBytes, e.fixedBytes);
+  if (budget < fixed) return 0;
+  const std::uint64_t perCell = mem::saturatingAdd(mem::kBytesPerTotalCell, e.perTotalCellBytes);
+  const std::uint64_t limit = (budget - fixed) / perCell;
+  return limit > static_cast<std::uint64_t>(MAX_STRUCTURAL_CELLS) ? MAX_STRUCTURAL_CELLS
+                                                                  : static_cast<int64_t>(limit);
+}
+
+/// 'Not enough memory for this run' with one HOST_MEMORY_EXCEEDED. solidCells absent ⇒ the
+/// lower-bound text ("at least ... for N grid cells"), else the estimate text ("about ... (N grid
+/// cells, S solid)").
+inline cryo::PlateSimResult memoryRefusal(std::vector<SimWarning> warnings, const AdmissionExtras& e,
+                                          std::uint64_t needBytes, std::uint64_t totalCells,
+                                          std::optional<std::uint64_t> solidCells,
+                                          std::uint64_t budget) {
+  namespace mem = cryo::conduction::memory;
+  std::string msg = e.timeMarch ? "This time march needs " : "This run needs ";
+  if (solidCells)
+    msg += "about " + mem::formatGigabytes(needBytes) + " GB of memory (" + std::to_string(totalCells) +
+           " grid cells, " + std::to_string(*solidCells) + " solid)";
+  else
+    msg += "at least " + mem::formatGigabytes(needBytes) + " GB of memory for " +
+           std::to_string(totalCells) + " grid cells";
+  msg += "; this machine can give one run " + mem::formatGigabytes(budget) +
+         " GB. Use a coarser voxel size or Adaptive meshing.";
+  warnings.push_back(W("HOST_MEMORY_EXCEEDED", WarningSeverity::Critical, std::move(msg)));
+  return emptyResult("Not enough memory for this run", std::move(warnings));
 }
 
 inline cryo::PlateSimResult gridResult(const VoxelGrid& grid, std::vector<SimWarning> warnings,
@@ -477,21 +531,80 @@ struct PreparedPlate {
   bool perFace{false};
   double appliedPower{0};
   double droppedPower{0};
+  /// E19 no-cap: the host estimate this preparation was admitted at (steady estimate of the
+  /// final grid plus the caller's extras). 0 when no budget was given.
+  std::uint64_t admittedBytes{0};
 
   /// The solve grid — the zero-copy semantics of the old gridStorage/gridPtr pair, made
   /// move-safe (re-derived per call instead of a stored pointer).
   const VoxelGrid& grid() const { return useAugmented ? gridStorage : vox.grid; }
 };
 
+/// E19 no-cap, stage A: before the mask exists, the lower bound (no solid cell) of the grid
+/// voxelize would build, against input.hostMemoryBudgetBytes. Skipped without a budget, for an
+/// invalid size or bounding box, and past the structural ceiling, so voxelize keeps those
+/// refusals. Also skipped when the design's own cap keys refuse the grid (lead ruling 13): a key
+/// above the ceiling (GRID_CAP_UNSUPPORTED) or a total key below the estimate (GRID_TOO_LARGE).
+/// voxelize gives those refusals before it allocates the mask, so they read the same on every
+/// machine. On a refusal `warnings` is moved into it. The app runs the same check before its own
+/// work on the grid (cryo::plate::hostMemoryStageARefusal).
+inline std::optional<cryo::PlateSimResult> memoryStageARefusal(const cryo::PlateSimInput& input,
+                                                               const AdmissionExtras& extras,
+                                                               std::vector<SimWarning>& warnings) {
+  namespace mem = cryo::conduction::memory;
+  const std::optional<std::uint64_t> budget = input.hostMemoryBudgetBytes;
+  if (!budget || !std::isfinite(input.voxelSize) || !(input.voxelSize > 0)) return std::nullopt;
+  if (input.maxTotalCells.value_or(0) > MAX_STRUCTURAL_CELLS ||
+      input.maxSolidCells.value_or(0) > MAX_STRUCTURAL_CELLS)
+    return std::nullopt;
+  const MeshBounds bb = meshBounds(input.mesh);
+  for (int a = 0; a < 3; a++)
+    if (!std::isfinite(bb.min[static_cast<std::size_t>(a)]) ||
+        !std::isfinite(bb.max[static_cast<std::size_t>(a)]))
+      return std::nullopt;
+  const VoxelGridEstimate e = voxelGridEstimate(
+      {bb.max[0] - bb.min[0], bb.max[1] - bb.min[1], bb.max[2] - bb.min[2]}, input.voxelSize);
+  if (e.total > MAX_STRUCTURAL_CELLS) return std::nullopt;
+  if (input.maxTotalCells && e.total > *input.maxTotalCells) return std::nullopt;
+  const auto t = static_cast<std::uint64_t>(e.total);
+  const std::uint64_t need =
+      mem::saturatingAdd(mem::uniformHostLowerBound(t), admissionExtraBytes(extras, t));
+  if (need <= *budget) return std::nullopt;
+  return memoryRefusal(std::move(warnings), extras, need, t, std::nullopt, *budget);
+}
+
+/// `thinFeatureCache` (step 2C.5b): the measurement shared by the repeated preparations of one
+/// solve-for or one cycle-coupled search. Null (the default) measures in place, the behaviour
+/// before the cache. Either way the measurement is classified against this preparation's own grid.
+/// `extras` (E19 no-cap): what the caller adds to the steady memory estimate (the transient
+/// march passes its per-cell fields and keyframe budget); inert without a budget.
 inline PreparedPlate preparePlate(
     const cryo::PlateSimInput& input, const std::optional<cryo::SatTable>& table,
-    const std::function<void(double, const std::string&)>& progress) {
+    const std::function<void(double, const std::string&)>& progress,
+    ThinFeatureMeasurementCache* thinFeatureCache = nullptr, AdmissionExtras extras = {}) {
+  namespace mem = cryo::conduction::memory;
   PreparedPlate p;
   if (auto refusal = discretizationRefusal(input)) {
     p.refusal = std::move(refusal);
     return p;
   }
   std::vector<SimWarning> warnings;
+  const bool detailedLiquid = input.channels && input.channels->phase == cryo::ChannelPhase::SinglePhase;
+  // The body compatibility check below owns the diagnostic for bodies combined with a TEC.
+  if (detailedLiquid && input.sourceBodies.empty()) {
+    for (const auto& rect : input.load.sources) {
+      if (!rect.tec) continue;
+      if (input.wettedMode != cryo::WettedMode::InternalChannels || !tecSpecUsable(*rect.tec) ||
+          !std::isfinite(rect.tec->modules.value_or(1)) || !std::isfinite(rect.power) || rect.power < 0 ||
+          !std::isfinite(rect.x) || !std::isfinite(rect.y) || !std::isfinite(rect.w) ||
+          !std::isfinite(rect.d) || !(rect.w > 0) || !(rect.d > 0)) {
+        const std::string msg = "Water-cooled TEC \"" + rect.label.value_or("unnamed") +
+            "\" requires internal channels, a valid module and drive current, and a valid surface load.";
+        p.refusal = emptyResult(msg, {W("TEC_UNSUPPORTED_MODE", WarningSeverity::Critical, msg)});
+        return p;
+      }
+    }
+  }
 
   if (input.mesh.positions.empty()) {
     warnings.push_back(W("EMPTY_MESH", WarningSeverity::Critical, "The mesh has no triangles."));
@@ -509,16 +622,64 @@ inline PreparedPlate preparePlate(
     return p;
   }
 
+  // E19 no-cap, stage A (memoryStageARefusal, above).
+  const std::optional<std::uint64_t> budget = input.hostMemoryBudgetBytes;
+  if (auto refusal = memoryStageARefusal(input, extras, warnings)) {
+    p.refusal = std::move(refusal);
+    return p;
+  }
+  // E19 no-cap, stage B: the estimate of a built grid (total and solid). Runs after voxelize and
+  // after each augmentation, before void classification and assembly.
+  const auto stageB = [&](const VoxelGrid& g, std::uint64_t solidCount) -> bool {
+    if (!budget) return true;
+    const std::uint64_t t = static_cast<std::uint64_t>(g.nx) * static_cast<std::uint64_t>(g.ny) *
+                            static_cast<std::uint64_t>(g.nz);
+    const std::uint64_t need =
+        mem::saturatingAdd(mem::uniformHostBytes(t, solidCount), admissionExtraBytes(extras, t));
+    if (need > *budget) {
+      p.refusal = memoryRefusal(std::move(warnings), extras, need, t, solidCount, *budget);
+      return false;
+    }
+    p.admittedBytes = need;
+    return true;
+  };
+  // An augmentation refused by its admission total: the stage-A text for the augmented total.
+  const auto augmentRefusal = [&](int64_t refusedTotal) {
+    const auto t = static_cast<std::uint64_t>(refusedTotal);
+    const std::uint64_t need =
+        mem::saturatingAdd(mem::uniformHostLowerBound(t), admissionExtraBytes(extras, t));
+    p.refusal = memoryRefusal(std::move(warnings), extras, need, t, std::nullopt, *budget);
+  };
+  const std::optional<int64_t> admissionTotal =
+      budget ? std::optional<int64_t>(admissionTotalLimit(*budget, extras)) : std::nullopt;
+
   // --- voxelize ------------------------------------------------------------------------------
   progress(2, "voxelizing mesh");
-  // D-V4-2/D-V4-7: pass the optional total- and solid-cell cap overrides through (both absent ⇒
-  // MAX_TOTAL_CELLS / MAX_SOLID_CELLS, byte-identical).
+  // D-V4-2/D-V4-7: pass the optional total- and solid-cell cap keys through (E19 no-cap: absent ⇒
+  // no cap below MAX_STRUCTURAL_CELLS).
   p.vox = voxelize(input.mesh, input.voxelSize, input.maxTotalCells, input.maxSolidCells);
   const VoxelizeOutcome& vox = p.vox;
   for (const auto& w : vox.warnings) warnings.push_back(w);
   if (!vox.ok) {
     p.refusal = emptyResult(vox.error, std::move(warnings));
     return p;
+  }
+  if (!stageB(vox.grid, static_cast<std::uint64_t>(vox.solidCount))) return p;
+  // E18 / spec 2C (D-E18-4): thin-feature check. Measure the plate mesh itself (grid-independent)
+  // and classify against the grid this solve just built, BEFORE the NO_SOLID_VOXELS guard so a
+  // plate thinner than one voxel refuses with THIN_FEATURE_LOST beside it. Warning/Info only, once
+  // per code; temperatures and every numeric result field are untouched. A cache serves the
+  // measurement of a mesh it has already measured (2C.5b); the classification and text below run
+  // per preparation, so the warnings are the same bytes with or without it.
+  {
+    const auto classify = [&](const ThinFeatureMeasurement& thin) {
+      for (auto& w : uniformThinFeatureWarnings(input, thin, classifyThinFeatures(thin, vox.grid)))
+        warnings.push_back(std::move(w));
+    };
+    if (thinFeatureCache != nullptr)
+      classify(*thinFeatureCache->measure(input.mesh));
+    else
+      classify(measureThinFeatures(input.mesh));
   }
   if (vox.solidCount == 0) {
     warnings.push_back(W("NO_SOLID_VOXELS", WarningSeverity::Critical, "No solid voxels."));
@@ -533,13 +694,21 @@ inline PreparedPlate preparePlate(
     const cryo::IhsBlockSpec& ib = *input.ihsBlock;
     // Preflight before coverage's cell-index casts too: exact authored dimensions can be far
     // larger than the grid, and the legacy UI height ceiling is no longer an allocation guard.
-    AugmentedGrid aug = augmentGridForIhs(vox.grid, ib, input.maxTotalCells, input.maxSolidCells);
+    AugmentedGrid aug =
+        augmentGridForIhs(vox.grid, ib, input.maxTotalCells, input.maxSolidCells, admissionTotal);
     if (aug.capExceeded) {
       const std::string msg = "IHS augmentation exceeds the total or solid cell cap or supported grid range; solve refused.";
       warnings.push_back(W("GRID_CAP_EXCEEDED_AFTER_AUGMENT", WarningSeverity::Critical, msg));
       p.refusal = gridResult(vox.grid, std::move(warnings), msg);
       return p;
     }
+    if (aug.memoryRefusedTotal) {
+      augmentRefusal(*aug.memoryRefusedTotal);
+      return p;
+    }
+    if (budget && !stageB(aug.grid, static_cast<std::uint64_t>(std::count(
+                                        aug.grid.solid.begin(), aug.grid.solid.end(), uint8_t{1}))))
+      return p;
     // D-E8γ-3: the D-E8-2 wetted-mode guard is DELETED — all four wetted modes now support a
     // meshed slab, the slab and mounting annulus being adiabatic load-face-region faces
     // (collectBoundaryFaces baseLayers, D-E8γ-1). The coverage / thin-grid guards below stand.
@@ -656,13 +825,21 @@ inline PreparedPlate preparePlate(
       return p;
     }
     BodyAugmentation aug = augmentGridForBodies(vox.grid, valid, input.sourceBodyComponents,
-                                                input.maxTotalCells, input.maxSolidCells);
+                                                input.maxTotalCells, input.maxSolidCells,
+                                                admissionTotal);
     if (aug.capExceeded) {
       const std::string msg = "Source-body augmentation exceeds the total or solid cell cap; solve refused.";
       warnings.push_back(W("GRID_CAP_EXCEEDED_AFTER_AUGMENT", WarningSeverity::Critical, msg));
       p.refusal = gridResult(vox.grid, std::move(warnings), msg);
       return p;
     }
+    if (aug.memoryRefusedTotal) {
+      augmentRefusal(*aug.memoryRefusedTotal);
+      return p;
+    }
+    if (budget && !stageB(aug.grid, static_cast<std::uint64_t>(std::count(
+                                        aug.grid.solid.begin(), aug.grid.solid.end(), uint8_t{1}))))
+      return p;
     bool anyPlaced = false;
     for (std::size_t i = 0; i < valid.size(); ++i) {
       const cryo::SourceBodySpec& b = *valid[i];
@@ -1010,8 +1187,7 @@ inline PreparedPlate preparePlate(
   // E7γ: rects carrying a usable `tec` (driven by the solved Qh) + the NON-TEC loads only (the E0
   // direct solve needs the non-TEC baseline field separately). `neumann` still carries every rect
   // at its die power so the non-TEC modes + aggregate accounting are byte-unchanged. Composition is
-  // wired for E0 (runTecE0) and the BATH base (TecFold); E1/sp/sc/E4 folding is deferred (mirror of
-  // index.ts — a `tec` rect on those applies as a plain die load, no tecStages).
+  // wired for E0 (runTecE0), bath and detailed single-phase channels (TecFold).
   for (const cryo::HeatSourceRect& rect : input.load.sources) {
     if (!(rect.power >= 0) || !(rect.w > 0) || !(rect.d > 0)) {
       warnings.push_back(W("BAD_LOAD_RECT", WarningSeverity::Warning, "Heat source skipped (invalid)."));
@@ -1027,6 +1203,13 @@ inline PreparedPlate preparePlate(
                        gv, faceLoadRect(rect, faceDir, p.addedLayers, grid.dx), faceDir)
                  : cc::findLoadedCells(gv, cc::LoadRect{rect.x, rect.y, rect.w, rect.d});
     if (cells.empty()) {
+      if (detailedLiquid && rect.tec) {
+        const std::string msg = "Water-cooled TEC \"" + rect.label.value_or("unnamed") +
+                                "\" has no footprint on the plate.";
+        warnings.push_back(W("TEC_UNSUPPORTED_MODE", WarningSeverity::Critical, msg));
+        p.refusal = gridResult(grid, std::move(warnings), msg);
+        return p;
+      }
       p.droppedPower += rect.power;
       warnings.push_back(W("LOAD_OUTSIDE_PLATE", WarningSeverity::Warning, "Heat source covers no solid column."));
       continue;
@@ -1284,11 +1467,29 @@ inline PreparedPlate preparePlate(
     }
     p.appliedPower += part.appliedPower;
   }
-  if (p.appliedPower <= 0)
+  if (p.appliedPower <= 0 && !(detailedLiquid && std::any_of(p.tecTracks.begin(), p.tecTracks.end(),
+      [](const TecTrack& t) { return t.rect->tec->current > 0; })))
     warnings.push_back(W("NO_LOAD", WarningSeverity::Info, "No heat load applied."));
 
   p.warnings = std::move(warnings);
   return p;
+}
+
+/// E19 no-cap: after a successful preparation, before the solve. With a budget, the backend's
+/// retained state from earlier solves is released only when it and this run would not fit
+/// together, and the backend learns the headroom the run leaves (the GPU path checks its extra
+/// host bytes against it and falls back to the CPU on a miss). Without one, no headroom.
+inline void applyHostHeadroom(const cryo::PlateSimInput& input, const PreparedPlate& p,
+                              cc::ConductionBackend& backend) {
+  namespace mem = cryo::conduction::memory;
+  if (!input.hostMemoryBudgetBytes) {
+    backend.setHostHeadroom(std::nullopt);
+    return;
+  }
+  const std::uint64_t budget = *input.hostMemoryBudgetBytes;
+  if (mem::saturatingAdd(p.admittedBytes, backend.retainedHostBytes()) > budget)
+    backend.releaseRetained();
+  backend.setHostHeadroom(budget > p.admittedBytes ? budget - p.admittedBytes : 0);
 }
 
 }  // namespace cryo::plate::simprep

@@ -27,6 +27,8 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "cryo/app/graph_types.hpp"
 #include "cryo/app/workshop_state.hpp"
 
@@ -68,6 +70,31 @@ void patchGraph(cryo::DesignFile& df, const std::vector<PartNode>& nodes,
 
 /// Patch the ambient block (creating it if absent).
 void patchAmbient(cryo::DesignFile& df, double T, double relHumidity);
+
+// --------------------------------------------------------------------------------------------
+// E17 1A.1 — document key builders (spec 1A "Data model"; spec 1B reuses graphKey).
+// --------------------------------------------------------------------------------------------
+
+/// A fresh document node object in the web key order {id, type, position, data}. patchGraph
+/// uses it for APPENDED nodes; graphKey for every node. Exported from the anonymous namespace
+/// so there is one writer of the node shape.
+nlohmann::ordered_json buildNodeObject(const PartNode& n);
+/// A fresh document edge object {id, source, sourceHandle?, target, targetHandle?, [data]}.
+nlohmann::ordered_json buildEdgeObject(const PartEdge& e);
+
+/// One canonical JSON string of the builder graph: every node (buildNodeObject) then every edge
+/// (buildEdgeObject), in vector order. includePositions=false drops each node's `position`, which
+/// is the key spec 1B's physics identity uses (a drag changes layout, never physics). Values only
+/// — a pure function of its arguments. Non-finite numbers are spelled ("Infinity", "NaN") rather
+/// than dumped as null, so a fixed-T reservoir's +inf capacity is distinguishable from NaN.
+std::string graphKey(const std::vector<PartNode>& nodes, const std::vector<PartEdge>& edges,
+                     bool includePositions);
+
+/// The desired workshop subtree {transforms, routes} in the web serializeDesignFile shape:
+/// records in state insertion order, transform objects {position, rotationY}, route objects
+/// {waypoints, gaugeId, autoRouted}. patchWorkshop step (b) writes exactly this; documentKey
+/// dumps exactly this.
+nlohmann::ordered_json workshopSectionToOjson(const WorkshopFileSection& section);
 
 // --------------------------------------------------------------------------------------------
 // N8 workshop section (contract in cryo/app/workshop_state.hpp; lane W1 implements in

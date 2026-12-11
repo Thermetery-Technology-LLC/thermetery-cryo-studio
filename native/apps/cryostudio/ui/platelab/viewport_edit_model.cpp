@@ -38,14 +38,15 @@ bool viewportEditMatches(const ViewportEditSelection& s, const PlacementQuad& q)
 }
 
 std::optional<ViewportEditHit> pickViewportEditQuad(const std::vector<PlacementQuad>& quads,
-    const CursorRay& ray, std::optional<double> nearestSurface, double surfaceTolerance) {
+    const CursorRay& ray, std::optional<double> nearestSurface, bool selectThroughSurfaces,
+    double surfaceTolerance) {
   std::optional<ViewportEditHit> nearest;
   for (const auto& q : quads) {
     if (!validFace(q.dir)) continue;
     double t = 0;
     const auto hit = planeHit(ray, q.points[0], q.dir, &t);
     if (!hit || (nearest && t >= nearest->distance)) continue;
-    if (nearestSurface && t > *nearestSurface + std::max(0.0, surfaceTolerance)) continue;
+    if (!selectThroughSurfaces && nearestSurface && t > *nearestSurface + std::max(0.0, surfaceTolerance)) continue;
     const auto axes = planeAxes(q.dir);
     bool insideQuad = true;
     for (int a : axes) {
@@ -66,18 +67,25 @@ bool viewportEditPointerMoved(const std::array<double, 2>& start,
          std::max(0.0, pixelThreshold);
 }
 
-bool syncViewportEditSelection(ViewportEditState& s,
+static bool matchesCurrentObject(const ViewportEditState& s,
     const std::vector<cryo::HeatSourceRect>& sources,
-    const std::vector<cryo::SourceBodySpec>& bodies, std::uint64_t revision) {
+    const std::vector<cryo::SourceBodySpec>& bodies) {
   if (!s.selected) return false;
   const auto& pick = *s.selected;
-  const bool valid = validFace(pick.dir) && (pick.region
+  return validFace(pick.dir) && (pick.region
       ? pick.bodyIndex < bodies.size() && pick.index < bodies[pick.bodyIndex].regions.size() &&
         s.identity == bodies[pick.bodyIndex].regions[pick.index].id &&
         s.bodyIdentity == bodies[pick.bodyIndex].id
       : pick.index < sources.size() && s.identity == sources[pick.index].label.value_or("") &&
         static_cast<int>(sources[pick.index].face.value_or(cryo::LoadFaceDir::NegZ)) == pick.dir);
-  if (!valid) { s = {}; return false; }
+}
+
+bool syncViewportEditSelection(ViewportEditState& s,
+    const std::vector<cryo::HeatSourceRect>& sources,
+    const std::vector<cryo::SourceBodySpec>& bodies, std::uint64_t revision) {
+  if (!s.selected) return false;
+  if (!matchesCurrentObject(s, sources, bodies)) { s = {}; return false; }
+  const auto& pick = *s.selected;
   if (revision != s.revision) {
     s.drag.reset();
     s.dirty = false;
@@ -92,9 +100,7 @@ bool syncViewportEditSelection(ViewportEditState& s,
 bool viewportEditContextMatches(const ViewportEditState& state,
     const std::vector<cryo::HeatSourceRect>& sources,const std::vector<cryo::SourceBodySpec>& bodies,
     std::uint64_t captured,std::uint64_t current) {
-  if(captured!=current || state.revision!=captured || !state.selected)return false;
-  auto copy=state;
-  return syncViewportEditSelection(copy,sources,bodies,current);
+  return captured == current && state.revision == captured && matchesCurrentObject(state, sources, bodies);
 }
 
 bool discardViewportEditDraft(ViewportEditState& state,
@@ -106,16 +112,14 @@ bool discardViewportEditDraft(ViewportEditState& state,
   state.drag.reset();state.dirty=false;state.message.clear();return true;
 }
 
-bool beginViewportEditDrag(ViewportEditState& s, const ViewportEditHit& hit,
+bool selectViewportEditObject(ViewportEditState& s, const ViewportEditSelection& p,
     const std::vector<cryo::HeatSourceRect>& sources,
     const std::vector<cryo::SourceBodySpec>& bodies, std::uint64_t revision) {
-  const auto& p = hit.selection;
-  if (!validFace(p.dir) || !finite(hit.point) || (p.region
+  if (!validFace(p.dir) || (p.region
       ? p.bodyIndex >= bodies.size() || p.index >= bodies[p.bodyIndex].regions.size()
       : p.index >= sources.size())) return false;
   s = {};
   s.selected = p;
-  s.facePoint = hit.point;
   s.revision = revision;
   if (p.region) {
     s.region = bodies[p.bodyIndex].regions[p.index];
@@ -129,7 +133,27 @@ bool beginViewportEditDrag(ViewportEditState& s, const ViewportEditHit& hit,
       return false;
     }
   }
+  return true;
+}
+
+bool beginViewportEditDrag(ViewportEditState& s, const ViewportEditHit& hit,
+    const std::vector<cryo::HeatSourceRect>& sources,
+    const std::vector<cryo::SourceBodySpec>& bodies, std::uint64_t revision) {
+  if (!finite(hit.point) || !selectViewportEditObject(s, hit.selection, sources, bodies, revision))
+    return false;
   s.drag = ViewportEditDrag{hit.point, {}, s.load, s.region, false};
+  return true;
+}
+
+bool beginSelectedDieHandleDrag(ViewportEditState& s, const ViewportEditHit& hit,
+    const std::vector<cryo::HeatSourceRect>& sources,
+    const std::vector<cryo::SourceBodySpec>& bodies, std::uint64_t revision) {
+  if (s.drag || hit.selection.region || s.selected != hit.selection || !finite(hit.point) ||
+      !viewportEditContextMatches(s, sources, bodies, s.revision, revision)) return false;
+  s.drag.emplace();
+  s.drag->anchor = hit.point;
+  s.drag->load = s.load;
+  s.drag->wasDirty = s.dirty;
   return true;
 }
 
@@ -137,6 +161,18 @@ bool moveViewportEditDrag(ViewportEditState& s, const CursorRay& ray,
     const std::array<std::array<double, 3>, 2>& bounds,
     const std::vector<cryo::SourceBodySpec>& bodies, bool pastDragThreshold) {
   if (!s.selected || !s.drag || !pastDragThreshold) return false;
+  if (s.drag->dieHandle) {
+    const auto& gesture = *s.drag->dieHandle;
+    const auto& start = s.drag->load;
+    const auto draft = dragDieHandle(gesture.plane, start, gesture.handle, s.drag->anchor, ray,
+                                     gesture.snapSpacing);
+    if (!draft) return false;
+    s.load = *draft;
+    s.drag->moved = true;
+    s.dirty = s.drag->wasDirty || s.load.x != start.x || s.load.y != start.y ||
+              s.load.w != start.w || s.load.d != start.d;
+    return true;
+  }
   const auto& p = *s.selected;
   const auto point = planeHit(ray, s.drag->anchor, p.dir);
   if (!point) return false;
@@ -167,8 +203,8 @@ void cancelViewportEditDrag(ViewportEditState& s) {
   if (!s.drag) return;
   s.load = s.drag->load;
   s.region = s.drag->region;
+  s.dirty = s.drag->wasDirty;
   s.drag.reset();
-  s.dirty = false;
 }
 
 std::string viewportEditDraftRefusal(const ViewportEditState& s,
@@ -197,7 +233,10 @@ bool finishViewportEditDrag(ViewportEditState& s, bool insideViewport, std::uint
     const std::array<std::array<double, 3>, 2>& bounds,
     const std::vector<cryo::SourceBodySpec>& bodies) {
   if (!s.drag) return false;
-  if (!insideViewport || revision != s.revision || !s.drag->moved) {
+  const bool unchangedDie = s.selected && !s.selected->region &&
+      s.load.x == s.drag->load.x && s.load.y == s.drag->load.y &&
+      s.load.w == s.drag->load.w && s.load.d == s.drag->load.d;
+  if (!insideViewport || revision != s.revision || !s.drag->moved || unchangedDie) {
     cancelViewportEditDrag(s);
     return false;
   }

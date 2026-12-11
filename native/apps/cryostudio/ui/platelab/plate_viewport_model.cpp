@@ -39,15 +39,38 @@ void setPlateViewportCamera(PlateViewportState& state, double azimuthDeg, double
   state.camEl = elevationDeg;
 }
 
+void snapPlateCamera(PlateViewportState& state, PlateCameraView view, bool heightfield) {
+  double azimuth = 0.0, elevation = 0.0;
+  switch (view) {
+    case PlateCameraView::Isometric:
+      azimuth = kDefaultAzimuthDeg;
+      elevation = kDefaultElevationDeg;
+      break;
+    case PlateCameraView::Top: elevation = 90.0; break;
+    case PlateCameraView::Bottom: elevation = -90.0; break;
+    case PlateCameraView::Front: break;  // looking from -Y
+    case PlateCameraView::Back: azimuth = 180.0; break;
+    case PlateCameraView::Left: azimuth = -90.0; break;
+    case PlateCameraView::Right: azimuth = 90.0; break;
+  }
+  if (heightfield) {
+    state.hfAz = azimuth;
+    state.hfEl = elevation;
+  } else {
+    setPlateViewportCamera(state, azimuth, elevation);
+  }
+}
+
 void beginPlateCanvasDrag(PlateCanvasNavigation& navigation, int button, bool pressedInside,
-    bool shift, bool canOrbit, bool leftToolCaptures, std::array<double, 2> screenPosition) {
+    bool shift, bool canOrbit, bool leftToolCaptures, std::array<double, 2> screenPosition,
+    bool panTool) {
   if (button < 0 || button >= 3) return;
   auto& action = navigation.buttons[button];
   action = PlateCanvasDrag::None;
   navigation.pressedAt[button] = navigation.consumedAt[button] = screenPosition;
   navigation.passedThreshold[button] = false;
   if (!pressedInside) return;
-  if (button == 2 || (button == 0 && shift)) action = PlateCanvasDrag::Pan;
+  if (button == 2 || (button == 0 && (shift || (canOrbit && panTool)))) action = PlateCanvasDrag::Pan;
   else if (canOrbit && (button == 1 || !leftToolCaptures)) action = PlateCanvasDrag::Orbit;
 }
 
@@ -80,6 +103,14 @@ PlateCanvasDragStep advancePlateCanvasDrag(PlateCanvasNavigation& navigation, in
     navigation.consumedAt[button] = screenPosition;
   }
   return step;
+}
+
+bool plateCanvasClick(const PlateCanvasNavigation& navigation, int button,
+    const std::array<double, 2>& releasePosition, double thresholdPixels) {
+  if (button < 0 || button >= 3) return false;
+  const auto& start = navigation.pressedAt[button];
+  return navigation.buttons[button] == PlateCanvasDrag::Orbit && !navigation.passedThreshold[button] &&
+      std::hypot(releasePosition[0] - start[0], releasePosition[1] - start[1]) < thresholdPixels;
 }
 
 void resetPlateViewportCamera(PlateViewportState& state) {
@@ -403,7 +434,7 @@ bool focusPlatePreparationDiagnostic(PlateViewportState& state,const cryo::app::
   static const std::vector<cryo::SourceBodySpec> noBodies;
   const auto& sources=geometry.sourceRects?*geometry.sourceRects:noSources;
   const auto& bodies=geometry.sourceBodies?*geometry.sourceBodies:noBodies;
-  state.directEdit={};state.selectedBodyId.reset();
+  state.directEdit={};state.selectedBodyId.reset();state.selectedPort.reset();
   if(diagnostic.entityId) {
     const auto& id=*diagnostic.entityId;
     for(size_t i=0;i<sources.size();++i)if(id=="source:"+std::to_string(i)) {

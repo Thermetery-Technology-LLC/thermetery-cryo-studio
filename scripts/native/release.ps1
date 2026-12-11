@@ -18,7 +18,8 @@
        (consumed via the exe-relative SPIR-V lookup, vk/context.cpp resolveSpvDir) +
        third-party MANIFEST + THIRD-PARTY-NOTICES.txt (aggregated verbatim license texts,
        generate-third-party-notices.mjs — fail-closed) + the project LICENSE and NOTICE
-       + the gate ledgers + RELEASE.json, then zips it.
+       + docs/ (docs/user/*.md, flat; Help opens them from there) + the gate ledgers +
+       RELEASE.json, then zips it.
     5. DELETES the temp clone, then smokes the PACKAGED exe on a GPU plate solve — the baked
        SPIR-V default (an absolute path into the now-deleted clone) is gone, so exit 0 proves
        the exe-relative lookup carried the release. Exit 125 (GPU degraded) FAILS the lane on
@@ -109,11 +110,13 @@ $srcNative = Join-Path $src 'native'
 $buildDir = Join-Path $srcNative 'build\dev-w64devkit-full'
 Step 'configure (dev-w64devkit-full)'
 Push-Location $srcNative
+# E17 1C.1 (D-E17-7): this lane is the ONLY setter of CRYO_APP_VERSION (the compiled app version
+# build_info stamps into exports and About); every other configure keeps the 'dev' default.
 if ($ByteReference) {
   Write-Host '  (byte-reference tier ARMED: cryostudio::transient_golden byte-gates all five plate-e9-* cases)'
-  cmake --preset dev-w64devkit-full -DCRYO_GOLDEN_BYTE_REFERENCE=ON | Out-Null
+  cmake --preset dev-w64devkit-full -DCRYO_GOLDEN_BYTE_REFERENCE=ON "-DCRYO_APP_VERSION=$Version" | Out-Null
 } else {
-  cmake --preset dev-w64devkit-full | Out-Null
+  cmake --preset dev-w64devkit-full "-DCRYO_APP_VERSION=$Version" | Out-Null
 }
 if ($LASTEXITCODE -ne 0) { Pop-Location; Fail 'configure failed' }
 Step 'build (all targets)'
@@ -150,6 +153,7 @@ Remove-Item Env:\CRYO_VALIDATION_DIR
 # ---- 4. package --------------------------------------------------------------------------------
 Step "packaging $pkgName"
 Copy-Item (Join-Path $buildDir 'apps\cryostudio\cryostudio.exe') $pkg
+Copy-Item -LiteralPath (Join-Path $src 'native\examples\water-cooled-tec.cryostud.json') -Destination $pkg
 New-Item -ItemType Directory -Force (Join-Path $pkg 'shaders\compiled') | Out-Null
 Copy-Item (Join-Path $src 'native\shaders\compiled\*.spv') (Join-Path $pkg 'shaders\compiled')
 Copy-Item (Join-Path $src 'native\third_party\MANIFEST.json') (Join-Path $pkg 'THIRD-PARTY-MANIFEST.json')
@@ -162,6 +166,16 @@ Copy-Item (Join-Path $src 'NOTICE') (Join-Path $pkg 'NOTICE.txt')
 Step 'aggregating third-party license texts -> THIRD-PARTY-NOTICES.txt'
 node (Join-Path $src 'scripts\generate-third-party-notices.mjs') --dir $src --out (Join-Path $pkg 'THIRD-PARTY-NOTICES.txt')
 if ($LASTEXITCODE -ne 0) { Fail 'generate-third-party-notices failed (missing license text in the clone?)' }
+# User guides: Help > Getting started guide / Exporting from SolidWorks open <exeDir>\docs\<name>.md
+# (resolveHelpTarget, native/apps/cryostudio/ui/help_links.cpp); flat, no subfolders. Fail closed if absent.
+Step 'copying docs\user -> docs'
+$userDocs = @(Get-ChildItem -Path (Join-Path $src 'docs\user') -Filter '*.md' -File -ErrorAction SilentlyContinue)
+foreach ($need in 'getting-started.md', 'solidworks-export.md') {
+  if (-not ($userDocs | Where-Object { $_.Name -eq $need })) { Fail "docs\user\$need is missing in the clone" }
+}
+$docsDir = Join-Path $pkg 'docs'
+New-Item -ItemType Directory -Force $docsDir | Out-Null
+$userDocs | Copy-Item -Destination $docsDir
 $release = [ordered]@{
   name      = $pkgName
   version   = $Version
@@ -170,7 +184,7 @@ $release = [ordered]@{
   date      = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ssK')
   toolchain = 'w64devkit GCC (dev-w64devkit-full preset, CoolProp ON, GPU ON)'
   gates     = 'full ctest (gpu labels included) + run-gpu-gates + cryoparity cpu/gpu --check-determinism; ledgers in reports/'
-  notes     = 'Portable: cryostudio.exe resolves shaders/compiled next to itself (vk/context.cpp resolveSpvDir). Vulkan optional - solves degrade to the CPU engine without a shaderFloat64 device.'
+  notes     = 'Portable: cryostudio.exe resolves shaders/compiled next to itself (vk/context.cpp resolveSpvDir). The window needs a Vulkan driver (without one it prints fatal: and exits). Solves run on the CPU by default; the Plate Lab toggle GPU (Vulkan f64) is off by default and needs a shaderFloat64 device.'
 }
 $release | ConvertTo-Json | Out-File -FilePath (Join-Path $pkg 'RELEASE.json') -Encoding utf8
 $zip = Join-Path $pkgRoot "$pkgName.zip"
@@ -190,6 +204,18 @@ $smoke = & (Join-Path $pkg 'cryostudio.exe') --open $design --plate-use-sample -
 if ($LASTEXITCODE -eq 125) { Fail 'packaged exe DEGRADED to CPU - exe-relative SPIR-V lookup or the GPU is broken' }
 if ($LASTEXITCODE -ne 0) { Fail "packaged-exe smoke failed ($LASTEXITCODE)" }
 if ($smoke -notmatch 'matches sync=1') { Fail 'packaged-exe smoke: async result not byte-identical to sync' }
+
+Step 'portability smoke: packaged Plate Lab graphics pipeline from an unrelated working directory'
+$shaderOverride = [Environment]::GetEnvironmentVariable('CRYO_SPV_DIR')
+Push-Location ([System.IO.Path]::GetTempPath())
+try {
+  [Environment]::SetEnvironmentVariable('CRYO_SPV_DIR', $null)
+  & (Join-Path $pkg 'cryostudio.exe') --surface-smoke
+  if ($LASTEXITCODE -ne 0) { Fail "packaged Plate Lab GPU surface smoke failed ($LASTEXITCODE)" }
+} finally {
+  [Environment]::SetEnvironmentVariable('CRYO_SPV_DIR', $shaderOverride)
+  Pop-Location
+}
 
 # ---- 6. optional publish -----------------------------------------------------------------------
 if ($Publish) {

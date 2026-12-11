@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <numeric>
 
 #include "cryo/plate/viz.hpp"  // extractSurfaceVoxels, finiteTempRange, tempColor
 
@@ -200,15 +201,19 @@ OrbitCamera makeOrbitCamera(const Vec3& center, double maxExtent, int w, int h, 
   const double pole = navigation.fitAspect ? 90.0 : kMaxElevationDeg;
   const double el = std::clamp(elevationDeg, -pole, pole) * kDeg;
   const Vec3 dir = normalize({std::sin(az) * std::cos(el), -std::cos(az) * std::cos(el), std::sin(el)});
-  const double zoom = std::isfinite(navigation.zoom) ? std::clamp(navigation.zoom, 0.05, 100.0) : 1.0;
+  const double zoom = std::isfinite(navigation.zoom)
+      ? std::clamp(navigation.zoom, kMinOrbitZoom, kMaxOrbitZoom) : 1.0;
   const double aspectFit = navigation.fitAspect ? std::max(1.0, 1.0 / aspect) : 1.0;
   const double dist = 2.3 * maxExt * aspectFit / zoom;
   const Vec3 target{center[0] + navigation.targetOffset[0], center[1] + navigation.targetOffset[1],
                     center[2] + navigation.targetOffset[2]};
   const Vec3 eye{target[0] + dir[0] * dist, target[1] + dir[1] * dist, target[2] + dir[2] * dist};
   const double fovy = 42.0 * kPi / 180.0;
-  const Vec3 up = std::abs(elevationDeg) >= 89.999 && navigation.fitAspect ? Vec3{0, 1, 0}
-                                                                                      : Vec3{0, 0, 1};
+  // At a pole the world-Z up vector is parallel to the view direction. Continue the
+  // near-pole screen-up direction so orbiting out of Bottom does not roll the view by 180°.
+  const Vec3 up = std::abs(elevationDeg) >= 89.999 && navigation.fitAspect
+      ? Vec3{-std::sin(az) * std::sin(el), std::cos(az) * std::sin(el), 0.0}
+      : Vec3{0, 0, 1};
   const Mat4 view = lookAt(eye, target, up);
   // Interactive GPU rendering honors clip depth. Scale the near plane with the actual eye
   // distance and retain the model's far extent while zooming into a surface. The historical
@@ -242,11 +247,66 @@ void panOrbitNavigation(OrbitNavigation& navigation, const OrbitCamera& cam,
         (-cam.view[a] * deltaX + cam.view[4 + a] * deltaY) * unitsPerPixel;
 }
 
+void nudgeOrbitNavigation(OrbitNavigation& navigation, const OrbitCamera& cam, int w, int h,
+                          int directionX, int directionY) {
+  if (w < 1 || h < 1) return;
+  const double stepPx = 0.06 * std::min(w, h);
+  panOrbitNavigation(navigation, cam, stepPx * std::clamp(directionX, -1, 1),
+                     stepPx * std::clamp(directionY, -1, 1));
+}
+
+void setOrbitZoom(OrbitNavigation& navigation, double zoom) {
+  if (std::isfinite(zoom)) navigation.zoom = std::clamp(zoom, kMinOrbitZoom, kMaxOrbitZoom);
+}
+
+void fitOrbitNavigation(OrbitNavigation& navigation) {
+  navigation.zoom = 1.0;
+  navigation.targetOffset = {};
+}
+
+bool frameOrbitSelection(OrbitNavigation& navigation, const OrbitCamera& cam, int w, int h,
+                         const OrbitBounds& bounds) {
+  if (w < 1 || h < 1 || !(cam.distance > 0) || !std::isfinite(cam.distance) ||
+      !(cam.focalPx > 0) || !std::isfinite(cam.focalPx) || !std::isfinite(navigation.zoom))
+    return false;
+
+  Vec3 offset{}, halfSize{};
+  for (int axis = 0; axis < 3; ++axis) {
+    const double lo = bounds[0][axis], hi = bounds[1][axis];
+    if (!std::isfinite(lo) || !std::isfinite(hi) || lo > hi) return false;
+    const double center = std::midpoint(lo, hi);
+    offset[axis] = navigation.targetOffset[axis] + (center - cam.target[axis]);
+    halfSize[axis] = hi - center;
+    if (!std::isfinite(offset[axis])) return false;
+  }
+
+  const double radius = std::hypot(halfSize[0], halfSize[1], halfSize[2]);
+  // A point (e.g. a port without an extent) gets a repeatable close-up of its surroundings.
+  double zoom = 8.0;
+  if (radius > 0.0) {
+    const double focalRatio = cam.focalPx / (0.425 * std::min(w, h));
+    // In perspective the silhouette is tangent to the bounding sphere. In orthographic
+    // projection screen radius scales linearly with focal length / camera distance.
+    const double distance = radius * (cam.orthographic ? focalRatio : std::hypot(1.0, focalRatio));
+    if (!std::isfinite(distance)) return false;
+    const double oldZoom = std::clamp(navigation.zoom, kMinOrbitZoom, kMaxOrbitZoom);
+    zoom = std::clamp(cam.distance / distance * oldZoom, kMinOrbitZoom, kMaxOrbitZoom);
+  }
+  navigation.targetOffset = offset;
+  setOrbitZoom(navigation, zoom);
+  return true;
+}
+
+Vec3 orbitAxisInView(const OrbitCamera& cam, int axis) {
+  if (axis < 0 || axis > 2) return {};
+  return {cam.view[axis], -cam.view[4 + axis], cam.view[8 + axis]};
+}
+
 void zoomOrbitNavigation(OrbitNavigation& navigation, const OrbitCamera& cam, int w, int h,
                           double px, double py, double factor, std::optional<Vec3> anchor) {
   if (!(factor > 0.0) || !std::isfinite(factor)) return;
-  const double oldZoom = std::clamp(navigation.zoom, 0.05, 100.0);
-  const double newZoom = std::clamp(oldZoom * factor, 0.05, 100.0);
+  const double oldZoom = std::clamp(navigation.zoom, kMinOrbitZoom, kMaxOrbitZoom);
+  const double newZoom = std::clamp(oldZoom * factor, kMinOrbitZoom, kMaxOrbitZoom);
   if (!anchor) {
     const CursorRay ray = cursorRay(cam, w, h, px, py);
     const Vec3 forward{-cam.view[8], -cam.view[9], -cam.view[10]};

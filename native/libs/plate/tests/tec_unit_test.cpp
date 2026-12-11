@@ -7,6 +7,7 @@
 // Datasheet fixture: TEC1-12706 at Th_ref = 300 K (Qmax 57, ΔTmax 66, Imax 6.4, Vmax 14.4).
 // ============================================================================================
 #include <cmath>
+#include <cstdio>
 #include <optional>
 #include <string>
 #include <vector>
@@ -323,15 +324,11 @@ void testUnsupportedModeE1E4() {
             "E4+tec: TEC_UNSUPPORTED_MODE fires, no tecStages");
 }
 
-// Integration β+γ: the E7β single-phase channel mode is the THIRD deferred composition — the sp
-// SUCCESS path fires the same honesty signal as E1/E4 (the fatal-sp fall-through to E0 legitimately
-// runs the full TEC solve, so only the success path defers). Mirror of the web engine.test.ts case;
-// CoolProp-free via the constant-cp LiquidPropTable (the singlephase_unit_test fixture: T 290..360,
-// cp 4180, h = 4180·(T−290)).
-void testUnsupportedModeSinglePhase() {
+// Constant cp gives us an independent outlet-enthalpy oracle for the water calorimeter.
+cryo::LiquidPropTable waterTable() {
   cryo::LiquidPropTable lt;
   lt.fluid = "Water";
-  lt.pressure = 1e5;
+  lt.pressure = 2e5;
   lt.Tsat = 372.76;
   const int n = 8;
   for (int i = 0; i < n; ++i) {
@@ -343,33 +340,232 @@ void testUnsupportedModeSinglePhase() {
     lt.k.push_back(0.6);
     lt.cp.push_back(4180.0);
   }
+  return lt;
+}
+
+cryo::PlateSimInput waterBlock(double inletTemperature = 300.0) {
   cryo::PlateSimInput sp;
   sp.mesh = cp::generateSamplePlate();
   sp.voxelSize = 0.001;
   sp.material.k = 390;
   sp.material.name = "copper";
-  sp.hCoolant = 5000;
-  sp.Tcoolant = 300;
+  sp.hCoolant = 1e-3;  // effectively insulate any unfed voids; the measured sink is the fed water
+  sp.Tcoolant = inletTemperature;
   sp.wettedMode = cryo::WettedMode::InternalChannels;
   cryo::HeatSourceRect d;
-  d.x = 0.01; d.y = 0.01; d.w = 0.02; d.d = 0.02; d.power = 60; d.label = "die"; d.tec = tec1_12706(3);
+  d.x = 0.01; d.y = 0.01; d.w = 0.02; d.d = 0.02; d.power = 20; d.label = "die"; d.tec = tec1_12706(3);
+  d.contactResistance = 20.0;
   sp.load.sources = {d};
   cryo::ChannelFlowSpec ch;
   ch.refrigerant = "Water";
   ch.mdotTotal = 0.02;
   ch.inletPressure = 200000;
-  ch.inletEnthalpy = 41800.0;  // the fixture's h(300 K) = 4180·(300 − 290)
+  ch.inletEnthalpy = 4180.0 * (inletTemperature - 290.0);
   ch.phase = cryo::ChannelPhase::SinglePhase;
-  ch.inletTemperature = 300.0;
+  ch.inletTemperature = inletTemperature;
   cryo::PortBox inb; inb.min = {0.0015, 0, 0}; inb.max = {0.004, 0.06, 0.008}; ch.inlet = inb;
   cryo::PortBox outb; outb.min = {0.056, 0, 0}; outb.max = {0.0585, 0.06, 0.008}; ch.outlet = outb;
   sp.channels = ch;
-  const cryo::PlateSimResult r = cp::simulatePlate(sp, std::nullopt, nullptr, {}, lt);
-  ct::check(r.ok && r.channels.has_value() && r.channels->phase.has_value() &&
-                *r.channels->phase == cryo::ChannelPhase::SinglePhase,
-            "sp+tec: the single-phase solve actually ran (not the E0 fall-through)");
-  ct::check(hasCode(r.warnings, "TEC_UNSUPPORTED_MODE") && !r.tecStages.has_value(),
-            "sp+tec: TEC_UNSUPPORTED_MODE fires, no tecStages");
+  return sp;
+}
+
+// Replace each active footprint by its solved hot-side heat and independently rerun the
+// ordinary waterblock. Agreement of the entire temperature field detects a wrong footprint
+// even when the net heat and outlet are right.
+cryo::PlateSimResult checkWaterReplacement(const cryo::PlateSimInput& input, const std::string& tag) {
+  const auto table = waterTable();
+  const auto active = cp::simulatePlate(input, std::nullopt, nullptr, {}, table);
+  ct::check(active.ok && active.channels && active.channels->converged &&
+                active.channels->phase == cryo::ChannelPhase::SinglePhase &&
+                active.channels->mixedExitTemperature && active.tecStages,
+            tag + ": coupled TEC and water converged", active.error.value_or(""));
+  if (!active.ok || !active.channels || !active.channels->mixedExitTemperature || !active.tecStages)
+    return active;
+  ct::check(active.provenance && active.provenance->tecEngineVersion &&
+                !hasCode(active.warnings, "TEC_UNSUPPORTED_MODE"),
+            tag + ": reports the active TEC model");
+
+  auto equivalent = input;
+  std::size_t index = 0;
+  double hotPower = 0;
+  const cc::GridView view{active.grid.nx, active.grid.ny, active.grid.nz, active.grid.dx, &active.solid};
+  for (auto& source : equivalent.load.sources) {
+    if (source.tec) {
+      ct::check(index < active.tecStages->size(), tag + ": every TEC has a stage result");
+      if (index >= active.tecStages->size()) return active;
+      const auto& stage = active.tecStages->at(index++);
+      const double pElec = stage.current *
+          (stage.alpha * (stage.Th - stage.Tc) + stage.current * stage.R);
+      ct::check(stage.label == source.label && stage.Qc == source.power &&
+                    close(stage.powerElec, pElec) && close(stage.Qh, stage.Qc + pElec),
+                tag + ": heat and electrical power of each module agree");
+      const auto cells = cc::findLoadedCells(view, {source.x, source.y, source.w, source.d});
+      double footprintSum = 0;
+      for (const auto cell : cells) footprintSum += active.T.at(static_cast<std::size_t>(cell));
+      ct::check(!cells.empty() && closeAbs(stage.Th, footprintSum / cells.size(), 0.002),
+                tag + ": hot face matches its own copper footprint");
+      if (source.contactResistance) {
+        const double junction = stage.Tc + source.power / (source.w * source.d) *
+                                               *source.contactResistance * 1e-6;
+        bool matched = false;
+        if (active.contactSources) {
+          for (const auto& contact : *active.contactSources) {
+            if (contact.label == source.label && close(contact.appliedPower, source.power) &&
+                close(contact.junctionTempPeak, junction)) matched = true;
+          }
+        }
+        ct::check(matched, tag + ": die contact uses cold-face temperature and payload watts");
+      }
+      source.tec.reset();
+      source.power = stage.Qh;
+    }
+    hotPower += source.power;
+  }
+  ct::check(index == active.tecStages->size(), tag + ": exactly one result per attached TEC");
+  ct::check(closeAbs(hotPower, active.totalPower, 0.01) &&
+                closeAbs(hotPower, active.energyBalance.Qout, 0.10),
+            tag + ": all heat applied to the plate is removed through its boundaries");
+  const auto& water = *active.channels;
+  const auto& inlet = *input.channels;
+  const double enthalpyRiseW = inlet.mdotTotal * (water.mixedExitEnthalpy - inlet.inletEnthalpy);
+  const double temperatureRiseW = inlet.mdotTotal * 4180 * (*water.mixedExitTemperature - *inlet.inletTemperature);
+  ct::check(close(temperatureRiseW, enthalpyRiseW) &&
+                closeRelAbs(water.duty, enthalpyRiseW, 0.01, 0.02),
+            tag + ": fed-wall duty equals mixed water enthalpy gain",
+            std::to_string(water.duty) + " vs " + std::to_string(enthalpyRiseW) + " W");
+  if (input.hAmbient)
+    ct::check(hotPower - water.duty > 0.5, tag + ": external losses stay out of water duty");
+  else
+    ct::check(closeRelAbs(water.duty, hotPower, 0.005, 0.05), tag + ": insulated block heats only the water");
+
+  const auto passive = cp::simulatePlate(equivalent, std::nullopt, nullptr, {}, table);
+  ct::check(passive.ok && !passive.tecStages && passive.channels && passive.channels->converged &&
+                passive.solid == active.solid && !active.T.empty() && passive.T.size() == active.T.size(),
+            tag + ": passive comparison solved on the identical mesh", passive.error.value_or(""));
+  if (!passive.ok || !passive.channels || passive.solid != active.solid ||
+      passive.T.size() != active.T.size()) return active;
+  double maxDelta = 0;
+  for (std::size_t i = 0; i < active.T.size(); ++i) {
+    if (!active.solid[i]) continue;
+    if (!std::isfinite(active.T[i]) || !std::isfinite(passive.T[i])) {
+      ct::check(false, tag + ": both runs solve every solid cell");
+      break;
+    }
+    maxDelta = std::max(maxDelta, std::abs(static_cast<double>(active.T[i]) - passive.T[i]));
+  }
+  ct::check(maxDelta < 0.05, tag + ": full copper field matches equivalent hot sources",
+            std::to_string(maxDelta) + " K");
+  // The passive solver stops at a 0.05 K wall-change tolerance and its mixed outlet uses the
+  // accepted march. Compare that outlet at the same tolerance, and compare the polished
+  // fed-wall watts separately so an enthalpy iteration lag cannot mask a misplaced source.
+  if (input.hAmbient && passive.channels->mixedExitTemperature) {
+    std::printf("[TEC water with ambient] active/passive outlet %.6f/%.6f K, fed-wall %.6f/%.6f W, "
+                "passive enthalpy gain %.6f W\n", *water.mixedExitTemperature,
+                *passive.channels->mixedExitTemperature, water.duty, passive.channels->duty,
+                inlet.mdotTotal * (passive.channels->mixedExitEnthalpy - inlet.inletEnthalpy));
+  }
+  const double outletToleranceK = input.hAmbient ? 0.05 : 0.01;
+  ct::check(passive.channels->mixedExitTemperature &&
+                closeAbs(*water.mixedExitTemperature, *passive.channels->mixedExitTemperature, outletToleranceK) &&
+                closeRelAbs(water.duty, passive.channels->duty, 0.01, 0.02),
+            tag + ": water outlet and duty match equivalent hot sources",
+            "outlets " + std::to_string(*water.mixedExitTemperature) + " / " +
+                std::to_string(passive.channels->mixedExitTemperature.value_or(0)) + " K, duties " +
+                std::to_string(water.duty) + " / " + std::to_string(passive.channels->duty) + " W");
+  return active;
+}
+
+void testSinglePhaseTec() {
+  const auto cool = checkWaterReplacement(waterBlock(300), "water at 300 K");
+  const auto warm = checkWaterReplacement(waterBlock(310), "water at 310 K");
+  if (cool.tecStages && warm.tecStages && !cool.tecStages->empty() && !warm.tecStages->empty()) {
+    const auto& a = cool.tecStages->front();
+    const auto& b = warm.tecStages->front();
+    ct::check(b.Th - a.Th > 8 && b.Qh - a.Qh > 0.1,
+              "water: warmer inlet changes module temperature and electrical draw");
+  }
+
+  auto mixed = waterBlock();
+  auto second = mixed.load.sources.front();
+  second.x = 0.035; second.y = 0.025; second.power = 12; second.label = "unpowered TEC";
+  second.tec->current = 0;
+  mixed.load.sources.push_back(second);
+  auto ordinary = second;
+  ordinary.tec.reset();
+  ordinary.x = 0.008; ordinary.y = 0.04; ordinary.power = 5; ordinary.label = "heater";
+  mixed.load.sources.push_back(ordinary);
+  mixed.hAmbient = 120;
+  mixed.Tambient = 295;
+  const auto r = checkWaterReplacement(mixed, "two TECs plus a heater and external cooling");
+  if (r.tecStages && r.tecStages->size() == 2) {
+    const auto& off = r.tecStages->back();
+    ct::check(off.powerElec == 0 && off.Qh == off.Qc && off.Tc > off.Th && !off.COP,
+              "water: zero-current module passively conducts its cold load");
+  }
+}
+
+void testInvalidSinglePhaseTec() {
+  const auto refuses = [](const cryo::PlateSimInput& input, const std::optional<cryo::LiquidPropTable>& table,
+                          const std::string& label) {
+    const auto r = cp::simulatePlate(input, std::nullopt, nullptr, {}, table);
+    ct::check(!r.ok && !r.tecStages && r.error.has_value(), "water+TEC refuses " + label);
+    ct::check(!r.solveForResult || (!r.solveForResult->converged && !r.solveForResult->allowablePower),
+              "water+TEC withholds allowable power for " + label);
+  };
+  auto input = waterBlock();
+  refuses(input, std::nullopt, "a missing liquid table");
+  input.solveFor = cryo::SolveForSpec{"die", 318.15};
+  refuses(input, std::nullopt, "a solve-for-power request without a water model");
+  input = waterBlock();
+  input.channels->outlet = input.channels->inlet;
+  refuses(input, waterTable(), "invalid channel ports");
+  input = waterBlock();
+  input.channels->maxOuterIterations = 2;
+  refuses(input, waterTable(), "a capped coupled iteration");
+  input = waterBlock();
+  input.load.sources.front().tec->iMax = 0;
+  refuses(input, waterTable(), "an unusable module");
+  input = waterBlock();
+  auto nearBoiling = waterTable();
+  nearBoiling.Tsat = 300.1;
+  const auto boiling = cp::simulatePlate(input, std::nullopt, nullptr, {}, nearBoiling);
+  ct::check(!boiling.ok && !boiling.tecStages && hasCode(boiling.warnings, "SP_BOILING_ONSET"),
+            "water+TEC: withhold the combined result when the fed wall reaches boiling");
+
+  // The authored run fits well inside the liquid range. A high-power bracket trial reaches
+  // boiling before reaching this deliberately unattainable junction limit.
+  input.solveFor = cryo::SolveForSpec{"die", 1000.0};
+  nearBoiling.Tsat = 310;
+  const auto search = cp::simulatePlate(input, std::nullopt, nullptr, {}, nearBoiling);
+  ct::check(search.solveForResult && !search.solveForResult->converged &&
+                !search.solveForResult->allowablePower && search.solveForResult->solves > 2,
+            "water+TEC: a failed trial above the authored power cannot establish cooling capacity");
+  input = waterBlock();
+  input.channels->mdotTotal = 1e-4;
+  auto narrow = waterTable();
+  narrow.Tsat = 302;
+  refuses(input, narrow, "low flow with boiling onset");
+}
+
+void testWaterTecLocalSaturation() {
+  const auto input = waterBlock();
+  const double pin = input.channels->inletPressure;
+  auto table = waterTable();
+  table.saturationByPressure = {{pin * 0.5, 370}, {pin, table.Tsat}};
+  const auto subcooled = cp::simulatePlate(input, std::nullopt, nullptr, {}, table);
+  ct::check(subcooled.ok && subcooled.channels && subcooled.channels->converged &&
+                subcooled.channels->totalDP > 1 && subcooled.tecStages,
+            "water TEC: a pressure-resolved liquid operating point converges", subcooled.error.value_or(""));
+  // Manufactured monotonic saturation curve: the inlet stays safely liquid but the channel's
+  // downstream pressure drop lowers its local boiling point to the inlet temperature.
+  table.saturationByPressure = {{pin * 0.5, 299.5}, {pin - 1, 300}, {pin, table.Tsat}};
+  const auto flashes = cp::simulatePlate(input, std::nullopt, nullptr, {}, table);
+  ct::check(!flashes.ok && !flashes.tecStages && hasCode(flashes.warnings, "SP_BOILING_ONSET"),
+            "water TEC: guard against the local saturation temperature at lower channel pressures");
+  table.saturationByPressure = {{pin - 0.001, table.Tsat - 0.001}, {pin, table.Tsat}};
+  const auto outside = cp::simulatePlate(input, std::nullopt, nullptr, {}, table);
+  ct::check(!outside.ok && !outside.tecStages && hasCode(outside.warnings, "SP_PROPS_RANGE"),
+            "water TEC: refuse a marched pressure outside the supplied saturation curve");
 }
 
 // Integration ζ: the E7ζ supercritical channel mode is the FOURTH deferred composition — the sc
@@ -541,7 +737,9 @@ int main() {
   testF1Ambient();
   testTwoRectE0();
   testUnsupportedModeE1E4();
-  testUnsupportedModeSinglePhase();
+  testSinglePhaseTec();
+  testInvalidSinglePhaseTec();
+  testWaterTecLocalSaturation();
   testUnsupportedModeSupercritical();
   testFoldedCapEmitsNotConverged();
   testWarningEmission();

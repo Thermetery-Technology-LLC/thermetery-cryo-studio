@@ -1,13 +1,13 @@
 // ============================================================================================
 // cryo/plate/channels/couple.hpp — E1 outer coupling orchestrator (N4.3, [F]).
 //
-// 1:1 port of src/engine/plate/channels/couple.ts (e1-0.2.0). The outer problem is the fixed
-// point G: T_w → T_w′ on the wall-temperature field at the fed wetted faces. Scheme (frozen,
-// binding): damped Picard on the wall field with the GW E/S factors frozen at the LAGGED bin
-// flux, full ω = 1 steps (map self-contractive, gain 0.6–0.83), growth safeguard (2 consecutive
-// ‖f‖∞ increases → one 0.25·f step), duty under-relax ω = 0.5 with the E/S lag reading the RAW
-// previous extraction, gates walls < 0.05 K AND per-channel duty totals < 1%. Anderson(3) is a
-// flag-gated experiment only (off by default, excluded from every gate). See couple.ts header
+// 1:1 port of src/engine/plate/channels/couple.ts (version: E1_ENGINE_VERSION below). The outer
+// problem is the fixed point G: T_w → T_w′ on the wall-temperature field at the fed wetted faces.
+// Scheme (frozen, binding): damped Picard on the wall field with the GW E/S factors frozen at the
+// LAGGED bin flux, full ω = 1 steps (map self-contractive, gain 0.6–0.83), growth safeguard (2
+// consecutive ‖f‖∞ increases → one 0.25·f step), duty under-relax ω = 0.5 with the E/S lag reading
+// the RAW previous extraction, gates walls < 0.05 K AND per-channel duty totals < 1%. Anderson(3)
+// is a flag-gated experiment only (off by default, excluded from every gate). See couple.ts header
 // and docs/PLAN-E1-native.md Amendments 1–2.
 //
 // Determinism: fixed safeguard rule, fixed evaluation cap min(30, max(2, spec.maxOuter ?? 12)),
@@ -31,7 +31,8 @@
 namespace cryo::plate {
 
 /// E1 (plate per-channel) engine semver — also read by the golden ledger (algorithm identity).
-inline constexpr const char* E1_ENGINE_VERSION = "e1-0.2.0";
+/// e1-0.3.0 (E18 2B.1): ports resolve in the plate-local frame (resolveChannelPorts).
+inline constexpr const char* E1_ENGINE_VERSION = "e1-0.3.0";
 
 /// One per-outer-evaluation observation (the golden-gated trajectory triple).
 struct OuterEvaluationStep {

@@ -5,14 +5,18 @@
 
 #include <algorithm>
 #include <cmath>
+#include <sstream>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "cryo/app/plate_geometry.hpp"
 #include "cryo/app/units.hpp"
+#include "cryo/coupled_htc_version.hpp"
+#include "cryo/plate/adaptive_geometry.hpp"
 #include "cryo/plate/bath_outputs.hpp"  // BATH_CHF_WARN_RATIO / BATH_CHF_CRIT_RATIO (ui F1)
 #include "cryo/plate/channels/jetChf.hpp"  // E12β: kJetChfMultiplierCap (the cap is NEVER retyped)
+#include "cryo/plate/channels/singlePhase/duct.hpp"  // E18 2D.7: kDuctModelTooltip (never retyped)
 #include "ui/platelab/plate_panel_model.hpp"  // bathSelectionLabel (the ε bath title, single-sourced)
 #include "ui/platelab/plate_warning_codes.hpp"  // warning-code constants (ui NOTE 7)
 
@@ -46,11 +50,9 @@ const std::string kMultiply = "\xC3\x97";  // U+00D7 × (E8β meshed spread read
 const std::string kAccuracyRange = kPlusMinus + "20" + kEnDash + "25%";
 const std::string kSolving = "Solving" + kEllipsis;
 
-// D-V6-2: loop-capacity / turndown-floor row tooltips. Byte-mirrored with resultsPanelModel.ts
-// (LOOP_CAPACITY_TOOLTIP / TURNDOWN_FLOOR_TOOLTIP); both literals are manifest-pinned. The turndown
-// floor is a NUMERIC solver limit, NOT a validated compressor minimum-capacity.
+// Both bounds describe the modeled cycle's operating envelope.
 const std::string kLoopCapacityTooltip =
-    "Stage-1 loop capacity ceiling: the maximum imposed load the attached cycle sustains sub-critically.";
+    "Highest total heat load at which the cycle search found a subcritical operating point.";
 const std::string kTurndownFloorTooltip = "Numeric solver limit, not a validated compressor minimum.";
 
 PlateResultRow row(std::string label, std::string value,
@@ -59,6 +61,33 @@ PlateResultRow row(std::string label, std::string value,
                    bool tooltipOnValue = false) {
   return PlateResultRow{std::move(label), std::move(value), tone, std::move(tooltip), chip,
                         tooltipOnValue};
+}
+
+/// E18 2D.7: a channel pressure drop with its unit. Pa below 1 kPa, where the kPa figure of a
+/// waterblock channel (tens of Pa) rounds to "0.1"; fmtDeltaP's kPa from there. The threshold sits
+/// at 999.95 Pa so a value that rounds to 1000.0 Pa is written "1 kPa", never "1,000 Pa".
+/// E18 2D.8 (phase-2 review notes): a value that rounds to zero prints without a sign ("0 Pa",
+/// never "-0 Pa", which fmt gives for a tiny negative acceleration).
+std::string fmtChannelDeltaP(double Pa) {
+  if (std::isfinite(Pa) && std::abs(Pa) < 999.95) {
+    std::string s = fmt(Pa, 1);
+    if (!s.empty() && s[0] == '-' && s.find_first_of("123456789") == std::string::npos) s.erase(0, 1);
+    return s + " Pa";
+  }
+  return fmtDeltaP(Pa);
+}
+
+/// E18 2D.7: the single-phase engine version the result was stamped with, for the accuracy chip's
+/// tooltip: Adaptive stamps it beside its algorithm version (channelsEngineVersion), Uniform as
+/// provenance.engineVersion. A result with neither falls back to the compiled version.
+std::string singlePhaseEngineVersion(const cryo::PlateSimResult& result) {
+  if (result.provenance.has_value()) {
+    if (result.provenance->channelsEngineVersion.has_value())
+      return *result.provenance->channelsEngineVersion;
+    if (!result.adaptive && !result.provenance->engineVersion.empty())
+      return result.provenance->engineVersion;
+  }
+  return cryo::E7_SP_ENGINE_VERSION;
 }
 
 /// Is `code` on this result's warning list? (E12β: a tooltip may only point at a warning that
@@ -72,15 +101,18 @@ bool hasWarning(const std::vector<cryo::SimWarning>& warnings, std::string_view 
 
 PlateChannelsView presentChannels(
     const cryo::PlateChannelsResult& channels,
-    const cryo::app::PlateResultPresentationProvenance* provenance) {
+    const cryo::app::PlateResultPresentationProvenance* provenance,
+    const std::string& singlePhaseVersion, bool hasTec) {
   PlateChannelsView view;
+  // Result-level phase: the rows and the accuracy hint. E7ζ: the supercritical march is sensible
+  // too (exit TEMPERATURE, no superheat/quality).
   const bool isSinglePhase =
       channels.phase.has_value() && *channels.phase == cryo::ChannelPhase::SinglePhase;
-  // E7ζ: the supercritical march is sensible too (exit TEMPERATURE, no superheat/quality).
   const bool isSupercritical =
       channels.phase.has_value() && *channels.phase == cryo::ChannelPhase::Supercritical;
-  const bool isSensible = isSinglePhase || isSupercritical;
-  view.rows.push_back(row("Plate duty", fmtQ(channels.duty)));
+  const bool isSensible = isSensiblePhase(channels.phase);
+  view.rows.push_back(row(hasTec ? "Heat to coolant" : "Plate duty",
+                          fmtQ(channels.duty, hasTec ? 1 : 0)));
 
   const std::optional<cryo::app::PlateChannelCycleContext> context =
       provenance != nullptr ? provenance->channelCycleContext : std::nullopt;
@@ -97,7 +129,32 @@ PlateChannelsView presentChannels(
   view.rows.push_back(row("Convergence", channels.converged ? "converged" : "not converged",
                           channels.converged ? PlateResultTone::Ok : PlateResultTone::Warning,
                           std::nullopt, true));
-  view.rows.push_back(row("Total " + kDelta + "P", fmtDeltaP(channels.totalDP)));
+  // E18 2D.8: the channel rule (Pa below 1 kPa), like the split row under it and the table.
+  view.rows.push_back(row("Total " + kDelta + "P", fmtChannelDeltaP(channels.totalDP)));
+  // E18 2D.7 (spec 2D "Results and user interface"): the pressure-drop split of the channel with
+  // the highest ΔP (the first one on a tie), read from its dPParts. A channel without dPParts shows
+  // no split, and no other channel stands in for it: a floored channel keeps its
+  // CHANNEL_MARCH_PRESSURE_FLOOR warning and nothing else ([F] rulings 30(c), 37).
+  {
+    const cryo::ChannelResult* highest = nullptr;
+    for (const cryo::ChannelResult& channel : channels.channels)
+      if (highest == nullptr || channel.dP > highest->dP) highest = &channel;
+    if (highest != nullptr) {
+      if (const auto split = channelDpSplit(*highest)) {
+        std::string value;
+        for (const ChannelDpSplitPart& part : *split) {
+          if (!value.empty()) value += " " + kMiddleDot + " ";
+          value += std::string(part.label) + " " + fmtChannelDeltaP(part.pascals);
+        }
+        view.rows.push_back(row(
+            kDelta + "P split", value, PlateResultTone::Default,
+            "Channel " + std::to_string(highest->id) + ", the channel with the highest " + kDelta +
+                "P (" + fmtChannelDeltaP(highest->dP) +
+                "): friction, inlet and outlet port losses and acceleration, which sum to its " +
+                kDelta + "P."));
+      }
+    }
+  }
   // E7β single-phase / E7ζ supercritical: the meaningful output is the mixed exit TEMPERATURE
   // (no superheat/quality).
   if (isSensible) {
@@ -119,21 +176,28 @@ PlateChannelsView presentChannels(
   view.table.reserve(channels.channels.size());
   for (const cryo::ChannelResult& channel : channels.channels) {
     // E7β single-phase / E7ζ supercritical: exit column is the sensible exit temperature
-    // (Tf.back()); dryout is inert.
+    // (Tf.back()); dryout is inert. Decided per channel (the shared rule, effectiveChannelPhase),
+    // which equals the result-level answer for every engine result.
+    const std::optional<cryo::ChannelPhase> phase = effectiveChannelPhase(channel, channels);
+    const bool sensible = isSensiblePhase(phase);
+    const bool channelSupercritical =
+        phase.has_value() && *phase == cryo::ChannelPhase::Supercritical;
+    const bool channelSinglePhase =
+        phase.has_value() && *phase == cryo::ChannelPhase::SinglePhase;
     const std::string exit =
-        isSensible
+        sensible
             ? fmt(channel.Tf.empty() ? std::nan("") : channel.Tf.back(), 1) + " K"
         : channel.exitQuality.has_value()
             ? "x " + fmt(*channel.exitQuality, 2)
             : "SH " + fmt(channel.exitSuperheat, 1) + " K";
-    const bool dryoutChip = !isSensible && channel.dryout;
+    const bool dryoutChip = !sensible && channel.dryout;
     view.table.push_back(PlateChannelTableRow{
         std::to_string(channel.id), fmt(cryo::app::toGs(channel.mdot), 2),
-        fmt(channel.dP / 1e3, 1), exit,
+        fmtChannelDeltaP(channel.dP), exit,
         dryoutChip ? "dryout" : kEmDash,
         channel.dryout ? PlateResultTone::Warning : PlateResultTone::Default,
-        isSupercritical ? "supercritical — no dryout"
-        : isSinglePhase ? "single-phase — no dryout"
+        channelSupercritical ? "supercritical — no dryout"
+        : channelSinglePhase ? "single-phase — no dryout"
                         : "dryout margin " + fmt(channel.dryoutMarginK, 1) + " K",
         dryoutChip, fmt(channel.hMean, 0), fmt(channel.charge * 1e3, 3)});
   }
@@ -148,11 +212,13 @@ PlateChannelsView presentChannels(
             "warnings as part of the answer.",
         true};
   } else if (isSinglePhase) {
+    // E18 2D.7: the native duct-shape and entrance model (D-E18-6). The tooltip's model,
+    // uncertainty and lower-bound text is duct.hpp's constant; this file adds only the engine
+    // version the result carries. Native only: the web keeps its fully developed chip.
     view.accuracy = PlateResultHint{
-        "single-phase h: fully-developed laminar (conservative)",
-        "Single-phase waterblock h uses the fully-developed laminar Nusselt number " + kEmDash +
-            " it under-predicts h in short entrance-dominated channels, so the die temperature is "
-            "over-predicted (conservative).",
+        "single-phase h: developing laminar, duct shape",
+        std::string(cryo::plate::kDuctModelTooltip) + " Single-phase engine " +
+            singlePhaseVersion + ".",
         true};
   } else if (provenance == nullptr || !provenance->channelsCorrelation.has_value()) {
     view.accuracy = PlateResultHint{
@@ -227,11 +293,35 @@ PlateForwardLoopView presentForwardLoop(const cryo::CoupledForwardLoop& loop, do
 std::string noResultMessage(bool running, std::string_view noPlateReason) {
   if (running) return kSolving;
   return "No plate result yet. " +
-         (noPlateReason.empty() ? std::string("Load a mesh and run the plate sim.")
+         (noPlateReason.empty() ? std::string("Choose Run plate when the plate geometry is ready.")
                                 : std::string(noPlateReason));
 }
 
 }  // namespace
+
+std::optional<cryo::ChannelPhase> effectiveChannelPhase(const cryo::ChannelResult& channel,
+                                                        const cryo::PlateChannelsResult& channels) {
+  return channel.phase.has_value() ? channel.phase : channels.phase;
+}
+
+bool isSensiblePhase(const std::optional<cryo::ChannelPhase>& phase) {
+  return phase.has_value() && (*phase == cryo::ChannelPhase::SinglePhase ||
+                               *phase == cryo::ChannelPhase::Supercritical);
+}
+
+bool isSensibleChannel(const cryo::ChannelResult& channel,
+                       const cryo::PlateChannelsResult& channels) {
+  return isSensiblePhase(effectiveChannelPhase(channel, channels));
+}
+
+std::optional<std::array<ChannelDpSplitPart, 3>> channelDpSplit(const cryo::ChannelResult& channel) {
+  if (!channel.dPParts.has_value()) return std::nullopt;
+  const cryo::ChannelDpParts& parts = *channel.dPParts;
+  return std::array<ChannelDpSplitPart, 3>{
+      ChannelDpSplitPart{"dP_friction", "friction", parts.friction},
+      ChannelDpSplitPart{"dP_ports", "ports", parts.ports},
+      ChannelDpSplitPart{"dP_accel", "acceleration", parts.acceleration}};
+}
 
 PlateResultsView presentPlateResults(
     const cryo::PlateSimResult* result, bool running,
@@ -250,12 +340,23 @@ PlateResultsView presentPlateResults(
       row("T base avg", fmtT(result->TbaseAvg)),
       row("R j" + kEnDash + "c", fmtRes(result->Rjc)),
       row(kDelta + "T to coolant", fmtK(result->Rjc * result->totalPower)),
-      row("Total power", fmt(result->totalPower, 0) + " W"),
+      row(result->tecStages ? "Heat applied to plate" : "Total power",
+          fmt(result->totalPower, result->tecStages ? 1 : 0) + " W"),
       row("Wetted area", fmt(result->wettedArea * 1e4, 1) + " cm" + kSuperscriptTwo),
       row("Energy balance", std::isfinite(balancePct) ? fmt(balancePct, 2) + " %" : kEmDash,
           balanceOk ? PlateResultTone::Ok : PlateResultTone::Warning),
-      row("Iterations", fmt(static_cast<double>(result->iterations), 0)),
   };
+  if (result->tecStages && result->channels) {
+    view.main.push_back(row("Coupling iterations", std::to_string(result->channels->outerIterations),
+                            PlateResultTone::Default, "Iterations to settle the TEC, copper and coolant together."));
+  } else {
+    view.main.push_back(row("Iterations", fmt(static_cast<double>(result->iterations), 0)));
+  }
+  if (provenance && provenance->fixedCoolantCycleDutyW) {
+    view.main.push_back(row("Fixed coolant temperature",
+        "from " + fmtQ(*provenance->fixedCoolantCycleDutyW) + " cycle",
+        PlateResultTone::Default, "This plate run held the coolant temperature from the earlier cycle run."));
+  }
 
   if (result->adaptive) {
     const auto& field = *result->adaptive;
@@ -271,6 +372,23 @@ PlateResultsView presentPlateResults(
       case cryo::AdaptiveResolutionState::BudgetExhausted: resolution = "budget exhausted"; break;
       case cryo::AdaptiveResolutionState::Unresolved: resolution = "unresolved"; break;
       case cryo::AdaptiveResolutionState::Cancelled: resolution = "cancelled"; break;
+    }
+    // E16_RESOURCE_LIMIT covers several different stops. Only this reason identifies
+    // the physical-region list; a cell limit or an allocation failure needs other advice.
+    if (field.resolution == cryo::AdaptiveResolutionState::BudgetExhausted &&
+        field.resolutionReason.starts_with("Physical refinement request budget exhausted")) {
+      resolution = "refinement region limit reached";
+      const auto& policy = field.requestedPolicy;
+      std::ostringstream note;
+      note << "Adaptive used all " << cryo::plate::GeometryPreparationLimits{}.maxPhysicalRegions
+           << " refinement regions before confirming the " << policy.temperatureTolerance
+           << " K target. Temperatures are from the last completed mesh. "
+              "Cell budget limits the mesh cell count separately. ";
+      if (policy.markingFraction.value_or(1.0) < 1.0)
+        note << "In Simulation setup, raising Marking fraction toward 1 can request fewer regions at the same tolerance.";
+      else
+        note << "If a larger temperature change is acceptable, increase Temperature tolerance in Simulation setup and rerun.";
+      view.resolutionNote = note.str();
     }
     view.main.push_back(row("Resolution check", resolution,
         field.resolution == cryo::AdaptiveResolutionState::TargetMet ? PlateResultTone::Ok : PlateResultTone::Warning,
@@ -303,7 +421,8 @@ PlateResultsView presentPlateResults(
       // A +z or side-face load is reported by its placement row instead; walking it would read
       // its in-plane u/v as x/y and print an unrelated temperature under the source's label.
       const cryo::HeatSourceRect& source = provenance->loadSources[si];
-      if (source.face && *source.face != cryo::LoadFaceDir::NegZ) continue;
+      // The copper under a TEC is its hot face. Its stage and contact rows carry the die temperature.
+      if (source.tec || (source.face && *source.face != cryo::LoadFaceDir::NegZ)) continue;
       const cryo::app::JunctionEstimate& junction = junctions[si];
       view.junctions.push_back(row(
           junction.label, junction.columns > 0 ? fmtT(junction.meanT) : kEmDash,
@@ -486,26 +605,27 @@ PlateResultsView presentPlateResults(
   // solver constant. Mirror of resultsPanelModel.ts solveForPresentation.
   if (result->solveForResult.has_value()) {
     const cryo::SolveForResult& sfr = *result->solveForResult;
+    const auto& stamp = result->provenance;
+    const bool coupledHtc = stamp && (stamp->engineVersion == cryo::COUPLED_HTC_ENGINE_VERSION ||
+                                      stamp->coupledEngineVersion == cryo::COUPLED_HTC_ENGINE_VERSION);
+    const bool coupled = sfr.loop.has_value() || coupledHtc ||
+                         (stamp && (stamp->engineVersion == cryo::COUPLED_ENGINE_VERSION ||
+                                    stamp->coupledEngineVersion.has_value()));
     PlateSolveForView sv;
     sv.rows.push_back(row(
-        "Allowable power",
+        coupled ? "Allowable power" : "Plate-only power",
         sfr.allowablePower.has_value() ? fmt(*sfr.allowablePower, 0) + " W" : kEmDash,
         sfr.converged ? PlateResultTone::Default : PlateResultTone::Warning));
     sv.rows.push_back(row(
         "Achieved junction",
         sfr.achievedJunctionTemp.has_value() ? fmtT(*sfr.achievedJunctionTemp) : kEmDash));
-    // D-V4-8: which constraint bound the allowable power — present-IFF a pool-boiling mode ran the
-    // solve-for. A burnout bound (CHF / film boiling / loop capacity) is toned as a warning (the die
-    // honestly sits below the junction limit). Mirror of resultsPanelModel.ts.
+    // A refrigeration or boiling limit can bind while the die is still below the junction target.
     if (sfr.bindingConstraint.has_value()) {
       sv.rows.push_back(row("Binding constraint", bindingConstraintLabel(*sfr.bindingConstraint),
                             *sfr.bindingConstraint == "junction" ? PlateResultTone::Default
                                                                  : PlateResultTone::Warning));
     }
-    // D-V5-5: coupled loop readout — present-IFF the COUPLED module produced this result (the cycle
-    // was re-solved at each candidate load, so the pool state IS the cycle's cold-loop state at the
-    // allowable). Pool pressure in bar, pool temperature in °C, and the cycle residual in the
-    // cycle-results exponential style. Byte-mirrored with resultsPanelModel.ts; labels manifest-pinned.
+    // A coupled solve reports its pool and residual here when it returned finite readouts.
     // MINOR-1 (v0.5 review): surface loop.cycleConverged — on the infeasible-at-zero edge the finish()
     // forward-solve re-solves the cycle at an INFEASIBLE load, so the loop block carries a diverged
     // Newton iterate whose poolPressure/poolTemp are NOT a real operating point. Suppress the pool rows
@@ -513,8 +633,10 @@ PlateResultsView presentPlateResults(
     // residual is then the honest non-converged tell. Mirror of resultsPanelModel.ts.
     if (sfr.loop.has_value()) {
       const bool cycleConverged = sfr.loop->cycleConverged;
-      sv.rows.push_back(row("Pool pressure", cycleConverged ? fmtP(sfr.loop->poolPressure) : kEmDash));
-      sv.rows.push_back(row("Pool temperature", cycleConverged ? fmtT(sfr.loop->poolTemp) : kEmDash));
+      sv.rows.push_back(row(coupledHtc ? "Evaporating pressure" : "Pool pressure",
+                            cycleConverged ? fmtP(sfr.loop->poolPressure) : kEmDash));
+      sv.rows.push_back(row(coupledHtc ? "Evaporating temperature" : "Pool temperature",
+                            cycleConverged ? fmtT(sfr.loop->poolTemp) : kEmDash));
       sv.rows.push_back(row("Cycle residual", fmtCycleResidual(sfr.loop->cycleResidual),
                             cycleConverged ? PlateResultTone::Default : PlateResultTone::Warning));
       // D-V6-2: the stage-1 loop capacity ceiling x + the turndown floor — CYCLE-ONLY quantities that
@@ -529,7 +651,7 @@ PlateResultsView presentPlateResults(
     }
     sv.rows.push_back(row(
         "Method", sfr.method == "affine" ? "affine (closed form)" : "bisection"));
-    sv.rows.push_back(row("Solves", fmt(static_cast<double>(sfr.solves), 0)));
+    sv.rows.push_back(row(coupledHtc ? "Plate solves" : "Solves", fmt(static_cast<double>(sfr.solves), 0)));
     sv.rows.push_back(row("Convergence", sfr.converged ? "converged" : "not converged",
                           sfr.converged ? PlateResultTone::Ok : PlateResultTone::Warning,
                           std::nullopt, true));
@@ -538,22 +660,21 @@ PlateResultsView presentPlateResults(
                     ? std::string("Not converged: the allowable power is a lower bound.")
                     : std::string("Not converged: solved at the input powers.");
     }
-    // D-V5-5: the advisory is COUPLED-only now — gated on the loop block (present-IFF the coupled
-    // module ran, which supersedes the 0.4.2 plate-local "verify loop capacity" caveat by actually
-    // re-solving the cycle at each candidate). The loop-binding case adds the honest "no sub-critical
-    // operating point" line. Both literals are manifest-pinned; mirror of resultsPanelModel.ts.
     if (sfr.loop.has_value()) {
-      std::string advisory =
-          "Allowable incorporates loop capacity — the cycle was re-solved at each candidate load.";
+      sv.advisory = "The refrigeration cycle was solved at each trial heat load.";
       if (sfr.bindingConstraint.has_value() && *sfr.bindingConstraint == "loop")
-        advisory += " Loop capacity binds: the cycle has no sub-critical operating point above this load.";
-      sv.advisory = std::move(advisory);
+        sv.advisory += " The cycle search found no higher load with a subcritical operating point.";
+    } else if (coupled) {
+      sv.advisory = "The coupled solve reported no refrigeration operating point.";
+    } else {
+      sv.advisory = "Cooling follows the plate boundary conditions. This solve did not check refrigeration capacity.";
     }
     view.solveFor = std::move(sv);
   }
 
   if (result->channels.has_value()) {
-    view.channels = presentChannels(*result->channels, provenance);
+    view.channels =
+        presentChannels(*result->channels, provenance, singlePhaseEngineVersion(*result), result->tecStages.has_value());
   }
 
   if (result->flooded.has_value()) {
@@ -703,9 +824,9 @@ PlateResultsView presentPlateResults(
           row("T hot (plate)", fmtT(stage.Th)),
           row("Cooling lift", fmtK(stage.Th - stage.Tc),
               stage.Th - stage.Tc > 0.0 ? PlateResultTone::Ok : PlateResultTone::Warning),
-          row("Qc pumped", fmtQ(stage.Qc)),
-          row("Qh rejected", fmtQ(stage.Qh)),
-          row("Electrical power", fmtQ(stage.powerElec)),
+          row("Cold-side die load", fmtQ(stage.Qc, 1)),
+          row("Heat to plate", fmtQ(stage.Qh, 1)),
+          row("Electrical power", fmtQ(stage.powerElec, 1)),
       };
       if (stage.COP.has_value()) rows.push_back(row("COP", fmt(*stage.COP, 2)));
       const std::string title = stage.label.has_value() && !stage.label->empty()
@@ -718,10 +839,7 @@ PlateResultsView presentPlateResults(
     // No valid stages, but a TEC may be configured: frame WHY it produced none so the configured
     // TEC never silently vanishes (ui NOTE 5). Both notes key on the registry code constants (NOTE 7).
     //  - THERMAL_RUNAWAY: no steady state (composed with kEmDash, so out of the string-parity gate).
-    //  - UNSUPPORTED_MODE: the plate ran on a deferred composition — E1 coupled / single-phase /
-    //    supercritical channels or the E4 flooded pool — where the TEC is not applied (bath
-    //    composes fully via TecFold and never emits it) — a plain literal, gated in
-    //    bathStringParity.json.
+    //  - UNSUPPORTED_MODE: the stage was omitted on a deferred composition.
     bool runaway = false;
     bool unsupported = false;
     for (const cryo::SimWarning& w : result->warnings) {

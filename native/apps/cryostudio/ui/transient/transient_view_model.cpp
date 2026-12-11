@@ -8,8 +8,11 @@
 #include <algorithm>
 #include <cmath>
 #include <set>
+#include <utility>
 
 #include "cryo/app/units.hpp"  // [QW-4] spec-echo formatting (fmt/fmtT — presentation boundary)
+#include "cryo/app/app_state.hpp"  // E18 2A.7: transientSubmitInput
+#include "cryo/plate/simulate.hpp"  // hostMemoryStageARefusal (E19 no-cap)
 
 namespace cryostudio::ui {
 
@@ -245,8 +248,10 @@ TransientSpecDraft normalizeSpecDraft(TransientSpecDraft d) {
   // exactly as CLI --run-transient does on the same file — the F-5 philosophy ("a nonsensical
   // persisted value is the engine's to refuse loudly") applied to this field. A silent clamp
   // here made UI-Run march a different schedule than the CLI on an invalid design.
-  // A field of view a few frames wide is the floor; anything below ~8 MB cannot keep a single
-  // 600k-cell frame, so clamp there (the ring degrades to breakpoints + peak only above it).
+  // A field of view a few frames wide is the floor. A kept frame is 8 B per grid cell
+  // (planKeyframes), so 8 MiB holds one frame of about a million cells; clamp there. A larger grid
+  // keeps fewer frames and the ring degrades to breakpoints + peak. (The floor was sized for one
+  // frame at the old 600,000-cell default, which E19 no-cap removed.)
   const double budgetFloor = 8.0 * 1024.0 * 1024.0;
   if (!isFin(d.frameBudgetBytes) || d.frameBudgetBytes < budgetFloor)
     d.frameBudgetBytes = budgetFloor;
@@ -606,6 +611,27 @@ std::vector<double> transientBreakpointTimes(const TransientProfileStore& store,
     }
   }
   return std::vector<double>(nodes.begin(), nodes.end());
+}
+
+TransientSubmitInput transientSubmitInput(const cryo::app::AppState& app) {
+  TransientSubmitInput out;
+  if ((out.refusal = app.singlePhaseChannelSetupBlocker(true))) return out;
+  if (app.plate.generator.has_value()) {
+    // E19 no-cap: Run's stage A before the Run-time cavity check voxelizes on this thread.
+    const std::optional<cryo::PlateSimInput> in = app.plateInput();
+    if (in && (!in->discretization || in->discretization->mode == cryo::DiscretizationMode::Uniform)) {
+      if (std::optional<cryo::PlateSimResult> memory = cryo::plate::hostMemoryStageARefusal(*in)) {
+        out.refusal = memory->error.value_or(std::string());
+        return out;
+      }
+    }
+    if (std::optional<std::string> refusal = app.coldPlateGeneratorStatus(true).voidRefusal) {
+      out.refusal = std::move(refusal);
+      return out;
+    }
+  }
+  out.input = app.plateInput();
+  return out;
 }
 
 }  // namespace cryostudio::ui

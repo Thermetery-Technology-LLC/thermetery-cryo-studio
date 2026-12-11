@@ -1,50 +1,44 @@
-// ============================================================================================
-// ui/chrome_state.hpp — shell-chrome contract (N5.2). [F]-owned.
-//
-// Shared state + action surface between the shell (window_app.cpp) and the chrome bars
-// (ui/top_bar.*, ui/status_bar.*). Mirrors the web chrome's store slice:
-//
-//   Worker status/error come directly from AppState's EngineCoordinator, matching web
-//   selectWorkerStatus + workerError. ChromeState owns presentation-transient state only.
-//
-//   ChromeState.loadError/loadErrorUntil <-> TopBar's transient load-error banner: shown
-//   until ImGui::GetTime() passes loadErrorUntil (the web auto-dismisses after 6 s). Display
-//   timing only — never feeds solver state (determinism policy is untouched).
-//
-// The bars READ cryo::app::AppState (view / derived cycleRunning() / cycleStale / compileErrors /
-// cycleResult / fluids) and WRITE only through it (setView) or through ChromeActions — all
-// solve/save/load side effects stay in the shell, exactly like the web components dispatch
-// store actions. The bars never touch SolverThread or the filesystem directly.
-// ============================================================================================
+// Native document and workspace chrome. The shell owns every document and job operation.
 #pragma once
 
 #include <functional>
 #include <string>
 
-#include "cryo/app/app_state.hpp"  // cryo::app::AppState (the store mirror the bars read)
+#include "cryo/app/app_state.hpp"
 
 namespace cryostudio::ui {
 
-/// Transient chrome state owned by the shell's ShellState; mutated by the bars.
 struct ChromeState {
-  std::string loadError;       ///< TopBar banner text; empty = no banner
-  double loadErrorUntil{0.0};  ///< ImGui::GetTime() deadline for the 6 s auto-dismiss
+  std::string loadError;
+  double loadErrorUntil{0.0};
+  std::string undoNotice;
+  double undoNoticeUntil{0.0};
 };
 
-/// Shell-provided actions the top bar invokes (web: store actions / file input handlers).
+struct WorkspaceRunRequest {
+  cryo::app::EngineJobKind kind;
+  cryo::app::AppView origin;
+
+  bool keepWorkspaceOnCycleCompletion() const { return origin == cryo::app::AppView::Platelab; }
+};
+
 struct ChromeActions {
-  std::function<void()> onRun;         ///< runCycle analogue (disabled unless Ready && !running)
-  std::function<void()> onSaveDesign;  ///< native save dialog + AppState::serializeDesign
-  std::function<void()> onLoadDesign;  ///< native open dialog + AppState::loadDesign
-  std::function<void(const std::string& demoId)> onLoadDemo;  ///< TopBar.loadDemo(demoId)
+  std::function<void()> onRunCycle;
+  std::function<void()> onRunPlate;
+  std::function<void()> onCancelPlate;
+  std::function<void()> onSaveDesign;
+  std::function<void()> onLoadDesign;
+  std::function<void(const std::string& demoId)> onLoadDemo;
+  std::function<void()> onNewDesign;
+  std::function<void()> onSaveDesignAs;
+  std::function<void(const std::string& path)> onOpenRecent;
+  std::string documentName;
+  bool modified{false};
+  bool documentBusy{false};
+  bool solverBusy{false};
 };
 
-// Draw the top chrome band (brand, view tabs, Demos dropdown, Save/Load, Run + spinner,
-// transient load-error banner). Mutates app.view on tab click. ui/top_bar.cpp.
-void drawTopBar(cryo::app::AppState& app, ChromeState& chrome, const ChromeActions& actions);
-
-// Draw the bottom status band (engine dot + label, compile-error count that jumps to Builder,
-// solve-failed text, KPI chips with the stale asterisk). ui/status_bar.cpp.
-void drawStatusBar(cryo::app::AppState& app);
+void drawTopBar(cryo::app::AppState& app, const ChromeActions& actions);
+void drawStatusBar(cryo::app::AppState& app, ChromeState& chrome);
 
 }  // namespace cryostudio::ui

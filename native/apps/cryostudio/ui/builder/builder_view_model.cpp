@@ -40,8 +40,9 @@ std::optional<EvaporatorLoopReadback> evaporatorLoopReadback(const cryo::PlateLo
              (s.closureIterations == 1 ? " closure evaluation, " : " closure evaluations, ") +
              (s.closureConverged ? "converged" : "NOT converged") +
              (loopResult->ok ? "" : " — the loop run refused") +
-             (bound ? ". --apply-loop-to-evaporator writes Return T and Medium ṁ·cp into this "
-                      "part (the panel control lands with the loop panel, M5)."
+             (bound ? ". The Loop card's 'Apply return T and ṁ·cp to Evaporator part' button "
+                      "writes Return T and Medium ṁ·cp into this part (the "
+                      "--apply-loop-to-evaporator flag does the same without the window)."
                     : ".");
   return out;
 }
@@ -102,6 +103,27 @@ void inspectorUnmounted(InspectorUiState& state) {
 void builderViewUnmounted(BuilderUiState& state) {
   state.canvas = cryo::app::CanvasState{};
   state.canvasSizeScreen = cryo::app::Vec2{};
+  inspectorUnmounted(state.inspector);
+}
+
+void builderEditRestored(BuilderUiState& state, const cryo::app::AppState& app) {
+  cryo::app::CanvasState& canvas = state.canvas;
+  canvas.drag = cryo::app::DragKind::None;
+  canvas.dragNodeId.clear();
+  canvas.dragGrabOffset = cryo::app::Vec2{};
+  canvas.wire.reset();
+  canvas.lastPointerScreen = cryo::app::Vec2{};
+  canvas.dragMoved = false;
+  if (canvas.selectedEdgeId) {
+    bool exists = false;
+    for (const cryo::app::PartEdge& edge : app.edges) {
+      if (edge.id == *canvas.selectedEdgeId) {
+        exists = true;
+        break;
+      }
+    }
+    if (!exists) canvas.selectedEdgeId.reset();
+  }
   inspectorUnmounted(state.inspector);
 }
 

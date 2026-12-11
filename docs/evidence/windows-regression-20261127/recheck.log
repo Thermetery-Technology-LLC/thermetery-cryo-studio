@@ -1,0 +1,48 @@
+Test project C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full
+    Start 127: plate::singlephase_golden_test
+    Test #127: plate::singlephase_golden_test ....***Failed    0.14 sec
+FAIL: plate-sp-waterblock — canonical dump differs from the committed native self-golden at byte 22 of 699172/699169 (committed ...{"Rjc":0.11817267764116196,"T":[316.3236999511719,316.3228454589844,316.32366943... vs actual ...{"Rjc":0.11817267764113865,"T":[316.3236999511719,316.3228454589844,316.32366943...)
+  native-sp: plate-sp-waterblock: engine e7-sp-native-1.1.0, Tmax 326.41790453979922 K, TbaseAvg 323.63453552822773 K, Rjc 0.11817267764113865 K/W, ch0 dP 64.340547297644662 Pa, ch0 hMean 1982.2163344459675 W/m2K, 0 warning(s)
+
+    Start 279: cryostudio::plate_e2e_generator
+    Test #279: cryostudio::plate_e2e_generator ...***Failed    3.03 sec
+CMake Error at C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/apps/cryostudio/plate_e2e_generator.cmake:78 (message):
+  plate_e2e_generator: the dump bytes changed: SHA-256
+  fa25b415d074a7be4e2719fad79536ac9ae8704f57a763a9adf1cea007718c76, pinned
+  ee2e056e8df533723935eab9d37fd0a7e5a03af28f51a11b5dce2cc838dccc1f
+  (C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/tests/fixtures/plate-generated-serpentine.sha256).
+
+  The pin was minted on Linux aarch64 (GCC 13.3, glibc, dev-linux-gcc) and is
+  a per-environment pin (E18 [F] rulings 8, 30 and 34).  On Linux aarch64 a
+  mismatch means a generator, design-writer or solver change moved these
+  bytes: find it, and re-pin only for an intended, reviewed change.  On any
+  other machine, the owner's Windows build above all, a mismatch is an OWNER
+  DECISION (a per-platform pin or a tolerance tier): do NOT re-mint or edit
+  the expected file there to make this test pass, and record the observed
+  SHA-256 in the status table instead.
+Call Stack (most recent call first):
+  C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/apps/cryostudio/plate_e2e_generator.cmake:146 (_generator_check_pin)
+
+
+
+
+0% tests passed, 2 tests failed out of 2
+
+Label Time Summary:
+app         =   3.03 sec*proc (1 test)
+coolprop    =   3.17 sec*proc (2 tests)
+cpu         =   0.14 sec*proc (1 test)
+plate       =   3.17 sec*proc (2 tests)
+
+Total Test time (real) =   3.18 sec
+
+The following tests FAILED:
+	127 - plate::singlephase_golden_test (Failed)           coolprop cpu plate
+	279 - cryostudio::plate_e2e_generator (Failed)          app coolprop plate
+ctest : Errors while running CTest
+At line:5 char:1
++ ctest --test-dir native/build/dev-w64devkit-full -R '^(plate::singlep ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Errors while running CTest:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 

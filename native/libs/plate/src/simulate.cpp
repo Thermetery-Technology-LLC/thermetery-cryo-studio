@@ -61,9 +61,11 @@ cryo::PlateSimResult simulatePlateForward(
     const std::function<void(std::optional<double>, const std::string&)>& onProgress,
     const std::optional<cryo::LiquidPropTable>& liquidTable,
     const std::optional<cryo::SupercriticalPropTable>& scTable,
-    const std::function<bool()>& cancelled) {
+    const std::function<bool()>& cancelled,
+    ThinFeatureMeasurementCache* thinFeatureCache) {
   if (input.discretization && input.discretization->mode == cryo::DiscretizationMode::Adaptive)
-    return simulateAdaptivePlate(input, table, onProgress, liquidTable, scTable, cancelled, backend);
+    return simulateAdaptivePlate(input, table, onProgress, liquidTable, scTable, cancelled, backend,
+                                 thinFeatureCache);
   const auto progress = [&](double pct, const std::string& note) {
     if (onProgress) onProgress(std::optional<double>(pct), note);
   };
@@ -72,13 +74,16 @@ cryo::PlateSimResult simulatePlateForward(
   // boundary faces → E0 uniform-h Robin → heat loads) moved VERBATIM to simulate_prep.hpp
   // (preparePlate) so transient.cpp shares it. The bindings below keep every remaining call
   // site textually unchanged — the forward path is byte-identical (plate goldens gate it).
-  PreparedPlate prep = preparePlate(input, table, progress);
+  PreparedPlate prep = preparePlate(input, table, progress, thinFeatureCache);
   if (prep.refusal.has_value()) return std::move(*prep.refusal);
   std::vector<SimWarning> warnings = std::move(prep.warnings);
 
   const VoxelGrid& grid = prep.grid();
   const bool ihsActive = prep.ihsActive;
   const int64_t addedLayers = prep.addedLayers;
+  // E18 2A.7: the couples' port-resolve layers, from the rule the native port check shares.
+  const ChannelPortLayers portLayers =
+      channelPortLayers(prep.bodiesActive, addedLayers, prep.vox.grid.nz);
   const bool isBath = prep.isBath;
   const std::vector<uint8_t>& cls = prep.cls;
   const cc::BoundaryFaces& faces = prep.faces;
@@ -114,6 +119,9 @@ cryo::PlateSimResult simulatePlateForward(
     owned = cc::makeConductionBackend(cc::BackendPreference::Cpu);
     be = owned.get();
   }
+  // E19 no-cap: release retained backend state only if it is in the way, and hand the backend
+  // the headroom this admitted run leaves (no budget ⇒ none).
+  simprep::applyHostHeadroom(input, prep, *be);
 
   // --- E7α bath branch (LN2 pot / dry-ice bath) ------------------------------------------------
   // The interior-cavity wetted set was collected above (Bath -> InternalChannels on the sealed
@@ -284,6 +292,8 @@ cryo::PlateSimResult simulatePlateForward(
     // never reached). Absent/twoPhase falls to the E1 branch (byte-identical). Mirror of index.ts.
     if (phase == cryo::ChannelPhase::SinglePhase) {
       if (liquidTable.has_value()) {
+        std::optional<TecFold> channelTec;
+        if (!tecTracks.empty()) channelTec.emplace(tecTracks, nonTecNeumann, 1.0);
         SinglePhaseCoupleArgs spargs;
         spargs.input = input;
         spargs.grid = grid;
@@ -291,6 +301,10 @@ cryo::PlateSimResult simulatePlateForward(
         spargs.neumann = neumann;
         spargs.appliedPower = appliedPower;
         spargs.backend = be;
+        if (channelTec) {
+          spargs.tecFold = &*channelTec;
+          spargs.cancelled = cancelled;
+        }
         // The orchestrator re-collects faces after sealing ports. Keep the prep's
         // directional exclusion there too, including the ambient Robin set.
         spargs.loadFaceMask = prep.loadFaceMask.empty() ? nullptr : &prep.loadFaceMask;
@@ -300,26 +314,29 @@ cryo::PlateSimResult simulatePlateForward(
         // addedLayers would MOVE a shipped population. Bodies refuse alongside an IHS slab
         // (simulate_prep.hpp), so under `bodiesActive` addedLayers is purely the body augment.
         if (prep.bodiesActive) {
-          spargs.addedLayers = addedLayers;
+          spargs.addedLayers = portLayers.addedLayers;  // E18 2A.7: channelPortLayers
           spargs.cellK = prep.cellK;
           spargs.interfaces = prep.interfaceFaces;
           // E14/M4: the original plate's upper bound, passed whenever bodies are placed. A
           // component grid can carry room-air rows above the plate even when that component
           // later dropped (SOURCE_BODY_OVERLAP); every other body grid ends at the plate top,
           // where the bound equals nz and the port seal and leak scan are the shipped ones.
-          spargs.plateTopLayer = addedLayers + prep.vox.grid.nz;
+          spargs.plateTopLayer = portLayers.plateTopLayer;
         }
         if (onProgress) spargs.onProgress = onProgress;
-        const SinglePhaseCoupleOutcome outcome = runSinglePhaseChannels(spargs);
+        SinglePhaseCoupleOutcome outcome = runSinglePhaseChannels(spargs);
+        for (const auto& w : outcome.warnings) warnings.push_back(w);
         if (outcome.ok) {
-          for (const auto& w : outcome.warnings) warnings.push_back(w);
-          // BLOCKER-1 analogue (integration β+γ): TEC does not compose with the E7β single-phase
-          // march yet — the third deferred composition beside E1/E4 (D-E7-14 rev.). Emit a critical
-          // TEC_UNSUPPORTED_MODE per rect (never silent); no tecStages; finalizeResult gets no
-          // tecColdByRect (plain-anchored contactSources). The fatal-sp fall-through to E0 below
-          // legitimately runs the full TEC solve. Mirror of index.ts.
-          for (const TecTrack& t : tecTracks)
-            warnings.push_back(tecUnsupportedMode(t.rect->label, "single-phase channels (E7β)"));
+          appliedPower = outcome.appliedPower;
+          if (channelTec && prep.anyFaceLoad) {
+            std::size_t stage = 0;
+            for (std::size_t i = 0; i < prep.loadTracks.size(); ++i) {
+              if (!prep.loadTracks[i].rect->tec) continue;
+              auto& placement = prep.loadPlacements[i];
+              placement.appliedPower = outcome.depositedStageWatts[stage++];
+              placement.fluxDensity = placement.appliedPower / placement.landedArea;
+            }
+          }
           if (outcome.sol.excludedSolidCells > 0) {
             warnings.push_back(
                 W("ISOLATED_SOLID", WarningSeverity::Warning, "Isolated solid island(s) excluded."));
@@ -335,10 +352,7 @@ cryo::PlateSimResult simulatePlateForward(
               droppedPower, outcome.wettedArea, faceArea, warnings,
               // Rjc against the coolant inlet temperature (the meaningful single-phase reference).
               input.channels->inletTemperature,
-              // E14/M0 (D-E13-21 breakage 3): no TEC fold on this path (TEC_UNSUPPORTED_MODE
-              // above), and the per-body readouts. EMPTY bodyTracks ⇒ finalizeResult's
-              // `!bodyTracks->empty()` guard leaves `sourceBodies` absent — byte-identical.
-              nullptr, &prep.bodyTracks,
+              channelTec ? &outcome.coldByRect : nullptr, &prep.bodyTracks,
               // E14 INTEGRATION (M0 × M1 × M2): M1 wired `placements` to the plain-E0 site only,
               // on the then-true reasoning that "regions live on bodies, which every other mode
               // refuses" — M0 lifted exactly that refusal. A region on a body under channels now
@@ -348,11 +362,20 @@ cryo::PlateSimResult simulatePlateForward(
           progress(100, "done");
           result.channels = outcome.channels;
           result.provenance = outcome.provenance;
+          if (channelTec) result.tecStages = std::move(outcome.tecStages);
           stampIhsProvenance(result);  // E8/α: slab on a coupled base rides ihsEngineVersion
           return result;
         }
-        for (const auto& w : outcome.warnings) warnings.push_back(w);  // fatal → fall through to E0
+        if (channelTec) {
+          const std::string msg = warnings.empty() ? "The water-cooled TEC solve failed." : warnings.back().message;
+          return gridResult(grid, std::move(warnings), msg);
+        }
       } else {
+        if (!tecTracks.empty()) {
+          const std::string msg = "An active water-cooled TEC requires a single-phase liquid-property table.";
+          warnings.push_back(W("SP_PROPS_RANGE", WarningSeverity::Critical, msg));
+          return gridResult(grid, std::move(warnings), msg);
+        }
         warnings.push_back(spPropsRange(input.channels->refrigerant, "liquid-property table unavailable"));
       }
     } else if (phase == cryo::ChannelPhase::Supercritical) {
@@ -371,10 +394,10 @@ cryo::PlateSimResult simulatePlateForward(
         scargs.backend = be;
         scargs.loadFaceMask = prep.loadFaceMask.empty() ? nullptr : &prep.loadFaceMask;
         if (prep.bodiesActive) {  // E14/M0 (D-E13-21) — see the single-phase branch above.
-          scargs.addedLayers = addedLayers;
+          scargs.addedLayers = portLayers.addedLayers;  // E18 2A.7: channelPortLayers
           scargs.cellK = prep.cellK;
           scargs.interfaces = prep.interfaceFaces;
-          scargs.plateTopLayer = addedLayers + prep.vox.grid.nz;
+          scargs.plateTopLayer = portLayers.plateTopLayer;
         }
         if (onProgress) scargs.onProgress = onProgress;
         const SupercriticalCoupleOutcome outcome = runSupercriticalChannels(scargs);
@@ -422,10 +445,10 @@ cryo::PlateSimResult simulatePlateForward(
       cargs.backend = be;
       cargs.loadFaceMask = prep.loadFaceMask.empty() ? nullptr : &prep.loadFaceMask;
       if (prep.bodiesActive) {  // E14/M0 (D-E13-21) — see the single-phase branch above.
-        cargs.addedLayers = addedLayers;
+        cargs.addedLayers = portLayers.addedLayers;  // E18 2A.7: channelPortLayers
         cargs.cellK = prep.cellK;
         cargs.interfaces = prep.interfaceFaces;
-        cargs.plateTopLayer = addedLayers + prep.vox.grid.nz;
+        cargs.plateTopLayer = portLayers.plateTopLayer;
       }
       if (onProgress) cargs.onProgress = onProgress;
       const CoupleOutcome outcome = runCoupledChannels(cargs);
@@ -590,8 +613,22 @@ cryo::PlateSimResult simulatePlateForward(
 
 }  // namespace
 
+ChannelPortLayers channelPortLayers(bool bodiesActive, std::int64_t addedLayers,
+                                    std::int64_t plateGridNz) {
+  ChannelPortLayers out;
+  if (!bodiesActive) return out;
+  out.addedLayers = addedLayers;
+  out.plateTopLayer = addedLayers + plateGridNz;
+  return out;
+}
+
 std::optional<cryo::PlateSimResult> plateDiscretizationRefusal(const cryo::PlateSimInput& input) {
   return simprep::discretizationRefusal(input);
+}
+
+std::optional<cryo::PlateSimResult> hostMemoryStageARefusal(const cryo::PlateSimInput& input) {
+  std::vector<cryo::SimWarning> warnings;
+  return simprep::memoryStageARefusal(input, simprep::AdmissionExtras{}, warnings);
 }
 
 cryo::PlateSimResult simulatePlate(
@@ -600,11 +637,19 @@ cryo::PlateSimResult simulatePlate(
     const std::function<void(std::optional<double>, const std::string&)>& onProgress,
     const std::optional<cryo::LiquidPropTable>& liquidTable,
     const std::optional<cryo::SupercriticalPropTable>& scTable,
-    const std::function<bool()>& cancelled) {
+    const std::function<bool()>& cancelled,
+    ThinFeatureMeasurementCache* thinFeatureCache) {
   if (auto refusal = plateDiscretizationRefusal(input)) return std::move(*refusal);
   if (!input.solveFor.has_value())
-    return simulatePlateForward(input, table, backend, onProgress, liquidTable, scTable, cancelled);
+    return simulatePlateForward(input, table, backend, onProgress, liquidTable, scTable, cancelled,
+                                thinFeatureCache);
   const cryo::SolveForSpec& spec = *input.solveFor;
+  // Step 2C.5b (spec 2C's risks table): every probe, the verification replay and any fallback
+  // forward solve below prepare the same mesh, so they share one thin-feature measurement — the
+  // caller's cache when it passed one (a cycle-coupled search), else this controller's own.
+  ThinFeatureMeasurementCache ownThinFeatures;
+  ThinFeatureMeasurementCache* const thin =
+      thinFeatureCache != nullptr ? thinFeatureCache : &ownThinFeatures;
 
   // --- designation validation: the label must match EXACTLY ONE source (mirror index.ts) ----
   std::vector<std::size_t> matches;
@@ -614,7 +659,7 @@ cryo::PlateSimResult simulatePlate(
   }
   if (matches.size() != 1 || !std::isfinite(spec.maxJunctionTemp)) {
     cryo::PlateSimResult result =
-        simulatePlateForward(input, table, backend, onProgress, liquidTable, scTable, cancelled);
+        simulatePlateForward(input, table, backend, onProgress, liquidTable, scTable, cancelled, thin);
     result.warnings.push_back(W(
         "SOLVEFOR_BAD_SOURCE", WarningSeverity::Critical,
         !std::isfinite(spec.maxJunctionTemp)
@@ -711,14 +756,19 @@ cryo::PlateSimResult simulatePlate(
     bool evaluable{true};
     double chfRatio{std::numeric_limits<double>::quiet_NaN()};
   };
+  const bool waterTecSearch = input.channels && input.channels->phase == ChannelPhase::SinglePhase &&
+      std::any_of(input.load.sources.begin(), input.load.sources.end(),
+                  [](const HeatSourceRect& s) { return s.tec.has_value(); });
+  std::string waterTecProbeError;
   const auto probe = [&](double power) -> Probe {
     work.load.sources[index].power = power;
     // R2: non-pool probes warm-start; the probe's own field then seeds the next one (keepWarm).
     if (warmStartProbes && warmField.has_value())
       work.warmStart = cryo::PlateWarmStart{*warmField};
     const cryo::PlateSimResult r =
-        simulatePlateForward(work, table, backend, {}, liquidTable, scTable, cancelled);
+        simulatePlateForward(work, table, backend, {}, liquidTable, scTable, cancelled, thin);
     solves++;
+    if (waterTecSearch && !r.ok) waterTecProbeError = r.error.value_or("coupled TEC and channel solve failed");
     if (warmStartProbes) keepWarm(r);  // pool probes never consume it — skip the copy too
     const double Tj = measureJunction(r, work.load.sources[index]);
     if (poolKind == PoolBurnout::None) return {Tj, false, true};
@@ -749,7 +799,7 @@ cryo::PlateSimResult simulatePlate(
     // controller's loField replay (coupled.cpp finish), which has no such equivalence gate.
     work.warmStart.reset();
     cryo::PlateSimResult r =
-        simulatePlateForward(work, table, backend, onProgress, liquidTable, scTable, cancelled);
+        simulatePlateForward(work, table, backend, onProgress, liquidTable, scTable, cancelled, thin);
     solves++;
     const double achieved = measureJunction(r, work.load.sources[index]);
     // The burnout bound was requested (pool mode) but could not be evaluated at the returned solve
@@ -766,6 +816,13 @@ cryo::PlateSimResult simulatePlate(
     sfr.label = spec.label;
     sfr.method = method;
     sfr.solves = solves;
+    if (waterTecSearch && (!r.ok || !std::isfinite(achieved))) {
+      sfr.converged = false;
+      r.solveForResult = std::move(sfr);
+      r.warnings.push_back(W("SOLVEFOR_NOT_CONVERGED", WarningSeverity::Warning,
+                             "The final coupled TEC and channel run could not verify an allowable power."));
+      return r;
+    }
     sfr.converged = converged;
     // Finite-guarded post-assigns (D-E7-21: the golden canonicalizer throws on non-finite).
     if (std::isfinite(power)) sfr.allowablePower = power;
@@ -779,10 +836,11 @@ cryo::PlateSimResult simulatePlate(
   // Degenerate designation (non-finite probe / slope): forward at the INPUT powers.
   const auto notConverged = [&](const std::string& why) -> cryo::PlateSimResult {
     cryo::PlateSimResult r =
-        simulatePlateForward(input, table, backend, onProgress, liquidTable, scTable, cancelled);
+        simulatePlateForward(input, table, backend, onProgress, liquidTable, scTable, cancelled, thin);
     solves++;
     r.warnings.push_back(W("SOLVEFOR_NOT_CONVERGED", WarningSeverity::Warning,
-                           "solveFor could not determine an allowable power (" + why +
+                           "solveFor could not determine an allowable power (" +
+                               (waterTecProbeError.empty() ? why : waterTecProbeError) +
                                ") — solved forward at the input powers instead."));
     cryo::SolveForResult sfr;
     sfr.label = spec.label;
@@ -809,6 +867,7 @@ cryo::PlateSimResult simulatePlate(
   // below detects unreachability as "no probe was ever feasible" instead.
   const Probe t0 = probe(0);
   const bool zeroKnown = std::isfinite(t0.Tj);
+  if (waterTecSearch && !zeroKnown) return notConverged("the zero-load TEC and channel run failed");
   if (zeroKnown && t0.Tj > Tlimit) return unreachable();
 
   if (method == "affine") {

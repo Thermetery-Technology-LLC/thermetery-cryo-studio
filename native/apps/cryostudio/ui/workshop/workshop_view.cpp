@@ -81,7 +81,7 @@ constexpr double kPi = 3.14159265358979323846;
 
 // LiveReadouts.tsx:16 — container title while stale.
 constexpr const char* kStaleTitle =
-    "Design changed since this solve — these readouts are stale; hit Run";
+    "The cycle inputs have changed. Choose Run cycle to refresh these readouts.";
 
 // cb-spin stand-in — same 4-phase glyph spinner as ui/top_bar.cpp (display-only).
 const char* spinnerGlyph(double t) {
@@ -224,7 +224,7 @@ void drawHud(ca::AppState& app, WorkshopViewState& state, const WorkshopViewDeps
   // Run-button width (top_bar precedent) + collapsed header width (hud.css width:max-content).
   const float runLabelW = app.cycleRunning()
                               ? ImGui::CalcTextSize("Solving").x + ImGui::CalcTextSize("X ").x
-                              : ImGui::CalcTextSize("▶ Run").x;
+                              : ImGui::CalcTextSize("Run cycle").x;
   const float runW = std::max(104.0f * uiScale(), runLabelW + style.FramePadding.x * 2.0f);
   const float caretTitleW = ImGui::CalcTextSize("▾").x + 6.0f * uiScale() +
                             ImGui::CalcTextSize("Live physics").x;
@@ -273,7 +273,7 @@ void drawHud(ca::AppState& app, WorkshopViewState& state, const WorkshopViewDeps
     if (app.cycleRunning()) {
       std::snprintf(runLabel, sizeof(runLabel), "%s Solving", spinnerGlyph(ImGui::GetTime()));
     } else {
-      std::snprintf(runLabel, sizeof(runLabel), "▶ Run");
+      std::snprintf(runLabel, sizeof(runLabel), "Run cycle");
     }
     if (ImGui::Button(runLabel, ImVec2(runW, 0.0f))) {
       // Web RunButton: push pending debounced route writes into the graph FIRST so the
@@ -294,9 +294,8 @@ void drawHud(ca::AppState& app, WorkshopViewState& state, const WorkshopViewDeps
       const cryo::SystemResult* result = app.cycleResult.get();
       if (result == nullptr) {
         mutedTextWrapped(!app.compileErrors.empty()
-                             ? "System doesn\xE2\x80\x99t compile yet \xE2\x80\x94 fix the "
-                               "graph errors, then Run."
-                             : "No results yet \xE2\x80\x94 press Run to solve the cycle.");
+                             ? "Fix the graph errors in Builder, then choose Run cycle."
+                             : "Choose Run cycle to calculate the workshop readouts.");
       } else if (!result->ok) {
         const std::string msg = "Solver failed: " + (result->error.has_value()
                                                          ? *result->error

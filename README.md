@@ -11,7 +11,9 @@ The repository contains two open-source implementations:
 - **Web app** (`src/`) —
   Vite + React 19 + TypeScript, zustand, React Flow, three.js. The 2D graph
   builder and 3D "workshop" scene run in the browser; cycle and plate solves use a Web Worker
-  with CoolProp (WASM).
+  with CoolProp (WASM). The web app is frozen as of 2026-11-24: it gets no new features, the
+  native app is the product, its numbers can differ from the native app's, and it refuses to
+  save or run a design that carries content it would drop or not solve.
 - **Native app** (`native/`) — a C++20 / Vulkan / Dear ImGui Windows desktop
   app (`cryostudio.exe`, Track C). It reads web-authored v5 design files but owns its physics,
   performance work, UI, and roadmap independently. It includes a Workshop 3D view, Builder
@@ -23,6 +25,13 @@ The engines no longer promise feature or numeric parity. Each keeps its own dete
 and engine-versioned fixtures. The durable cross-product contract is design-file compatibility:
 native must keep reading web-authored v5 files and preserve keys it does not model. The binding
 policy and transitional legacy-gate rules live in `AGENTS.md` / `CLAUDE.md`.
+
+## User guides
+
+For engineers using the native app (`cryostudio.exe`). They also open from the app's **Help** menu.
+
+- [Getting started](docs/user/getting-started.md) — download, start and solve a liquid cold plate from the Waterblock template in about 15 minutes.
+- [Exporting from SolidWorks](docs/user/solidworks-export.md) — STL export settings, orientation and bodies the importer reads correctly.
 
 ## Architecture
 
@@ -69,10 +78,11 @@ The earlier execution epics E1–E5 and E7–E10 are closed:
   warnings. Licensed RP-948 access has since unblocked a held-out UA′ recalibration, but no
   replacement constant has yet qualified.
 
-Later work includes E12 jet-impingement CHF, E13 native source bodies and plate loops, and
-E14 3-D load placement. E14's M4/M6 completion remains subject to final acceptance. E6
-(RP-948-qualified capillary characterization), E11 (game layer), and E15 (secondary coolant
-loop) are proposals; see their kickoff and status records for their boundaries and evidence.
+Later work includes E12 jet-impingement CHF, E13 native source bodies and plate loops,
+E14 3-D load placement, and E15 secondary coolant loop (adopted; its loop panel, M5, is built
+on the E17/E18 integration branch and not yet on `main`). E14's M4/M6 completion remains
+subject to final acceptance. E6 (RP-948-qualified capillary characterization) and E11 (game
+layer) are proposals; see their kickoff and status records for their boundaries and evidence.
 
 Three release batches also landed on their own ledgers: **0.4.x** (correctness + 3D-view
 polish, pool-boiling burnout feasibility), **0.5.x** (coupled solve-for-power honoring loop

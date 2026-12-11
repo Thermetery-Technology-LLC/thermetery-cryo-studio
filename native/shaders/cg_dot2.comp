@@ -7,13 +7,15 @@
 // then the 256-lane tree. Fixed shape for NGROUPS = 1024 always. Dispatch: 1 workgroup.
 // See CG_KERNELS.md.
 #extension GL_ARB_gpu_shader_fp64 : require
+// All floating-point destinations, including SSBO/shared values, are precise.
+// shader::fp_contract verifies NoContraction on the compiled arithmetic.
 
 layout(local_size_x = 256) in;
 const uint LS = 256u;
 const uint NGROUPS = 1024u;
 
-layout(std430, binding = 8) readonly buffer PartBuf { double PART[]; };
-layout(std430, binding = 9) buffer ScalBuf { double SCAL[]; };
+layout(std430, binding = 8) readonly buffer PartBuf { precise double PART[]; };
+layout(std430, binding = 9) buffer ScalBuf { precise double SCAL[]; };
 
 layout(push_constant) uniform PC {
     uint n;
@@ -22,12 +24,12 @@ layout(push_constant) uniform PC {
     uint dstB;
 } pc;
 
-shared double sdata[LS];
+shared precise double sdata[LS];
 
 double treeSum(uint base) {
     uint tid = gl_LocalInvocationID.x;
     // Fixed 4-load sequential accumulation per lane, in ascending offset order.
-    double acc = PART[base + tid];
+    precise double acc = PART[base + tid];
     acc += PART[base + tid + 256u];
     acc += PART[base + tid + 512u];
     acc += PART[base + tid + 768u];
@@ -37,17 +39,17 @@ double treeSum(uint base) {
         if (tid < s) sdata[tid] += sdata[tid + s];
         barrier();
     }
-    double result = sdata[0];
+    precise double result = sdata[0];
     barrier();  // protect sdata before any subsequent treeSum call
     return result;
 }
 
 void main() {
-    double a = treeSum(0u);
+    precise double a = treeSum(0u);
     if (gl_LocalInvocationID.x == 0u) SCAL[pc.dstA] = a;
     if (pc.mode == 1u) {
         barrier();
-        double b = treeSum(NGROUPS);
+        precise double b = treeSum(NGROUPS);
         if (gl_LocalInvocationID.x == 0u) SCAL[pc.dstB] = b;
     }
 }

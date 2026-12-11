@@ -1,7 +1,11 @@
 #include "cryo/plate/adaptive_channels.hpp"
 #include "cryo/plate/sample.hpp"
+#include "double_double.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdint>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -52,6 +56,43 @@ cryo::PlateSimInput curvedInput(double& length) {
   in.channels->inlet=cryo::PortBox{{0.0015,0.005,0.006},{0.003,0.011,0.010}};
   in.channels->outlet=cryo::PortBox{{0.013,0.005,0.006},{0.0145,0.011,0.010}};
   return in;
+}
+// A duct swept along x through rings that are one (u=y,v=z) polygon translated
+// to a sine centreline; every side wall quad is a parallelogram (ruled and
+// exactly planar when the ring offsets add exactly in float). Caps fan from
+// ring vertex 0, so a ring with one reflex vertex must list it first.
+struct SweptDuct {cryo::PlateSimInput input;std::vector<double> x;std::vector<std::array<double,2>> centre;};
+SweptDuct sweptDuct(const std::vector<std::array<double,2>>& ring,size_t steps,double amplitude) {
+  SweptDuct out;out.input=input();auto& in=out.input;in.mesh=makeBoxMesh({0,0,0},{0.016,0.016,0.016});in.load.sources[0].w=in.load.sources[0].d=0.016;
+  using Point=std::array<float,3>;std::vector<std::vector<Point>> rings;
+  for(size_t i=0;i<=steps;++i) {
+    const double t=static_cast<double>(i)/static_cast<double>(steps);const float x=static_cast<float>(0.002+0.012*t);
+    const float y=static_cast<float>(0.008+amplitude*std::sin(std::numbers::pi*t)),z=0.008f;
+    std::vector<Point> r;std::array<double,2> mean{};
+    for(const auto& o:ring){r.push_back(Point{x,y+static_cast<float>(o[0]),z+static_cast<float>(o[1])});mean[0]+=r.back()[1];mean[1]+=r.back()[2];}
+    out.x.push_back(x);out.centre.push_back({mean[0]/static_cast<double>(ring.size()),mean[1]/static_cast<double>(ring.size())});rings.push_back(std::move(r));
+  }
+  const auto tri=[&](const Point& a,const Point& b,const Point& c){for(const auto& p:{a,c,b})for(float value:p)in.mesh.positions.push_back(value);}; // inward cavity
+  const auto quad=[&](const Point& a,const Point& b,const Point& c,const Point& d){tri(a,b,c);tri(a,c,d);};
+  const size_t n=ring.size();
+  for(size_t i=0;i<steps;++i)for(size_t k=0;k<n;++k)quad(rings[i][k],rings[i][(k+1)%n],rings[i+1][(k+1)%n],rings[i+1][k]);
+  for(size_t k=1;k+1<n;++k){tri(rings.front()[0],rings.front()[k+1],rings.front()[k]);tri(rings.back()[0],rings.back()[k],rings.back()[k+1]);}
+  in.channels->inlet=cryo::PortBox{{0.0015,0.004,0.004},{0.003,0.012,0.012}};
+  in.channels->outlet=cryo::PortBox{{0.013,0.004,0.004},{0.0145,0.012,0.012}};
+  return out;
+}
+// For a centrally symmetric ring (square, diamond) each section of a swept
+// duct is the ring translated to the linear interpolation of the ring centres,
+// so its centroid is known independently of the section code.
+double centrelineError(const SweptDuct& duct,const AdaptiveChannelGeometry& g) {
+  double worst=0;
+  for(size_t j=1;j+1<g.centerline.size();++j) { // ends are extrapolated, not sections
+    const auto& p=g.centerline[j];
+    const size_t i=std::min(duct.x.size()-2,static_cast<size_t>(std::upper_bound(duct.x.begin(),duct.x.end(),p[0])-duct.x.begin())-1);
+    const double t=(p[0]-duct.x[i])/(duct.x[i+1]-duct.x[i]);
+    for(size_t d=0;d<2;++d)worst=std::max(worst,std::abs(p[d+1]-(duct.centre[i][d]+t*(duct.centre[i+1][d]-duct.centre[i][d]))));
+  }
+  return worst;
 }
 cryo::LiquidPropTable liquid() {
   cryo::LiquidPropTable t;t.fluid="Water";t.pressure=300000;t.Tsat=373;
@@ -191,6 +232,38 @@ int main() {
       double accounted=0;for(double A:channel.bins.A)accounted+=A*channel.bins.ds;
       check(near(accounted,channel.bins.volume,1e-12),"curved equal-arclength bins conserve actual adaptive void volume");
       std::cout<<"curved length="<<channel.bins.L<<" m, authored reference="<<referenceLength<<" m\n";
+      // E17 P2 (D-E17-12): each section of this duct is the rectangle between
+      // the interpolated side walls a(x), b(x) and z=0.007f..0.009f, so its
+      // exact centroid is ((a(x)+b(x))/2, (z0+z1)/2). Sections now run in
+      // double-double on every platform, and the published centreline is that
+      // exact centroid correctly rounded. With long double sections, x87
+      // (Windows) published some of these coordinates one double ulp off.
+      // The reference is exact and shares no arithmetic with the code under
+      // test (which uses DoubleDouble): with t=(x-x0)/(x1-x0), F=a0+b0 and
+      // G=a1+b1, the centroid is y=N/M with N=F(x1-x0)+(x-x0)(G-F) and
+      // M=2(x1-x0), and a double c is its correct rounding iff the exact signs
+      // of N-hM at the two half-ulp neighbours h of c bracket zero. Expansion
+      // sums and products are error-free (Shewchuk 1997).
+      size_t roundedWrong=0;
+      using detail::Expansion;
+      const auto correctlyRounded=[](double c,const Expansion& n,const Expansion& m) {
+        const double below=c-std::nextafter(c,-INFINITY),above=std::nextafter(c,INFINITY)-c;
+        const int low=(n-(Expansion(c)-Expansion(below/2))*m).sign(),high=(n-(Expansion(c)+Expansion(above/2))*m).sign();
+        const bool even=(std::bit_cast<uint64_t>(c)&1)==0;
+        return (low>0 || (low==0 && even)) && (high<0 || (high==0 && even));
+      };
+      for(size_t j=1;j+1<channel.centerline.size();++j) {
+        const auto& p=channel.centerline[j];
+        const auto ring=[](size_t i){const double t=static_cast<double>(i)/8,y=0.008+0.0015*std::sin(std::numbers::pi*t);
+          return std::array<float,3>{static_cast<float>(0.002+0.012*t),static_cast<float>(y-0.001),static_cast<float>(y+0.001)};};
+        size_t i=0;while(i<7 && !(p[0]<=ring(i+1)[0]))++i;
+        const auto lo=ring(i),hi=ring(i+1);
+        const Expansion width=Expansion::difference(hi[0],lo[0]),first=Expansion(lo[1])+Expansion(lo[2]),last=Expansion(hi[1])+Expansion(hi[2]);
+        const Expansion n=first*width+Expansion::difference(p[0],lo[0])*(last-first),m=Expansion(2)*width;
+        if(!correctlyRounded(p[1],n,m) || !correctlyRounded(p[2],Expansion(0.007f)+Expansion(0.009f),Expansion(2)))++roundedWrong;
+      }
+      check(roundedWrong==0,"curved centreline points are the correctly rounded section centroids on every platform");
+      if(roundedWrong)std::cerr<<"curved centreline points not correctly rounded: "<<roundedWrong<<'\n';
       for(const auto phase:{cryo::ChannelPhase::SinglePhase,cryo::ChannelPhase::TwoPhase,cryo::ChannelPhase::Supercritical}) {
         auto phasePrep=curvedPrep;phasePrep.input.channels->phase=phase;
         std::optional<cryo::SatTable> sat;std::optional<cryo::LiquidPropTable> liq;std::optional<cryo::SupercriticalPropTable> critical;
@@ -204,6 +277,47 @@ int main() {
         if(result.ok)ledger(result,inletH,phasePrep.input.channels->mdotTotal);
       }
     }
+  }
+  // E17 P1. Curved-section convexity must not read rounding as a corner.
+  // Ruled square ducts: with crossings interpolated from the lower-id end, the
+  // rung and diagonal crossings of one side wall came out up to one ulp off
+  // collinear and these were refused as nonconvex (amplitude 0.0015 under
+  // binary128 and x87, 0.002 under double and x87). Tilted diamond duct: its
+  // walls are exactly planar but the crossings on one wall come from edges
+  // with different endpoints, so no orientation makes them bit-collinear; it
+  // was refused under all three formats until the tolerance carried the
+  // point-error term. Centroids are checked against the ring interpolation.
+  const double half=std::ldexp(1.0,-9); // exact in float next to 0.008, so diamond walls are exactly planar
+  const std::vector<std::array<double,2>> square{{-0.001,-0.001},{0.001,-0.001},{0.001,0.001},{-0.001,0.001}};
+  const std::vector<std::array<double,2>> diamond{{0,-half},{half,0},{0,half},{-half,0}};
+  struct Convex {const char* name;const std::vector<std::array<double,2>>* ring;size_t steps;double amplitude;};
+  for(const auto& c:{Convex{"ruled square, amplitude 0.0015",&square,16,0.0015},Convex{"ruled square, amplitude 0.002",&square,16,0.002},
+                     Convex{"planar diamond",&diamond,6,0.001}}) {
+    const auto duct=sweptDuct(*c.ring,c.steps,c.amplitude);
+    const auto prepared=prepareAdaptivePlate(duct.input,*duct.input.discretization->adaptive);
+    check(prepared.ok(),"swept convex duct plate prepares");
+    if(!prepared.ok()){if(prepared.refusal&&prepared.refusal->error)std::cerr<<c.name<<": "<<*prepared.refusal->error<<'\n';continue;}
+    const auto mapped=prepareAdaptiveChannels(prepared);
+    check(mapped.ok(),"convex swept duct sections are accepted despite collinear crossing roundoff");
+    if(!mapped.ok()){std::cerr<<c.name<<": "<<mapped.error<<'\n';continue;}
+    const double error=centrelineError(duct,mapped.channels.front());
+    check(mapped.channels.front().curved && error<1e-12,"convex swept duct section centroids follow the interpolated ring centres");
+    std::cout<<c.name<<": centreline points="<<mapped.channels.front().centerline.size()<<", worst centroid error="<<error<<" m\n";
+  }
+  // A truly concave (L-shaped) section is still refused, straight and curved.
+  // Its reflex corner turns by about 5.6e-7 m^2, over 1e12 times the tolerance
+  // even with the epsilon of double.
+  const double arm=0.0015;
+  const std::vector<std::array<double,2>> lShape{{0,0},{0,arm},{-arm,arm},{-arm,-arm},{arm,-arm},{arm,0}}; // reflex vertex first for the cap fan
+  for(double amplitude:{0.0,0.0015}) {
+    const auto duct=sweptDuct(lShape,8,amplitude);
+    const auto prepared=prepareAdaptivePlate(duct.input,*duct.input.discretization->adaptive);
+    check(prepared.ok(),"L-section duct plate prepares, so the refusal below comes from the section test");
+    if(!prepared.ok()){if(prepared.refusal&&prepared.refusal->error)std::cerr<<*prepared.refusal->error<<'\n';continue;}
+    const auto mapped=prepareAdaptiveChannels(prepared);
+    check(!mapped.ok() && mapped.status==AdaptiveChannelStatus::UnsupportedTopology &&
+          mapped.error=="Curved channel section is nonconvex; branch/pocket topology is unqualified.","concave L-section channel is refused as nonconvex");
+    if(mapped.ok() || mapped.error!="Curved channel section is nonconvex; branch/pocket topology is unqualified.")std::cerr<<"L-section: "<<mapped.error<<'\n';
   }
   auto emptyLiquid=liquid();emptyLiquid.T.clear();check(!solveAdaptiveChannels(prep,{},emptyLiquid).ok,"empty liquid table explicitly refuses before interpolation");
   auto malformedLiquid=liquid();malformedLiquid.h[1]=malformedLiquid.h[0];

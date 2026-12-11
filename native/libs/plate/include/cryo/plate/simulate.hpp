@@ -12,6 +12,7 @@
 // ============================================================================================
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
@@ -21,8 +22,31 @@
 
 namespace cryo::plate {
 
+class ThinFeatureMeasurementCache;  // cryo/plate/thin_features.hpp (step 2C.5b)
+
+/// E18 2A.7 (frame-and-ports F1-2B-03): the body-layer arguments a channel couple passes to
+/// resolveChannelPorts (its `addedLayers` and `plateTopLayer`), the one rule simulatePlate and the
+/// native port check (checkPorts in the Plate Lab port placement model) both apply. Fed only when
+/// source bodies were placed (`bodiesActive`): an IHS slab also augments the grid, and the couples
+/// run it at zero layers. Then `addedLayers` is the body augment below the plate and
+/// `plateTopLayer` = addedLayers + `plateGridNz`, the layer count of the plate-only voxel grid
+/// (voxelize's own nz, voxelGridEstimate of the plate mesh's extents). Without bodies both are
+/// the defaults: 0 and absent.
+struct ChannelPortLayers {
+  std::int64_t addedLayers{0};
+  std::optional<std::int64_t> plateTopLayer;
+};
+ChannelPortLayers channelPortLayers(bool bodiesActive, std::int64_t addedLayers,
+                                    std::int64_t plateGridNz);
+
 /// Method/schema refusal before geometry or property work; absent/explicit Uniform returns nullopt.
 std::optional<cryo::PlateSimResult> plateDiscretizationRefusal(const cryo::PlateSimInput& input);
+
+/// E19 no-cap: stage A of the host memory admission alone, for a caller that must refuse before
+/// its own work on the grid (the app's Run). The refusal preparePlate gives before voxelize, or
+/// nullopt: no budget, an invalid size or box, a grid past the structural ceiling, or a lower
+/// bound that fits. Uniform only: an Adaptive caller does not ask.
+std::optional<cryo::PlateSimResult> hostMemoryStageARefusal(const cryo::PlateSimInput& input);
 
 /// `liquidTable` (E7β) is present-IFF the input carries `channels.phase == 'singlePhase'`; the
 /// single-phase branch consumes it (mirror of runPlateSim's 4th arg). `scTable` (E7ζ) is
@@ -30,6 +54,12 @@ std::optional<cryo::PlateSimResult> plateDiscretizationRefusal(const cryo::Plate
 /// built the CO2 table (mirror of runPlateSim's 5th arg; a null scTable on a supercritical input
 /// falls through to the bare E0 result — the prep already emitted the honest cause). Absent ⇒
 /// the E1/E0 paths.
+///
+/// `thinFeatureCache` (step 2C.5b): a caller that solves one mesh many times (the cycle-coupled
+/// search) passes one cache to every call, so the thin-feature measurement is taken once. Null
+/// keeps the behaviour before the cache for a forward solve; a solve-for always shares one
+/// measurement across its probes, through this cache when given, else through its own. Results,
+/// warnings included, are the same bytes with or without it.
 cryo::PlateSimResult simulatePlate(
     const cryo::PlateSimInput& input,
     const std::optional<cryo::SatTable>& table,
@@ -37,6 +67,7 @@ cryo::PlateSimResult simulatePlate(
     const std::function<void(std::optional<double>, const std::string&)>& onProgress = {},
     const std::optional<cryo::LiquidPropTable>& liquidTable = std::nullopt,
     const std::optional<cryo::SupercriticalPropTable>& scTable = std::nullopt,
-    const std::function<bool()>& cancelled = {});
+    const std::function<bool()>& cancelled = {},
+    ThinFeatureMeasurementCache* thinFeatureCache = nullptr);
 
 }  // namespace cryo::plate

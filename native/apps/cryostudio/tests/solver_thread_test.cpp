@@ -1,3 +1,7 @@
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <new>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -9,8 +13,12 @@
 #include <thread>
 #include <vector>
 
+#include "cryo/app/app_state.hpp"  // E18 2B.5: the Waterblock preset with an explicit Adaptive policy (CoolProp-free)
 #include "cryo/app/engine_coordinator.hpp"
+#include "cryo/plate/adaptive_channels.hpp"  // E18 2B.5: solveAdaptiveChannels' refusal code
+#include "cryo/plate/adaptive_plate.hpp"
 #include "cryo/plate/sample.hpp"
+#include "cryo/plate/thin_features.hpp"  // kThinFeatureLostCode (spec 2C acceptance test 5)
 #include "solver_thread.hpp"
 
 #ifdef CRYO_HAVE_COOLPROP
@@ -20,6 +28,7 @@
 #include <sstream>
 #include "cryo/app/app_state.hpp"  // AppState (the waterblock preset app-path assembly)
 #include "cryo/app/loadmap.hpp"    // applyPreset / PresetApplication (E8β meshed-preset app path)
+#include "cryo/plate/channels/singlePhase/liquidTable.hpp"
 #include "cryo/plate/channels/singlePhase/warnings.hpp"  // spBoilingOnset / spHighExitDt (E15/M0 remap case)
 #include "cryo/plate/channels/supercritical/scTable.hpp"
 #include "cryo/plate/simulate.hpp"
@@ -35,6 +44,125 @@ void check(bool condition, const char* message) {
   if (condition) return;
   std::fprintf(stderr, "FAIL: %s\n", message);
   failures++;
+}
+
+// Spec 2C acceptance test 5: a 4 x 4 x 3 mm base with a 0.4 mm fin (x 1.8-2.2 mm, z 3-5 mm),
+// one watertight extruded shell; at minCellSize = maxCellSize = 1 mm the fin straddles a leaf face.
+cryo::TriangleMesh straddlingFinMesh() {
+  const double a = .0018, b = .0022, w = .004, h = .003, top = .005;
+  const std::vector<std::array<double, 2>> profile{{0, 0}, {a, 0}, {b, 0}, {w, 0}, {w, h},
+                                                   {b, h}, {b, top}, {a, top}, {a, h}, {0, h}};
+  const std::vector<std::array<double, 4>> caps{{0, 0, a, h}, {a, 0, b, h}, {b, 0, w, h}, {a, h, b, top}};
+  std::vector<std::array<double, 3>> v;
+  const auto quad = [&](const std::array<double, 3>& p0, const std::array<double, 3>& p1,
+                        const std::array<double, 3>& p2, const std::array<double, 3>& p3) {
+    for (const auto* q : {&p0, &p1, &p2, &p0, &p2, &p3}) v.push_back(*q);
+  };
+  for (size_t i = 0; i < profile.size(); ++i) {
+    const auto& p = profile[i];
+    const auto& q = profile[(i + 1) % profile.size()];
+    quad({p[0], 0, p[1]}, {p[0], w, p[1]}, {q[0], w, q[1]}, {q[0], 0, q[1]});
+  }
+  for (const auto& r : caps) {
+    quad({r[0], 0, r[1]}, {r[2], 0, r[1]}, {r[2], 0, r[3]}, {r[0], 0, r[3]});
+    quad({r[0], w, r[1]}, {r[0], w, r[3]}, {r[2], w, r[3]}, {r[2], w, r[1]});
+  }
+  cryo::TriangleMesh m;
+  for (const auto& p : v)
+    for (double x : p) m.positions.push_back(static_cast<float>(x));
+  return m;
+}
+
+/// The report's diagnostic with `code`, found by code: 2B's port verdict may also be appended.
+const cryo::app::PlatePreparationDiagnostic* reportDiagnostic(const cryo::app::PlatePreparationReport& report,
+                                                              const std::string& code) {
+  for (const auto& d : report.diagnostics)
+    if (d.code == code) return &d;
+  return nullptr;
+}
+
+bool anyThinDiagnostic(const cryo::app::PlatePreparationReport& report) {
+  for (const auto& d : report.diagnostics)
+    if (d.code.rfind("THIN_FEATURE_", 0) == 0) return true;
+  return false;
+}
+
+// E18 2B.5, spec 2B acceptance test 8 (Adaptive prepare verdict): Prepare / check Adaptive on the
+// Waterblock preset with an Adaptive policy completes with its preset ports and no channel diagnostic; with the
+// inlet moved to y 0-2 mm it fails with one Critical diagnostic carrying the engine's refusal text
+// and the code the Adaptive run refuses with. Geometry only: no property table is needed.
+void checkAdaptivePortVerdict() {
+  const char* const kNotFed =
+      "An internal cavity is not fed by both physical ports; no uniform-h substitution is "
+      "permitted.";
+  // E17 1D.9 ([F] ruling 52): the Waterblock template is created Uniform, so the Adaptive verdict
+  // runs on the Waterblock with its former template policy (minimum cell 0.5 mm) set explicitly.
+  cryo::app::AppState st;
+  st.loadPlateDesignPreset("waterblock", cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+  cryo::AdaptiveDiscretizationPolicy formerTemplatePolicy;
+  formerTemplatePolicy.minCellSize = 0.0005;
+  st.plate.discretization =
+      cryo::DiscretizationSpec{1, cryo::DiscretizationMode::Adaptive, formerTemplatePolicy};
+  const auto input = st.plateInput();
+  check(input && input->discretization &&
+            input->discretization->mode == cryo::DiscretizationMode::Adaptive &&
+            input->channels.has_value(),
+        "2B.5: the Waterblock with an explicit Adaptive policy assembles an Adaptive input with channels");
+  if (!input || !input->discretization || !input->channels) return;
+
+  auto noChannels = *input;
+  noChannels.channels.reset();
+  const auto geometryOnly = cryostudio::preparePlateReport(noChannels, "ports-none");
+  const auto preset = cryostudio::preparePlateReport(*input, "ports-preset");
+  check(preset.completion == cryo::app::PlateSolveCompletion::Completed && preset.mesh &&
+            preset.geometryPreview,
+        "2B.5: Prepare completes on the preset ports");
+  bool presetChannelDiagnostic = preset.diagnostics.size() != geometryOnly.diagnostics.size();
+  for (const auto& d : preset.diagnostics)
+    presetChannelDiagnostic = presetChannelDiagnostic || d.severity == cryo::WarningSeverity::Critical ||
+                              d.code.rfind("E16_", 0) == 0;
+  check(!presetChannelDiagnostic,
+        "2B.5: the preset ports add no channel diagnostic (the same diagnostics as without channels)");
+
+  auto moved = *input;
+  moved.channels->inlet = cryo::PortBox{{0.0015, 0, 0}, {0.004, 0.002, 0.008}};
+  const auto refused = cryostudio::preparePlateReport(moved, "ports-moved");
+  std::vector<const cryo::app::PlatePreparationDiagnostic*> critical;
+  for (const auto& d : refused.diagnostics)
+    if (d.severity == cryo::WarningSeverity::Critical) critical.push_back(&d);
+  check(refused.completion == cryo::app::PlateSolveCompletion::Failed,
+        "2B.5: the moved inlet fails the Prepare report");
+  check(critical.size() == 1 && critical[0]->message == kNotFed &&
+            critical[0]->physicalRevision == "ports-moved",
+        "2B.5: one Critical diagnostic carries the engine's not-fed-by-both-ports text");
+  check(!refused.diagnostics.empty() && critical.size() == 1 &&
+            &refused.diagnostics.back() == critical[0] &&
+            refused.diagnostics.size() == geometryOnly.diagnostics.size() + 1,
+        "2B.5: the verdict is appended after the preparation diagnostics");
+  check(refused.mesh && refused.geometryPreview,
+        "2B.5: the prepared geometry stays in the failed report");
+
+  // The code is the one the Adaptive run refuses with: solveAdaptiveChannels on the same input
+  // refuses at its own prepareAdaptiveChannels step, before any property table is read.
+  const auto prepared =
+      cryo::plate::prepareAdaptivePlate(moved, *moved.discretization->adaptive);
+  check(prepared.ok(), "2B.5: the moved-inlet geometry prepares");
+  if (prepared.ok() && critical.size() == 1) {
+    const auto run = cryo::plate::solveAdaptiveChannels(prepared, std::nullopt);
+    check(!run.ok && run.warnings.size() == 1 && run.warnings[0].code == critical[0]->code &&
+              run.warnings[0].message == critical[0]->message &&
+              run.warnings[0].severity == cryo::WarningSeverity::Critical,
+          "2B.5: the verdict's code and text equal the Adaptive run's refusal");
+    check(critical[0]->code == "E16_ADAPTIVE_UNAVAILABLE",
+          "2B.5: an unfed cavity is UnsupportedTopology, E16_ADAPTIVE_UNAVAILABLE");
+  }
+
+  // A cancelled Prepare is Cancelled, not a verdict.
+  const auto cancelled = cryostudio::preparePlateReport(moved, "ports-cancel", [] { return true; });
+  check(cancelled.completion != cryo::app::PlateSolveCompletion::Completed &&
+            std::none_of(cancelled.diagnostics.begin(), cancelled.diagnostics.end(),
+                         [&](const auto& d) { return d.message == kNotFed; }),
+        "2B.5: a cancelled Prepare carries no port verdict");
 }
 
 #ifdef CRYO_HAVE_COOLPROP
@@ -143,7 +271,7 @@ void checkSupercriticalAppPath() {
         "app-path channels.phase == supercritical");
   check(hasCode(appResult.warnings, "SC_EXPERIMENTAL"),
         "app-path supercritical result is loudly EXPERIMENTAL (SC_EXPERIMENTAL emitted)");
-  check(appResult.provenance.has_value() && appResult.provenance->engineVersion == "e7-sc-0.1.0",
+  check(appResult.provenance.has_value() && appResult.provenance->engineVersion == std::string(cryo::E7_SC_ENGINE_VERSION),
         "app-path supercritical result stamps the e7-sc provenance");
 
   // --- ENGINE PATH: build the table directly (the golden-test invocation) + simulatePlate --------
@@ -377,8 +505,18 @@ void checkSinglePhaseAppPath() {
   // the app prep + solve, pinned field-by-field against the committed expected fixture within the
   // case's own toleranceGates (dTmaxK 0.001, rjcRelTol/mdotRelTol 5e-4). A transport-column
   // corruption in buildAppLiquidPropTable (a μ/k off-by-one) leaves the energy-balance exit T
-  // untouched but wrecks hMean/dP/Rjc — these pins close that hole. Values from
-  // validation/golden/expected/wasm-cpu/plate-sp-waterblock.json (the web oracle).
+  // untouched but wrecks hMean/dP/Rjc — these pins close that hole. Values copied from the
+  // native self-golden validation/golden/expected/native-sp/plate-sp-waterblock.json (E18 2D.5,
+  // re-minted by E18 2D.8 at engine e7-sp-native-1.1.0, which moved Tmax 325.1648 to 324.7666 K,
+  // Rjc 0.11013 to 0.10766 K/W, dP 63.46 to 64.29 Pa and hMean 2277.6 to 2405.7: the section
+  // between the ports, one leg's shape and the channel flux, [F] ruling 44; re-minted again by the
+  // 2D.8 amendment inside the same engine version, which moved Tmax 324.7666 to 326.4179 K, Rjc
+  // 0.10766 to 0.11817 K/W, dP 64.29 to 64.34 Pa and hMean 2405.7 to 1982.2: the walls of the
+  // inlet port region take the developed h, [F] amendments of 2026-11-24;
+  // plate::singlephase_golden_test byte-gates it). Since spec 2D the
+  // native single-phase model departs from the web oracle (expected/wasm-cpu/), which pinned
+  // Tmax 367.2005589477206 K, Rjc 0.32401749076924147 K/W, dP 29.11 Pa and hMean 628.5 here.
+  // Re-copy these literals whenever that golden is regenerated.
   {
     cryo::PlateSimInput gin;
     gin.mesh = cryo::plate::generateSamplePlate();
@@ -416,19 +554,19 @@ void checkSinglePhaseAppPath() {
         return std::abs(a - e) <= tol * std::max(1.0, std::abs(e));
       };
       // Case gates: dTmaxK 0.001, rjcRelTol 0.0005, mdotRelTol 0.0005.
-      check(std::abs(gr.Tmax - 367.2005589477206) <= 0.001, "sp golden pin: Tmax");
-      check(std::abs(gr.TbaseAvg - 364.8034981538483) <= 0.001, "sp golden pin: TbaseAvg");
-      check(relOk(gr.Rjc, 0.32401749076924147, 0.0005), "sp golden pin: Rjc");
+      check(std::abs(gr.Tmax - 326.4179045398034) <= 0.001, "sp golden pin: Tmax");
+      check(std::abs(gr.TbaseAvg - 323.6345355282324) <= 0.001, "sp golden pin: TbaseAvg");
+      check(relOk(gr.Rjc, 0.11817267764116196, 0.0005), "sp golden pin: Rjc");
       check(gr.channels->mixedExitTemperature.has_value() &&
-                std::abs(*gr.channels->mixedExitTemperature - 302.3923367900877) <= 0.001,
+                std::abs(*gr.channels->mixedExitTemperature - 302.39233629901804) <= 0.001,
             "sp golden pin: mixedExitTemperature");
-      check(relOk(gr.channels->totalDP, 29.11057797533087, 0.0005), "sp golden pin: totalDP");
+      check(relOk(gr.channels->totalDP, 64.32334652746684, 0.0005), "sp golden pin: totalDP");
       check(gr.channels->channels.size() == 5, "sp golden pin: 5 channels");
       if (gr.channels->channels.size() == 5) {
-        const double expDP[5] = {29.11601997044636, 29.10639218246797, 29.10313291210332,
-                                 29.10827618034091, 29.1190685396723};
-        const double expH[5] = {628.5425784998703, 628.5762157325089, 628.5876036480203,
-                                628.5696421344641, 628.5319518145499};
+        const double expDP[5] = {64.34054729764466, 64.31057201290969, 64.30030434389482,
+                                 64.31581787619507, 64.3494937857322};
+        const double expH[5] = {1982.2163344459693, 1982.4952105147818, 1982.5908561974109,
+                                1982.4467090467815, 1982.1341799220068};
         for (int i = 0; i < 5; ++i) {
           const cryo::ChannelResult& ch = gr.channels->channels[static_cast<std::size_t>(i)];
           check(relOk(ch.mdot, 0.004, 0.0005), "sp golden pin: per-channel mdot");
@@ -438,6 +576,74 @@ void checkSinglePhaseAppPath() {
         }
       }
     }
+  }
+}
+
+void checkTransientWaterTecAppPath() {
+  cryo::app::AppState st;
+  st.loadPlateDesignPreset("waterblock");
+  st.plate.voxelSize = 0.001;
+  st.plate.material = cryo::PlateMaterial{"copper", 390, 8960.0, 385.0};
+  auto& die = st.plate.load.sources.front();
+  die.power = 20;
+  die.tec = cryo::TecStageSpec{57, 66, 6.4, 14.4, 300, 3, std::nullopt};
+  auto rig = st.plateInput();
+  check(rig && rig->channels && rig->channels->inletTemperature && rig->load.sources.front().tec,
+        "water TEC: preset assembles the authored module and water inlet");
+  if (!rig || !rig->channels || !rig->channels->inletTemperature) return;
+  cryo::plate::TransientInput input;
+  input.plate = *rig;
+  input.profiles = {{"die", cryo::plate::stepProfile(20, 25, 1.0)}};
+
+  // At low flow the heat load determines the table span. Compare the same 60 W pulse with
+  // the module switched on and removed, then ensure the sizing probe did not change the input.
+  auto sizing = input;
+  sizing.plate.channels->mdotTotal = 0.001;
+  sizing.plate.hAmbient = 50;
+  sizing.plate.Tambient = 295;
+  sizing.profiles.front().profile = cryo::plate::stepProfile(20, 60, 1.0);
+  auto props = cryo::makeCoolPropBackend();
+  auto prep = cryostudio::prepareTransientPlateRun(*props, sizing, nullptr);
+  sizing.plate.load.sources.front().tec.reset();
+  auto passive = cryostudio::prepareTransientPlateRun(*props, sizing, nullptr);
+  check(prep.liquidTable && passive.liquidTable &&
+            prep.liquidTable->T.back() > passive.liquidTable->T.back() + 1.0 &&
+            passive.liquidTable->T.back() > *rig->channels->inletTemperature + 20.0 &&
+            prep.liquidTable->T.front() <= *sizing.plate.Tambient && !prep.liquidTable->saturationByPressure.empty() &&
+            std::abs(cryo::plate::LiquidInterp(*prep.liquidTable).TfromH(prep.input.channels->inletEnthalpy) -
+                     *rig->channels->inletTemperature) < 0.05 &&
+            prep.input.load.sources.front().power == 20 && prep.input.load.sources.front().tec,
+        "water TEC prep sizes liquid properties for the pulse plus electrical input and preserves the seed");
+
+  // Send the original preset inlet and untouched program through the UI's worker mailbox. The
+  // worker owns the actual CoolProp table and must retain it with the job for subsequent steps.
+  cryostudio::SolverThread solver;
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 184};
+  cryo::plate::TransientSpec spec;
+  spec.durationS = 2;
+  spec.step.dtMaxS = 1;
+  solver.submitTransient(input, spec, token);
+  std::optional<cryostudio::SolverThread::TransientDone> done;
+  for (int i = 0; i < 20000 && !done; ++i) {
+    done = solver.takeTransientResult();
+    if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(done && done->token == token && done->result && done->result->ok,
+        "water TEC: worker completed the prescribed-inlet transient on the generated waterblock");
+  if (!done || !done->result || !done->result->ok) {
+    if (done && done->result) std::fprintf(stderr, "water TEC worker: %s\n", done->result->error.value_or("").c_str());
+    return;
+  }
+  const auto& run = *done->result;
+  check(run.timeS.size() == 3 && run.timeS.back() == 2 && run.lastStep.channels &&
+            run.lastStep.channels->converged && run.lastStep.tecStages && run.lastStep.tecStages->size() == 1 &&
+            run.lastStep.tecStages->front().Qc == 25 && run.energyLedger.size() == run.timeS.size(),
+        "water TEC: worker result contains final water, scheduled die and active module quantities");
+  if (run.energyLedger.size() == 3) {
+    const auto& end = run.energyLedger.back();
+    check(end.tecElectricalW && end.waterEnthalpyGainW && *end.waterEnthalpyGainW > 0 &&
+              std::abs(end.qInW - (25 + *end.tecElectricalW)) < 0.01 && end.relError < 0.01,
+          "water TEC: worker's last interval balances payload and electrical input with water and storage");
   }
 }
 
@@ -1426,9 +1632,144 @@ void checkPlatePublicationCancellation() {
         "E16 cancelled completion is suppressed while the newer generation publishes normally");
   check(!worker.requestPlateCancel(old),"E16 retired cancellation token cannot touch a later generation");
 }
+
+// E19 no-cap (S5): a std::bad_alloc that escapes an admitted run is published as a failed run
+// with HOST_MEMORY_EXCEEDED, the worker survives, and the next job builds a new backend (the
+// factory counts the backends the worker builds; every odd-numbered one throws from solve()).
+class OutOfMemoryBackend final : public cryo::conduction::ConductionBackend {
+ public:
+  explicit OutOfMemoryBackend(bool throws) : throws_(throws) {}
+  std::unique_ptr<cryo::conduction::ConductionBackend> cpu =
+      cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Cpu, 1);
+  cryo::conduction::ConductionSolution solve(const cryo::conduction::ConductionProblem& problem,
+                                             int threads) override {
+    if (throws_) throw std::bad_alloc();
+    return cpu->solve(problem, threads);
+  }
+  const char* kind() const override { return "cpu"; }
+  const std::string& fallbackReason() const override { return cpu->fallbackReason(); }
+
+ private:
+  bool throws_;
+};
+
+bool outOfMemoryShape(const cryo::PlateSimResult& r) {
+  return !r.ok && r.error == std::optional<std::string>("Out of memory during the run") &&
+         r.warnings.size() == 1 && r.warnings[0].code == "HOST_MEMORY_EXCEEDED" &&
+         r.warnings[0].severity == cryo::WarningSeverity::Critical &&
+         r.warnings[0].message ==
+             "The run ran out of memory after it was admitted. Use a coarser voxel size.";
+}
+
+void checkOutOfMemoryRecovery() {
+  std::atomic<int> built{0};
+  cryostudio::SolverThread worker;
+  worker.setBackendFactoryForTesting([&built]() -> std::unique_ptr<cryo::conduction::ConductionBackend> {
+    const int n = ++built;
+    return std::make_unique<OutOfMemoryBackend>(n % 2 == 1);
+  });
+  // Backend 1 throws during the plate job.
+  worker.submit(sampleInput(), std::nullopt);
+  std::optional<cryostudio::SolverThread::Done> plate;
+  for (int i = 0; i < 4000 && !plate; ++i) {
+    plate = worker.takeResult();
+    if (!plate) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(plate && plate->result && outOfMemoryShape(*plate->result),
+        "E19: bad_alloc in a plate job publishes ok=false with HOST_MEMORY_EXCEEDED");
+  // Backend 2 (built anew after the reset) does not throw: the plate-auto job solves.
+  worker.submitPlateAuto(sampleInput());
+  std::optional<cryostudio::SolverThread::Done> autoDone;
+  for (int i = 0; i < 4000 && !autoDone; ++i) {
+    autoDone = worker.takePlateAutoResult();
+    if (!autoDone) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(autoDone && autoDone->result && autoDone->result->ok && built.load() == 2,
+        "E19: after a bad_alloc the next job builds a new backend and solves");
+  // The transient lane: a backend that throws is reset too (backend 3 after a forced rebuild).
+  worker.setCpuThreadCount(2);  // new settings: the worker builds backend 3, which throws
+  cryo::plate::TransientInput tin;
+  tin.plate = sampleInput();
+  tin.plate.material = cryo::PlateMaterial{"copper", 390, 8960.0, 385.0};
+  cryo::plate::TransientSpec spec;
+  spec.durationS = 5;
+  spec.step.dtMaxS = 1;
+  worker.submitTransient(tin, spec);
+  std::optional<cryostudio::SolverThread::TransientDone> march;
+  for (int i = 0; i < 4000 && !march; ++i) {
+    march = worker.takeTransientResult();
+    if (!march) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(march && march->result && !march->result->ok &&
+            march->result->error == std::optional<std::string>("Out of memory during the run") &&
+            march->result->warnings.size() == 1 &&
+            march->result->warnings[0].code == "HOST_MEMORY_EXCEEDED" &&
+            outOfMemoryShape(march->result->lastStep) && built.load() == 3,
+        "E19: bad_alloc in a transient march publishes ok=false with HOST_MEMORY_EXCEEDED");
+  worker.submitPlateAuto(sampleInput());
+  autoDone.reset();
+  for (int i = 0; i < 4000 && !autoDone; ++i) {
+    autoDone = worker.takePlateAutoResult();
+    if (!autoDone) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(autoDone && autoDone->result && autoDone->result->ok && built.load() == 4,
+        "E19: after the transient's bad_alloc the next job builds backend 4 and solves");
+  // The plate-auto lane (the window's Run): backend 5 throws during a plate-auto job.
+  worker.setCpuThreadCount(3);  // new settings: the worker builds backend 5, which throws
+  worker.submitPlateAuto(sampleInput());
+  autoDone.reset();
+  for (int i = 0; i < 4000 && !autoDone; ++i) {
+    autoDone = worker.takePlateAutoResult();
+    if (!autoDone) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(autoDone && autoDone->result && outOfMemoryShape(*autoDone->result) && built.load() == 5,
+        "E19: bad_alloc in a plate-auto job publishes ok=false with HOST_MEMORY_EXCEEDED");
+  worker.submitPlateAuto(sampleInput());
+  autoDone.reset();
+  for (int i = 0; i < 4000 && !autoDone; ++i) {
+    autoDone = worker.takePlateAutoResult();
+    if (!autoDone) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(autoDone && autoDone->result && autoDone->result->ok && built.load() == 6,
+        "E19: after the plate-auto bad_alloc the next job builds backend 6 and solves");
+}
 }  // namespace
 
+void checkWorkerDeviceSelection() {
+  using cryo::conduction::BackendPreference;
+  cryostudio::SolverThread worker;
+  const std::string first(32, 'f');
+  const std::string second(32, 'e');
+  const auto take = [&] {
+    for (int attempt = 0; attempt < 2000; ++attempt) {
+      if (auto done = worker.takePlateAutoResult()) return done->result;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return std::shared_ptr<const cryo::PlateSimResult>{};
+  };
+
+  worker.setBackendPreference(BackendPreference::Gpu, first);
+  worker.submitPlateAuto(sampleInput());
+  // Selecting B immediately after submitting A exercises the same race on a queued or active job.
+  worker.setBackendPreference(BackendPreference::Gpu, second);
+  const auto a = take();
+  check(a && a->ok && worker.engineDescription().starts_with("cpu") &&
+        worker.engineDescription().find(first) != std::string::npos,
+        "a queued solve keeps its explicit GPU and reports that device's CPU fallback");
+  worker.submitPlateAuto(sampleInput());
+  worker.setBackendPreference(BackendPreference::Cpu);
+  const auto b = take();
+  check(b && b->ok && worker.engineDescription().find(second) != std::string::npos,
+        "switching device while GPU mode stays on invalidates the worker's cached backend");
+  worker.submitPlateAuto(sampleInput());
+  const auto cpu = take();
+  const auto desc = worker.engineDescription();
+  check(cpu && cpu->ok && desc.starts_with("cpu") && desc.find("gpu unavailable") == std::string::npos,
+        "selecting CPU clears the previous GPU fallback for the next solve");
+}
+
 int main() {
+  checkWorkerDeviceSelection();
   {
     auto input=sampleInput();
     cryo::DiscretizationSpec policy;policy.mode=cryo::DiscretizationMode::Adaptive;
@@ -1451,6 +1792,24 @@ int main() {
           geometry.resolution==cryo::app::PlateResolutionStatus::NotAssessed &&
           geometry.physics==cryo::app::PlatePhysicsApplicability::NotAssessed,
           "Prepare reports actual solid leaves and engine unknown estimate without claiming thermal resolution or physics qualification");
+    check(!anyThinDiagnostic(geometry), "2C: the 8 mm box Prepare report has no THIN_FEATURE diagnostic");
+    {
+      auto fin = box;
+      fin.mesh = straddlingFinMesh();
+      fin.discretization->adaptive->minCellSize = fin.discretization->adaptive->maxCellSize = .001;
+      fin.load.sources = {{0, 0, .004, .004, 1, "test"}};
+      const auto thin = cryostudio::preparePlateReport(fin, "thin-revision");
+      const auto* d = reportDiagnostic(thin, cryo::plate::kThinFeatureLostCode);
+      check(thin.completion == cryo::app::PlateSolveCompletion::Completed && thin.mesh,
+            "2C: the straddling-fin Prepare report completes");
+      check(d && d->severity == cryo::WarningSeverity::Warning && d->physicalRevision == "thin-revision" &&
+                d->worldLocation && (*d->worldLocation)[0] >= .0018 && (*d->worldLocation)[0] <= .0022,
+            "2C: Prepare reports a Warning THIN_FEATURE_LOST diagnostic located on the fin");
+      check(d && std::any_of(d->actions.begin(), d->actions.end(), [](const cryo::app::PlateCorrectiveAction& a) {
+              return a.kind == cryo::app::PlateCorrectiveActionKind::RefineRegion;
+            }),
+            "2C: the THIN_FEATURE_LOST diagnostic carries the RefineRegion action");
+    }
     box.load.sources[0].x=.007;
     const auto partial=cryostudio::preparePlateReport(box,"partial-revision");
     check(partial.completion==cryo::app::PlateSolveCompletion::Failed && !partial.diagnostics.empty() &&
@@ -1483,6 +1842,7 @@ int main() {
           "completed Adaptive worker disclosure uses actual operator metadata while preserving generation token");
   }
   checkPlatePublicationCancellation();
+  checkOutOfMemoryRecovery();  // E19 no-cap (S5)
   cryostudio::SolverThread solver;
   check(!solver.busy(), "a new solver is idle");
 
@@ -1536,11 +1896,13 @@ int main() {
   }
 
   checkTransientMailbox();  // E9/α — the transient run + scrub mailbox transport (COOLPROP-free)
+  checkAdaptivePortVerdict();  // E18 2B.5 — Prepare's Adaptive port verdict (COOLPROP-free)
 
 #ifdef CRYO_HAVE_COOLPROP
   checkDiscretizationBeforeProperties();
   checkSupercriticalAppPath();  // review contracts#1 — the native app phase-dispatch gap
   checkSinglePhaseAppPath();    // the δ-final deferred BLOCKER — native sp app-path wiring
+  checkTransientWaterTecAppPath();
   checkCoolantPrepAndRemap();   // E15/M0 — the authored-fluid prep + the dome-less warning remap
   checkBodyPowerTableSpan();    // E14 — body (component die) watts size the sp/sc tables
   checkBathAppPath();           // cap-review MAJOR 1 — native bath app-path SatTable wiring

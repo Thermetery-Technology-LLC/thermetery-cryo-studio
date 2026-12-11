@@ -67,7 +67,12 @@ CadRayHit pickCadSurfaces(const std::vector<CadSurfaceRef>& surfaces,
 // world axes in ASCENDING order — axis x ⇒ (y, z); axis y ⇒ (x, z); axis z ⇒ (x, y), the shipped
 // load-map meaning. Returned as the world-axis indices (0=x, 1=y, 2=z).
 // --------------------------------------------------------------------------------------------
-std::array<int, 2> loadFaceInPlaneAxes(std::int32_t dir);
+inline std::array<int, 2> loadFaceInPlaneAxes(std::int32_t dir) {
+  const int axis = (dir >= 0 && dir < 6) ? dir / 2 : 2;
+  if (axis == 0) return {1, 2};
+  if (axis == 1) return {0, 2};
+  return {0, 1};
+}
 /// 'x' | 'y' | 'z' for a world-axis index; 'x' for anything out of range.
 char worldAxisChar(int axis);
 

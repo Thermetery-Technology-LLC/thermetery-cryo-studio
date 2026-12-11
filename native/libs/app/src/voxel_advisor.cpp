@@ -14,7 +14,8 @@
 
 #include "cryo/app/units.hpp"
 #include "cryo/plate/stl.hpp"       // meshBounds (cryo_app PRIVATE-links cryo_plate)
-#include "cryo/plate/voxelize.hpp"  // MAX_TOTAL_CELLS / MAX_SOLID_CELLS / voxelGridEstimate
+#include "cryo/plate/thin_features.hpp"  // floorToTwoSigFigs (E18/2C: the shared resolution rule)
+#include "cryo/plate/voxelize.hpp"  // MAX_STRUCTURAL_CELLS / voxelGridEstimate
 
 namespace cryo::app {
 namespace {
@@ -80,39 +81,6 @@ int64_t componentLayers(double extent, double dx) {
   return cryo::plate::voxelGridEstimate({dx, dx, extent}, dx).nz;
 }
 
-/// 10^k for k >= 0, built by repeated multiplication so it is EXACT up to 10^22 (the largest
-/// power of ten a double represents exactly). std::pow is not guaranteed exact for these.
-double pow10(int k) {
-  double r = 1.0;
-  for (int i = 0; i < k; ++i) r *= 10.0;
-  return r;
-}
-
-/// Quantize DOWN to 2 significant figures (D-E14-24: "so the offer reads as a round number").
-/// Scale-invariant, so quantizing in SI gives the same digits the mm readout shows.
-///
-/// The reconstruction divides by an EXACT power of ten rather than multiplying by 10^negative:
-/// 45 / 1e5 is the nearest double to 0.00045, while 45 * pow(10,-5) lands one ulp above it, and
-/// the offer's value is written straight into plate.voxelSize where an ulp of drift would make
-/// the applied number stop comparing equal to the number the card printed. The decade is
-/// re-normalized after the log10 — it can land units on 100 or 9.999…, silently adding or
-/// dropping a significant figure — and the result is clamped to never exceed the input (DOWN
-/// means DOWN: applying the offer must always be safe).
-double floorToTwoSigFigs(double v) {
-  if (!positiveFinite(v)) return 0.0;
-  int ex = static_cast<int>(std::floor(std::log10(v))) - 1;  // decade of the 2nd sig figure
-  if (ex < -300 || ex > 300) return v;                       // physically unreachable; bail
-  auto unitsAt = [v](int e) { return e < 0 ? v * pow10(-e) : v / pow10(e); };
-  double units = unitsAt(ex);
-  if (units >= 100.0) units = unitsAt(++ex);
-  if (units < 10.0) units = unitsAt(--ex);
-  // 1 + 1e-12 absorbs binary representation noise (units lives in [10, 100), so the nudge is
-  // below 1e-10 of a unit) without ever reaching the next integer.
-  const double u = std::floor(units * (1.0 + 1e-12));
-  const double q = ex < 0 ? u / pow10(-ex) : u * pow10(ex);
-  return q > v ? v : q;
-}
-
 std::string mmText(double meters) { return cryo::app::fmt(meters * 1e3, 6) + " mm"; }
 
 std::string quoted(const std::string& s) { return "\"" + s + "\""; }
@@ -154,8 +122,10 @@ VoxelSizeRecommendation recommendVoxelSize(const cryo::PlateSimInput& input,
     const std::optional<MeshBoundsPair>& bounds,
     const std::vector<std::optional<MeshBoundsPair>>* componentBoundsOverride) {
   VoxelSizeRecommendation out;
-  out.activeTotalCap = input.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS);
-  out.activeSolidCap = input.maxSolidCells.value_or(cryo::plate::MAX_SOLID_CELLS);
+  // E19 no-cap: no default cap. An absent key reads as the structural ceiling, and the over-cap
+  // flags below are computed only for a key the design carries.
+  out.activeTotalCap = input.maxTotalCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS);
+  out.activeSolidCap = input.maxSolidCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS);
 
   // ---- 1. The smallest authored feature, in authoring order ----
   Candidate best;
@@ -192,7 +162,7 @@ VoxelSizeRecommendation recommendVoxelSize(const cryo::PlateSimInput& input,
 
   if (!(best.dx > 0.0)) return out;  // nothing authored with a positive extent — stay silent
 
-  out.recommendedDx = floorToTwoSigFigs(best.dx);
+  out.recommendedDx = cryo::plate::floorToTwoSigFigs(best.dx);
   if (!(out.recommendedDx > 0.0)) {
     out.recommendedDx = 0.0;
     return out;
@@ -254,9 +224,9 @@ VoxelSizeRecommendation recommendVoxelSize(const cryo::PlateSimInput& input,
     // gridCellCapNote convention. Bodies/slab add cells that ARE solid by construction.
     out.projectedSolidCells = addSat(est.total, addedSolid);
 
-    if (out.projectedTotalCells > out.activeTotalCap)
+    if (input.maxTotalCells && out.projectedTotalCells > out.activeTotalCap)
       out.totalCellsOverCap = out.projectedTotalCells - out.activeTotalCap;
-    if (out.projectedSolidCells > out.activeSolidCap)
+    if (input.maxSolidCells && out.projectedSolidCells > out.activeSolidCap)
       out.solidCellsOverCap = out.projectedSolidCells - out.activeSolidCap;
     out.exceedsCaps = out.totalCellsOverCap > 0 || out.solidCellsOverCap > 0;
     out.capToRaise = out.totalCellsOverCap > 0

@@ -1,0 +1,82 @@
+[0/1] Re-running CMake...
+-- Including Win32 support
+-- cryo: glslang = C:/Users/Administrator.COPEGE/cryo-multicore-audit/tools/glslang/bin/glslang.exe (spirv_current byte-compare enabled)
+-- cryo: CRYO_GIT_SHA = 2b729feb5e6b49958a33a2044f64121063b51364
+-- cryo: CRYO_APP_VERSION = dev
+-- Configuring done (1.4s)
+-- Generating done (0.5s)
+-- Build files have been written to: C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full
+[1/51] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_help_docs_test.dir/build_info.cpp.obj
+[2/51] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_field_vtk_test.dir/build_info.cpp.obj
+[3/51] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_async_controller_test.dir/build_info.cpp.obj
+[4/51] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_session_test.dir/build_info.cpp.obj
+[5/51] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_stamp_test.dir/build_info.cpp.obj
+[6/51] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_runner_test.dir/build_info.cpp.obj
+[7/51] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_tables_test.dir/build_info.cpp.obj
+[8/51] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/build_info.cpp.obj
+[9/51] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_panel_model_test.dir/build_info.cpp.obj
+[10/51] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_fingerprint_test.dir/build_info.cpp.obj
+[11/51] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_panel_model_test.dir/build_info.cpp.obj
+[12/51] glslang cg_cheb_init.comp -> cg_cheb_init.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/cg_cheb_init.comp
+[13/51] glslang cg_cheb_dot1.comp -> cg_cheb_dot1.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/cg_cheb_dot1.comp
+[14/51] glslang cg_dot1_pq.comp -> cg_dot1_pq.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/cg_dot1_pq.comp
+[15/51] glslang cg_cheb_step.comp -> cg_cheb_step.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/cg_cheb_step.comp
+[16/51] glslang cg_dot2.comp -> cg_dot2.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/cg_dot2.comp
+[17/51] glslang cg_init_residual.comp -> cg_init_residual.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/cg_init_residual.comp
+[18/51] glslang cg_init_residual_gf.comp -> cg_init_residual_gf.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/cg_init_residual_gf.comp
+[19/51] glslang cg_precond_dot1.comp -> cg_precond_dot1.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/cg_precond_dot1.comp
+[20/51] glslang cg_stencil.comp -> cg_stencil.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/cg_stencil.comp
+[21/51] glslang cg_scalar.comp -> cg_scalar.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/cg_scalar.comp
+[22/51] glslang cg_stencil_gf.comp -> cg_stencil_gf.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/cg_stencil_gf.comp
+[23/51] glslang cg_true_residual_gf.comp -> cg_true_residual_gf.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/cg_true_residual_gf.comp
+[24/51] glslang cg_true_residual.comp -> cg_true_residual.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/cg_true_residual.comp
+[25/51] glslang cg_update_p.comp -> cg_update_p.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/cg_update_p.comp
+[26/51] glslang cg_update_xr.comp -> cg_update_xr.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/cg_update_xr.comp
+[27/51] glslang mg_cheb_init_w.comp -> mg_cheb_init_w.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/mg_cheb_init_w.comp
+[28/51] glslang mg_cheb_step0.comp -> mg_cheb_step0.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/mg_cheb_step0.comp
+[29/51] glslang mg_cheb_step_w.comp -> mg_cheb_step_w.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/mg_cheb_step_w.comp
+[30/51] glslang mg_prolong_add0.comp -> mg_prolong_add0.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/mg_prolong_add0.comp
+[31/51] glslang mg_diag_restrict.comp -> mg_diag_restrict.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/mg_diag_restrict.comp
+[32/51] glslang mg_prolong_add_w.comp -> mg_prolong_add_w.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/mg_prolong_add_w.comp
+[33/51] glslang mg_residual0.comp -> mg_residual0.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/mg_residual0.comp
+[34/51] glslang mg_residual_w.comp -> mg_residual_w.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/mg_residual_w.comp
+[35/51] glslang mg_restrict.comp -> mg_restrict.comp.spv (vulkan1.2)
+C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/shaders/mg_restrict.comp
+[36/51] Linking CXX executable apps\cryostudio\cryostudio_sweep_runner_test.exe
+[37/51] Linking CXX executable apps\cryostudio\cryostudio_run_history_session_test.exe
+[38/51] Linking CXX executable apps\cryostudio\cryostudio_window_async_controller_test.exe
+[39/51] Linking CXX executable apps\cryostudio\cryostudio_help_docs_test.exe
+[40/51] Linking CXX executable apps\cryostudio\cryostudio_run_history_panel_model_test.exe
+[41/51] Linking CXX executable apps\cryostudio\cryostudio_sweep_panel_model_test.exe
+[42/51] Linking CXX executable apps\cryostudio\cryostudio_export_stamp_test.exe
+[43/51] Linking CXX executable apps\cryostudio\cryostudio_run_fingerprint_test.exe
+[44/51] Linking CXX executable apps\cryostudio\cryostudio_export_tables_test.exe
+[45/51] Linking CXX executable apps\cryostudio\cryostudio_export_field_vtk_test.exe
+[46/51] Linking CXX executable apps\cryostudio\cryostudio.exe
+[47/51] Building CXX object libs/plate/CMakeFiles/plate_couple_gpu_parity_test.dir/tests/couple_gpu_parity_test.cpp.obj
+[48/51] Linking CXX executable libs\plate\plate_couple_gpu_parity_test.exe
+[49/51] Building CXX object apps/cryoparity/CMakeFiles/cryoparity.dir/main.cpp.obj
+[50/51] Linking CXX executable apps\cryoparity\cryoparity.exe

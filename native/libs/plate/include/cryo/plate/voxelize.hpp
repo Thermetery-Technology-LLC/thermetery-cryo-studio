@@ -1,10 +1,12 @@
 // ============================================================================================
-// cryo/plate/voxelize.hpp — surface-mesh voxelizer (1:1 port of src/engine/plate/voxelize.ts).
+// cryo/plate/voxelize.hpp — surface-mesh voxelizer (port of src/engine/plate/voxelize.ts).
 //
 // Signed-winding ray-crossing rasterizer over a uniform grid. Verbatim-carry (module golden
-// gates bit-exact on the integer grid + solidCount): MAX_TOTAL_CELLS 2.5M / MAX_SOLID_CELLS
-// 600k caps, gridDim ceil-with-epsilon, JITTERS list + JITTER_Y_FACTOR 0.7548776662466927,
-// signed-winding crossing intervals, zEps collapse.
+// gates bit-exact on the integer grid + solidCount): gridDim ceil-with-epsilon, JITTERS list +
+// JITTER_Y_FACTOR 0.7548776662466927, signed-winding crossing intervals, zEps collapse. The
+// default caps are NOT carried: since E19 no-cap (2026-12-11) a grid with no cap key is limited
+// only by MAX_STRUCTURAL_CELLS below (the defaults of 10M total / 5M solid were removed); the
+// frozen web keeps 2.5M / 600k.
 //
 // The POST-voxelization geometry (classifyVoids / collectBoundaryFaces / findLoadedCells) is
 // NOT here — it is reused from cryo_conduction (faces.cpp), already golden-gated against this
@@ -22,13 +24,11 @@
 
 namespace cryo::plate {
 
-inline constexpr int64_t MAX_TOTAL_CELLS = 2'500'000;
 /// D-V4-2 STRUCTURAL ceiling on total cells — the largest maxTotalCells override the engine honors
 /// (both engines, identically). Correctness (not memory) limit: the linear cell index must stay a
 /// signed 32-bit int (the web fdm.ts Int32Array workspaces + the native int index paths), so a cap
 /// above 2^31−1 is REFUSED (GRID_CAP_UNSUPPORTED). Mirror of src/engine/plate/voxelize.ts.
 inline constexpr int64_t MAX_STRUCTURAL_CELLS = 2'147'483'647;
-inline constexpr int64_t MAX_SOLID_CELLS = 600'000;
 
 struct VoxelGridEstimate {
   int64_t nx{0};
@@ -58,9 +58,9 @@ struct VoxelizeOutcome {
 };
 
 /// Voxelize a triangle soup at the given uniform edge length (m). Enforces the cell caps
-/// (over-cap ⇒ ok=false with the same error text the TS emits). D-V4-2: `maxTotalCells` overrides
-/// the total-cell cap (nullopt ⇒ MAX_TOTAL_CELLS, byte-identical); D-V4-7: `maxSolidCells` overrides
-/// the solid-cell (solver-unknown) cap (nullopt ⇒ MAX_SOLID_CELLS, byte-identical). A cap above
+/// (over-cap ⇒ ok=false with the same error text the TS emits). D-V4-2: `maxTotalCells` caps the
+/// total cells (nullopt ⇒ MAX_STRUCTURAL_CELLS, no cap below the ceiling); D-V4-7: `maxSolidCells`
+/// caps the solid (solver-unknown) cells (nullopt ⇒ MAX_STRUCTURAL_CELLS). A cap above
 /// MAX_STRUCTURAL_CELLS is refused (GRID_CAP_UNSUPPORTED). Mirror of the TS
 /// voxelize(mesh, voxelSize, maxTotalCells?, maxSolidCells?).
 VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
@@ -126,14 +126,20 @@ struct AugmentedGrid {
   VoxelGrid grid;
   int64_t addedLayers{0};
   bool capExceeded{false};
+  /// E19 no-cap: the augmented grid total when it is above the caller's admissionTotalCells; set
+  /// before any allocation, with an empty grid. Absent when admitted or when no total was given.
+  std::optional<int64_t> memoryRefusedTotal{};
 };
 
 /// D-E8-1 voxel-level IHS augmentation: extend the grid DOWNWARD by ceil(t/dx) layers (origin.z
 /// shifts), lift the existing solid mask up, and fill the new bottom layers solid under the slab
 /// footprint (center STRICTLY inside — reproduces the fused-slab ray-cast). Same rule as the web.
+/// admissionTotalCells (E19 no-cap): the largest augmented grid total the caller's memory
+/// admission allows; above it memoryRefusedTotal is set and nothing is allocated. nullopt: none.
 AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec& ihs,
                                std::optional<int64_t> maxTotalCells = std::nullopt,
-                               std::optional<int64_t> maxSolidCells = std::nullopt);
+                               std::optional<int64_t> maxSolidCells = std::nullopt,
+                               std::optional<int64_t> admissionTotalCells = std::nullopt);
 
 /// E13/P0 (D-E13-1/2/3): per-body placement outcome from augmentGridForBodies. `cells` are the
 /// body's voxels (all layers); `matingCells` has one entry per plate contact face (the top layer
@@ -173,6 +179,8 @@ struct BodyAugmentation {
   int64_t addedLayers{0};
   std::vector<BodyPlacement> placements;  ///< parallel to the input bodies
   bool capExceeded{false};
+  /// E19 no-cap: as AugmentedGrid::memoryRefusedTotal.
+  std::optional<int64_t> memoryRefusedTotal{};
 };
 
 /// E13/P0: hang N source bodies from the plate's underside — extend the grid DOWNWARD by the
@@ -184,10 +192,12 @@ struct BodyAugmentation {
 /// lattice and joined by derived six-neighbour contact faces. Whole z layers may be added
 /// above/below; lateral overhang is explicitly refused rather than shifting the plate XY datum.
 /// Every augmentation enforces total/solid caps; capExceeded is set before unsafe casts or allocation.
+/// admissionTotalCells (E19 no-cap): as for augmentGridForIhs, checked after the caps.
 BodyAugmentation augmentGridForBodies(const VoxelGrid& grid,
                                       const std::vector<const cryo::SourceBodySpec*>& bodies,
                                       const std::vector<std::optional<cryo::TriangleMesh>>& components = {},
                                       std::optional<int64_t> maxTotalCells = std::nullopt,
-                                      std::optional<int64_t> maxSolidCells = std::nullopt);
+                                      std::optional<int64_t> maxSolidCells = std::nullopt,
+                                      std::optional<int64_t> admissionTotalCells = std::nullopt);
 
 }  // namespace cryo::plate

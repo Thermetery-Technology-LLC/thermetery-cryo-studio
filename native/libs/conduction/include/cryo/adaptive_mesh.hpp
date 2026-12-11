@@ -75,6 +75,15 @@ struct MeshBuild {
 // no publishable mesh. Cancellation is execution control and cannot change a completed mesh.
 MeshBuild buildMesh(const MeshPolicy& policy, const std::function<bool()>& cancelled = {});
 
+// buildMesh's own split test: whether a leaf at tree `level` of `domain` is split for a target
+// (m, longest edge). It is decided exactly on the logical dyadic edge, with the endpoints'
+// rounding and a fixed arithmetic roundoff allowed for (E17 P2), never on a subtraction of
+// reconstructed faces, and it depends on the domain, the level and the target only, not on the
+// leaf's position. buildMesh asks it of every leaf; the Adaptive plate's request loop
+// (libs/plate adaptive_plate.cpp) calls it for a request whose target is the floor, so the two
+// agree by construction on whether that request refines anything (E17 1D.12, ruling 63).
+bool exceedsTarget(const Box& domain, uint32_t level, double target);
+
 // Retains active cells and exposes solid/void interfaces as physical boundary patches.
 // The source must be a complete box partition from buildMesh; no uniform raster is created.
 MeshBuild extractActiveMesh(const Mesh& partition, const std::vector<uint8_t>& active,

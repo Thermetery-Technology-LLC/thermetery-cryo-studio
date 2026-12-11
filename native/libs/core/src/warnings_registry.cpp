@@ -51,6 +51,8 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"GRID_CAP_UNSUPPORTED", {kCrit}, "plate/voxelize.ts"},   // D-V4-2 cap > MAX_STRUCTURAL_CELLS
       {"MESH_PARITY", {kWarn}, "plate/voxelize.ts"},            // voxelize.ts:269
       {"TOO_MANY_SOLID_CELLS", {kCrit}, "plate/voxelize.ts"},   // voxelize.ts:279
+      {"HOST_MEMORY_EXCEEDED", {kCrit},
+       "native: plate/simulate_prep.hpp, apps/cryostudio/solver_thread.cpp"},  // E19 no-cap: run needs more memory than the machine gives one run
 
       // ---- plate BC / loads / solve: plate/index.ts ----
       {"ENERGY_IMBALANCE", {kWarn}, "plate/index.ts"},        // index.ts:140
@@ -82,6 +84,13 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"IHS_PARTIAL_OVERLAP", {kCrit}, "plate/ihs/warnings.ts"},          // source straddles slab edge; refuse
       {"IHS_TIM_SPLIT_IGNORED", {kWarn}, "plate/ihs/warnings.ts"},        // split TIMs / lumped R″ mismatch placement
       {"IHS_THIN_GRID", {kWarn}, "plate/ihs/warnings.ts"},               // slab < 2 voxel layers
+
+      // ---- E18 / spec 2C thin-feature check (D-E18-4): native thin_features.cpp (native-only) ----
+      // Once per result, like IHS_THIN_GRID. Measured on the plate mesh; LOST = the grid dropped
+      // (or filled) a feature under 2 cells across, UNRESOLVED = it survives with fewer than 2.
+      {"THIN_FEATURE_LOST", {kWarn}, "native thin_features.cpp"},          // t + tol < 2h, wrong occupancy
+      {"THIN_FEATURE_UNRESOLVED", {kWarn}, "native thin_features.cpp"},    // t + tol < 2h, feature survives
+      {"THIN_FEATURE_CHECK_SKIPPED", {kInfo}, "native thin_features.cpp"}, // triangle-test budget spent
 
       // ---- E13/P0 source bodies (D-E13-1..5): native simulate_prep.hpp (native-only) ----
       // MODE_UNSUPPORTED / RECT_OVERLAP refuse the solve; the rest are once per offending body.
@@ -241,6 +250,9 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"SP_PROPS_RANGE", {kCrit}, "plate/channels/singlePhase/warnings.ts"},    // LiquidPropTable build fail → uniform-h fallback
       {"SP_BOILING_ONSET", {kWarn}, "plate/channels/singlePhase/warnings.ts"},  // local T_w > Tsat(P): coolant boiling
       {"SP_HIGH_EXIT_DT", {kInfo}, "plate/channels/singlePhase/warnings.ts"},   // exit ΔT a large fraction of subcooling
+      // E18 2D.8 ([F] ruling 44, D-E18-6): native-only. A connected channel whose section between
+      // the ports holds N > 1 parallel legs; shape per leg, equal split, header losses not modelled.
+      {"SP_PARALLEL_LEGS", {kInfo}, "native singlePhase/warnings.cpp"},         // N > 1 legs, not branched
 
       // ---- E7γ TEC (Peltier) stage: plate/tec/warnings.ts ----
       // Code SET frozen at γ.0 (D-E7-14), extended by one post-γ-review (D-E7-14 rev.):
@@ -251,7 +263,7 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"TEC_THERMAL_RUNAWAY", {kCrit}, "plate/tec/warnings.ts"},         // 1 - A*C <= 0 (D-E7-20)
       {"TEC_DATASHEET_INCONSISTENT", {kInfo}, "plate/tec/warnings.ts"},  // qMax cross-check (D-E7-12)
       {"TEC_NOT_CONVERGED", {kWarn}, "plate/tec/warnings.ts"},           // folded base-loop cap hit
-      {"TEC_UNSUPPORTED_MODE", {kCrit}, "plate/tec/warnings.ts"},        // tec on E1/sp/sc/E4 (D-E7-14 rev.; sp joined at the β+γ integration, sc at the ζ integration)
+      {"TEC_UNSUPPORTED_MODE", {kCrit}, "plate/tec/warnings.ts"},
 
       // ---- E7ζ supercritical sCO2 channels: plate/channels/supercritical/warnings.ts ----
       // Code SET frozen at ζ.0 (D-E7-28/29). SC_EXPERIMENTAL is ALWAYS on a supercritical-solved
@@ -269,7 +281,8 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       // the D-E9-3 primitive underneath). Registered here so the code set stays single-sourced.
       {"TRANSIENT_BAD_SPEC", {kCrit}, "native transient.cpp"},            // duration/dtMax/caps invalid: refuse
       {"TRANSIENT_BAD_PROFILE", {kCrit}, "native transient.cpp"},         // malformed bound PWL: refuse (fail closed)
-      {"TRANSIENT_UNSUPPORTED_MODE", {kCrit}, "native transient.cpp"},    // channels (E1/sp/sc) or TEC rig in α: refuse
+      {"TRANSIENT_UNSUPPORTED_MODE", {kCrit}, "native transient.cpp"},
+      {"TRANSIENT_WATER_QUASISTEADY", {kInfo}, "native transient.cpp"},
       {"TRANSIENT_MATERIAL_INCAPABLE", {kCrit}, "native transient.cpp"},  // material lacks density/cp (D-E9-6): refuse
       {"TRANSIENT_STEP_LIMIT", {kCrit}, "native transient.cpp"},          // maxSteps / maxStepCellProduct ceiling: refuse
       {"TRANSIENT_STEP_FAILED", {kCrit}, "native transient.cpp"},         // seed or mid-march solve failure: abort/partial

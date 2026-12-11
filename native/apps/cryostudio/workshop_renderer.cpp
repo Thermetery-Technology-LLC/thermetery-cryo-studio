@@ -43,6 +43,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <string>
@@ -50,6 +51,8 @@
 
 #include "cryo/app/vec_math.hpp"
 #include "gpu_window.hpp"
+#include "vk_buffers.hpp"
+#include "win32_dialog.hpp"
 
 namespace cryostudio {
 
@@ -86,6 +89,13 @@ struct SceneUbo {
 
 std::string resolveSpvDir() {
   if (const char* env = std::getenv("CRYO_SPV_DIR"); env && env[0]) return env;
+  const std::string exeDir = executableDirectory();
+  if (!exeDir.empty()) {
+    const std::string packaged = exeDir + "/shaders/compiled";
+    std::error_code error;
+    const std::filesystem::path directory(std::u8string(packaged.begin(), packaged.end()));
+    if (std::filesystem::is_directory(directory, error)) return packaged;
+  }
 #ifdef CRYO_SPV_DIR_DEFAULT
   return CRYO_SPV_DIR_DEFAULT;
 #else
@@ -94,7 +104,8 @@ std::string resolveSpvDir() {
 }
 
 std::vector<uint32_t> readSpv(const std::string& path, std::string& err) {
-  std::ifstream f(path, std::ios::binary | std::ios::ate);
+  const std::filesystem::path file(std::u8string(path.begin(), path.end()));
+  std::ifstream f(file, std::ios::binary | std::ios::ate);
   if (!f.is_open()) {
     err = "cannot open committed SPIR-V: " + path;
     return {};
@@ -116,29 +127,7 @@ std::vector<uint32_t> readSpv(const std::string& path, std::string& err) {
 
 // ---- memory helpers (field_texture.cpp idiom) ------------------------------------------------
 
-uint32_t findMemoryType(VkPhysicalDevice phys, uint32_t typeBits, VkMemoryPropertyFlags props) {
-  VkPhysicalDeviceMemoryProperties mp{};
-  vkGetPhysicalDeviceMemoryProperties(phys, &mp);
-  for (uint32_t i = 0; i < mp.memoryTypeCount; ++i) {
-    if ((typeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & props) == props) return i;
-  }
-  return UINT32_MAX;
-}
-
-// A host-visible|coherent buffer that stays mapped for its lifetime (geometry/UBO/readback).
-struct HostBuffer {
-  VkBuffer buffer{VK_NULL_HANDLE};
-  VkDeviceMemory memory{VK_NULL_HANDLE};
-  VkDeviceSize size{0};
-  void* mapped{nullptr};
-
-  void destroy(VkDevice device) {
-    if (mapped != nullptr && memory != VK_NULL_HANDLE) vkUnmapMemory(device, memory);
-    if (buffer != VK_NULL_HANDLE) vkDestroyBuffer(device, buffer, nullptr);
-    if (memory != VK_NULL_HANDLE) vkFreeMemory(device, memory, nullptr);
-    *this = HostBuffer{};
-  }
-};
+// findMemoryType, HostBuffer and createHostBuffer live in vk_buffers.{hpp,cpp} (E17 1C.6).
 
 // Immutable surface geometry lives in device-local memory. Only a changed scene stages a copy.
 bool createDeviceBuffer(VkPhysicalDevice phys, VkDevice device, VkBufferUsageFlags usage,
@@ -164,48 +153,6 @@ bool createDeviceBuffer(VkPhysicalDevice phys, VkDevice device, VkBufferUsageFla
       vkAllocateMemory(device, &allocation, nullptr, &out.memory) != VK_SUCCESS ||
       vkBindBufferMemory(device, out.buffer, out.memory, 0) != VK_SUCCESS) {
     err = "surface device-local geometry allocation failed (" + std::to_string(size) + " bytes)";
-    out.destroy(device);
-    return false;
-  }
-  out.size = size;
-  return true;
-}
-
-bool createHostBuffer(VkPhysicalDevice phys, VkDevice device, VkBufferUsageFlags usage,
-                      VkDeviceSize size, HostBuffer& out, std::string& err) {
-  out.destroy(device);
-  VkBufferCreateInfo bci{};
-  bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-  bci.size = size;
-  bci.usage = usage;
-  bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-  if (vkCreateBuffer(device, &bci, nullptr, &out.buffer) != VK_SUCCESS) {
-    err = "vkCreateBuffer failed (" + std::to_string(static_cast<long long>(size)) + " bytes)";
-    return false;
-  }
-  VkMemoryRequirements mr{};
-  vkGetBufferMemoryRequirements(device, out.buffer, &mr);
-  VkMemoryAllocateInfo mai{};
-  mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-  mai.allocationSize = mr.size;
-  mai.memoryTypeIndex = findMemoryType(
-      phys, mr.memoryTypeBits,
-      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-  if (mai.memoryTypeIndex == UINT32_MAX ||
-      vkAllocateMemory(device, &mai, nullptr, &out.memory) != VK_SUCCESS) {
-    err = "host buffer allocation failed (" + std::to_string(static_cast<long long>(size)) +
-          " bytes)";
-    out.destroy(device);
-    return false;
-  }
-  if (vkBindBufferMemory(device, out.buffer, out.memory, 0) != VK_SUCCESS) {
-    err = "host buffer memory binding failed (" + std::to_string(static_cast<long long>(size)) +
-          " bytes)";
-    out.destroy(device);
-    return false;
-  }
-  if (vkMapMemory(device, out.memory, 0, VK_WHOLE_SIZE, 0, &out.mapped) != VK_SUCCESS) {
-    err = "vkMapMemory failed";
     out.destroy(device);
     return false;
   }

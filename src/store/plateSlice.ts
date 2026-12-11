@@ -7,6 +7,7 @@ import { plateDesignPresets, presetVoidClassificationHolds } from '../domain/pla
 import { canonicalHeatSources } from '../domain/plate/loadMap';
 import type { AppStoreGet, AppStoreSet, PlateLabState, PlateSlice } from './appStoreTypes';
 import { finishEngineJob, ownsEngineJob, startEngineJob } from './engineCoordinator';
+import { clearFreezeSide, selectPlateRunFreezeBlock } from './freezeGuardSelectors';
 import {
   defaultPlateChannelsUI,
   defaultSolveForUiState,
@@ -230,6 +231,9 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
           result: invariantResult,
         },
         plateInputRevision: state.plateInputRevision + 1,
+        // E17 W1: the preset resets the plate's raw blocks above, so the loaded file's plate-side
+        // lists no longer apply.
+        freezeGuard: clearFreezeSide(state.freezeGuard, 'plate'),
       });
     },
     importPlateMesh: (mesh, name) => {
@@ -277,6 +281,23 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
             plate: {
               ...state.plate,
               result: errorResult(faceBlock),
+              resultPresentationProvenance: null,
+              progress: null,
+            },
+          });
+        }
+        return;
+      }
+      // E17 W1: after the discretization and face-load refusals, in that order. A plate the web
+      // does not model (a generated plate, an embedded geometry, a channel coolant), or heat in
+      // source bodies the web does not solve, is refused rather than solved as another plate.
+      const freezeBlock = selectPlateRunFreezeBlock(state.freezeGuard);
+      if (freezeBlock !== null) {
+        if (!state.plate.running) {
+          set({
+            plate: {
+              ...state.plate,
+              result: errorResult(freezeBlock),
               resultPresentationProvenance: null,
               progress: null,
             },

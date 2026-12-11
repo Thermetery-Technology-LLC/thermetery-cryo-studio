@@ -1,0 +1,12 @@
+# E18 spec 2A acceptance test 8 (step 2A.6): SHA-256 pins read by
+# native/apps/cryostudio/plate_e2e_generator.cmake for validation/designs/plate-generated-serpentine.design.json.
+#   design: the design saved by `--open <fixture> --save-plate-project` (generator block + regenerated geometry)
+#   dump:   the canonical `--dump-plate-json` of `--run-plate` on that design (single-phase water, Uniform 0.5 mm)
+# Minted 2026-11-24 on Linux aarch64 (GCC 13.3, glibc, dev-linux-gcc). PER-ENVIRONMENT pin (E18 [F] rulings 8, 30, 34):
+# a mismatch on another machine (the owner's Windows build above all) is an owner decision, never a re-mint there.
+# E18 2D.8 (2026-11-24, Linux aarch64): the dump re-minted from 6243e7f8… under e7-sp-native-1.1.0 ([F] ruling 44:
+# the section between the ports, one leg's shape, the channel flux); the design pin did not move.
+# E18 2D.8 amendment (2026-11-24, Linux aarch64): the dump re-minted from f13dd0cc… inside e7-sp-native-1.1.0 ([F]
+# amendments: the walls of the inlet port region take the developed h); the design pin did not move.
+design a945346eee5d517eb3608a25638d5fa5b3a1a611d910c23410983899a12e3532
+dump ee2e056e8df533723935eab9d37fd0a7e5a03af28f51a11b5dce2cc838dccc1f

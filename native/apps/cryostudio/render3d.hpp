@@ -49,10 +49,11 @@ struct CadSurfaceRef {
   std::optional<int> bodyIndex{};
 };
 
-// Orbit camera shared by the voxel splat and the CAD raster so a CAD overlay aligns with the
-// field and the pre-solve/post-solve views orbit identically. Elevation is clamped to [-89, 89]
-// degrees — the native mirror of the web OrbitControls full vertical range (polar 0..pi), guarded
-// a degree off each pole where the z-up lookAt basis degenerates (view dir parallel to +z).
+using OrbitBounds = std::array<std::array<double, 3>, 2>;  // world-space min and max corners
+inline constexpr double kMinOrbitZoom = 0.05;
+inline constexpr double kMaxOrbitZoom = 100.0;
+
+// Orbit camera shared by the voxel splat and the CAD raster.
 struct OrbitNavigation {
   double zoom{1.0};
   std::array<double, 3> targetOffset{};  // world metres relative to the fitted bounds center
@@ -77,7 +78,7 @@ struct OrbitCamera {
 
 // Build the orbit camera for a bounding sphere of the given world-space `center` and `maxExtent`
 // (the largest bbox side), an image of w*h, and the (azimuthDeg around +z, elevationDeg above the
-// xy-plane) orbit. Elevation is clamped to [-89, 89]. Pure; the splat and CAD raster consume it.
+// xy-plane) orbit. Interactive views reach both poles and retain the orbit's screen orientation.
 OrbitCamera makeOrbitCamera(const std::array<double, 3>& center, double maxExtent, int w, int h,
                             double azimuthDeg, double elevationDeg,
                             const OrbitNavigation& navigation = {});
@@ -89,6 +90,16 @@ void panOrbitNavigation(OrbitNavigation& navigation, const OrbitCamera& cam,
 void zoomOrbitNavigation(OrbitNavigation& navigation, const OrbitCamera& cam, int w, int h,
                           double px, double py, double factor,
                           std::optional<std::array<double, 3>> anchor = std::nullopt);
+// Direction is screen-relative: +X moves the scene right, +Y down.
+void nudgeOrbitNavigation(OrbitNavigation& navigation, const OrbitCamera& cam, int w, int h,
+                          int directionX, int directionY);
+void setOrbitZoom(OrbitNavigation& navigation, double zoom);
+void fitOrbitNavigation(OrbitNavigation& navigation);
+// Center the orbit pivot on the selection and leave room to orbit around all eight corners.
+bool frameOrbitSelection(OrbitNavigation& navigation, const OrbitCamera& cam, int w, int h,
+                         const OrbitBounds& bounds);
+// Positive world axis expressed as (screen right, screen down, toward the eye).
+std::array<double, 3> orbitAxisInView(const OrbitCamera& cam, int axis);
 
 // Float-precision projection of a world point through `cam`: pixel coordinates (top-left origin)
 // plus the view-space distance (-view.z, > 0 in front). ok=false when the point is behind the

@@ -33,6 +33,10 @@ add_library(cryo_plate STATIC
   src/voxelize.cpp
   src/adaptive_geometry.cpp
   src/adaptive_channels.cpp
+  # E18/2A parametric cold-plate generator (ColdPlateSpec -> closed mesh + derived port bands)
+  src/cold_plate_generator.cpp
+  # E18/2C thin-feature measurement (paired ray probes on the plate mesh, grid-independent)
+  src/thin_features.cpp
   src/channels/geodesic.cpp
   src/channels/label.cpp
   # N4.2 physics
@@ -54,6 +58,7 @@ add_library(cryo_plate STATIC
   src/channels/singlePhase/flowSplit.cpp
   src/channels/singlePhase/warnings.cpp
   src/channels/singlePhase/couple.cpp
+  src/channels/singlePhase/duct.cpp
   # E7ζ supercritical sCO2 channel mode (src/engine/plate/channels/supercritical/*.ts — EXPERIMENTAL)
   src/channels/supercritical/scTable.cpp
   src/channels/supercritical/jackson.cpp
@@ -156,7 +161,11 @@ if(CRYO_BUILD_TESTS)
       robin flooded flooded_golden level jet_seam
       singlephase_unit supercritical_unit solvefor ihs transient transient_helpers
       source_body component_body discretization adaptive_plate
-      heat_region load_face)   # E14 (EXISTS-guarded: lanes drop files without editing this list)
+      heat_region load_face   # E14 (EXISTS-guarded: lanes drop files without editing this list)
+      duct                    # E18/2D
+      thin_features           # E18/2C
+      cold_plate_generator    # E18/2A
+      host_memory_admission)  # E19 no-cap: the engine's host memory admission
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()
@@ -194,7 +203,14 @@ if(CRYO_BUILD_TESTS)
     add_test(NAME "gpu::plate_couple_parity" COMMAND plate_couple_gpu_parity_test)
     set_tests_properties("gpu::plate_couple_parity" PROPERTIES
       LABELS "gpu;plate"
+      SKIP_RETURN_CODE 125
       ENVIRONMENT "${_plate_test_env}")
+    # The standalone Chebyshev path had the same repeatability failure as MG.
+    add_test(NAME "gpu::plate_couple_cheb_parity" COMMAND plate_couple_gpu_parity_test)
+    set_tests_properties("gpu::plate_couple_cheb_parity" PROPERTIES
+      LABELS "gpu;plate"
+      SKIP_RETURN_CODE 125
+      ENVIRONMENT "${_plate_test_env};CRYO_GPU_PRECOND=cheb")
   endif()
 
   # E14/M2 acceptance (x) SECOND HALF: a +z FACE LOAD on the GPU-f64 conduction backend vs CPU.
@@ -390,13 +406,12 @@ if(CRYO_BUILD_TESTS)
       ENVIRONMENT "${_plate_test_env}")
   endif()
 
-  # E5β contact-materials data-parity gate: the NATIVE half verifies contact_materials.cpp
-  # field-for-field (ids/names/k/provenance + defaultIhs + the t/k·1e3 slab unit contract)
-  # against the SHARED manifest src/engine/plate/contactMaterials.parity.json — the same file
-  # the web contactMaterials.test.ts deep-equals — so a one-sided table edit cannot ship green
-  # (the bathStringParity dynamic-manifest pattern applied to DATA). The manifest path arrives
-  # via CRYO_CONTACT_MANIFEST (the env convention; reaches src/ exactly like the bath string
-  # gate's ${CMAKE_SOURCE_DIR}/../src path). COOLPROP-FREE, always registered.
+  # E5β contact-materials data gate: verifies contact_materials.cpp field-for-field
+  # (ids/names/k/provenance + defaultIhs + the t/k·1e3 slab unit contract) against the
+  # native-owned manifest native/tests/fixtures/contactMaterials.json, so a table edit cannot
+  # ship without its provenance record. E17 W2 copied the manifest from the frozen web file on
+  # 2026-11-24; the web keeps its own copy and nothing here reads src/. The manifest path
+  # arrives via CRYO_CONTACT_MANIFEST (the env convention). COOLPROP-FREE, always registered.
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/contact_materials_test.cpp")
     add_executable(plate_contact_materials_test tests/contact_materials_test.cpp)
     target_link_libraries(plate_contact_materials_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
@@ -408,7 +423,7 @@ if(CRYO_BUILD_TESTS)
     add_test(NAME "plate::contact_materials" COMMAND plate_contact_materials_test)
     set_tests_properties("plate::contact_materials" PROPERTIES
       LABELS "cpu;plate"
-      ENVIRONMENT "${_plate_test_env};CRYO_CONTACT_MANIFEST=${CMAKE_SOURCE_DIR}/../src/engine/plate/contactMaterials.parity.json")
+      ENVIRONMENT "${_plate_test_env};CRYO_CONTACT_MANIFEST=${CRYO_NATIVE_FIXTURES_DIR}/contactMaterials.json")
   endif()
 
   # Determinism grep-guard: no time()/rand()/std::random/std::chrono in plate solver sources.

@@ -24,6 +24,7 @@
 #include "cryo/plate/voxelize.hpp"
 #include "faces.hpp"  // cryo::conduction::{GridView, classifyVoids, collectBoundaryFaces} (γ shift-equality)
 #include "golden.hpp"
+#include "address_space_limit.hpp"
 
 namespace ct = cryo::testing;
 namespace cp = cryo::plate;
@@ -318,10 +319,46 @@ void augmentationAllocationBounds() {
             "IHS: finite unrepresentable footprint refuses before integer conversion");
 }
 
+// E19 no-cap: the memory admission's total (admissionTotalCells) refuses before the mask is
+// allocated, after the caps; nullopt and an admitted total leave the result byte-identical.
+void augmentationMemoryAdmission() {
+  cp::VoxelGrid grid; grid.nx=grid.ny=4; grid.nz=1; grid.dx=0.001;
+  grid.solid.assign(16,1);
+  const cryo::IhsBlockSpec slab{0,0,0.004,0.004,2};
+  const auto free=cp::augmentGridForIhs(grid,slab);
+  ct::check(!free.memoryRefusedTotal&&free.grid.solid.size()==48,
+            "IHS admission: no total given, nothing refused");
+  const auto at=cp::augmentGridForIhs(grid,slab,std::nullopt,std::nullopt,48);
+  ct::check(!at.memoryRefusedTotal&&!at.capExceeded&&at.grid.solid==free.grid.solid&&
+                at.grid.nx==free.grid.nx&&at.grid.ny==free.grid.ny&&at.grid.nz==free.grid.nz&&
+                at.grid.origin==free.grid.origin&&at.addedLayers==free.addedLayers,
+            "IHS admission: a total equal to the augmented grid is byte-identical to none");
+  const auto over=cp::augmentGridForIhs(grid,slab,std::nullopt,std::nullopt,47);
+  ct::check(over.memoryRefusedTotal==std::optional<int64_t>(48)&&!over.capExceeded&&
+                over.grid.nx==0&&over.grid.solid.empty(),
+            "IHS admission: one cell over refuses with the augmented total and an empty grid");
+  const auto capFirst=cp::augmentGridForIhs(grid,slab,47,std::nullopt,10);
+  ct::check(capFirst.capExceeded&&!capFirst.memoryRefusedTotal,
+            "IHS admission: an explicit cap refuses first");
+  // A 2,147,418,112-cell augmentation (32768 x 32767 x 2) refused under an address-space limit
+  // of 1 GiB above the current size: an allocation before the admission would throw.
+  cp::VoxelGrid big; big.nx=32768; big.ny=32767; big.nz=1; big.dx=0.001;
+  const cryo::IhsBlockSpec thin{0,0,0.004,0.004,1};
+  std::optional<int64_t> refused;
+  bool threw=false;
+  if(ct::runUnderAddressSpaceLimit(1ull<<30,[&]{
+       refused=cp::augmentGridForIhs(big,thin,cp::MAX_STRUCTURAL_CELLS,std::nullopt,1).memoryRefusedTotal;
+     },&threw)){
+    ct::check(!threw,"IHS admission: refusal comes before the mask is allocated");
+    ct::check(refused==std::optional<int64_t>(2'147'418'112),"IHS admission: the large total is named");
+  }
+}
+
 }  // namespace
 
 int main() {
   augmentationAllocationBounds();
+  augmentationMemoryAdmission();
   provenanceComposition();
   edgeFlushRefusal();
   warningPaths();

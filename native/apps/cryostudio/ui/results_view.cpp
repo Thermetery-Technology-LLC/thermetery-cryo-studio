@@ -23,6 +23,7 @@
 #include "cryo/cycle/resultAnalysis.hpp"
 #include "cryo/types.hpp"
 #include "ph_diagram.hpp"
+#include "run_history_panel.hpp"
 #include "ui_scale.hpp"
 
 namespace cryostudio::ui {
@@ -183,7 +184,7 @@ void compileErrorList(const std::vector<std::string>& errors) {
 void staleBanner() {
   beginCardGroup();
   ImGui::PushStyleColor(ImGuiCol_Text, kText);
-  ImGui::TextWrapped("Design changed since this solve \xE2\x80\x94 these results are stale; hit Run to refresh them.");
+  ImGui::TextWrapped("The cycle inputs have changed. Choose Run cycle to refresh these results.");
   ImGui::PopStyleColor();
   endCardGroup();
 }
@@ -458,7 +459,7 @@ void drawEmptyState(cryo::app::AppState& app) {
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
     ImGui::TextWrapped(
         "Assemble a refrigeration loop in the Builder \xE2\x80\x94 compressor, condenser, "
-        "expansion device, evaporator \xE2\x80\x94 then press Run to solve the cycle.");
+        "expansion device, evaporator \xE2\x80\x94 then choose Run cycle.");
     ImGui::PopStyleColor();
   }
 
@@ -593,13 +594,14 @@ void drawFullResults(cryo::app::AppState& app, const cryo::SystemResult& result)
 void drawResultsView(cryo::app::AppState& app) {
   if (!app.cycleResult) {
     drawEmptyState(app);
-    return;
-  }
-  if (!app.cycleResult->ok) {
+  } else if (!app.cycleResult->ok) {
     drawErrorState(app, *app.cycleResult);
-    return;
+  } else {
+    drawFullResults(app, *app.cycleResult);
   }
-  drawFullResults(app, *app.cycleResult);
+  // E18 2E.4: the cycle run history below the results, in every state. It changes only the
+  // run history sidecar, never AppState.
+  drawRunHistory(app, cryo::app::RunKind::Cycle);
 }
 
 }  // namespace cryostudio::ui

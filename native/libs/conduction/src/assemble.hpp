@@ -93,9 +93,13 @@ struct AssemblyTopology;
 class AssemblyCache {
  public:
   AssembledSystem assemble(const ConductionProblem& problem);
+  /// E19 no-cap: host bytes the stored snapshot keeps alive (0 when empty).
+  std::uint64_t retainedBytes() const;
+  /// E19 no-cap: drop the stored snapshot; the next assemble() builds the topology again.
+  void clear();
 
  private:
-  std::mutex mu_;
+  mutable std::mutex mu_;
   std::shared_ptr<const AssemblyTopology> topo_;
 };
 

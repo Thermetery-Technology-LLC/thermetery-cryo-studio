@@ -158,7 +158,7 @@ int main() {
   auto gpu = cc::makeConductionBackend(cc::BackendPreference::Gpu);
   if (std::string(gpu->kind()) != "gpu") {
     std::printf("SKIP couple_gpu_parity: no GPU-f64 backend (%s)\n", gpu->fallbackReason().c_str());
-    return 0;  // skip, not fail — matches the D-N6 degradation policy.
+    return 125;  // CTest must report unavailable hardware as skipped, never passed.
   }
   std::printf("couple GPU-vs-CPU cross-backend parity (%s) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel\n",
               gpu->describe().c_str());
@@ -235,12 +235,13 @@ int main() {
     const cp::CoupleOutcome og = cp::runCoupledChannels(a);
     const double gsec = std::chrono::duration<double>(std::chrono::steady_clock::now() - g0).count();
     const cp::CoupleOutcome og2 = cp::runCoupledChannels(a);  // GPU self-rerun (same device)
+    const cp::CoupleOutcome og3 = cp::runCoupledChannels(a);  // exercise another arena reuse
     a.backend = nullptr;
     const auto c0 = std::chrono::steady_clock::now();
     const cp::CoupleOutcome oc = cp::runCoupledChannels(a);
     const double csec = std::chrono::duration<double>(std::chrono::steady_clock::now() - c0).count();
     const long long kcells = static_cast<long long>(a.grid.nx * a.grid.ny * a.grid.nz) / 1000;
-    ct::check(og.ok && oc.ok, "0.5mm: both backends ok");
+    ct::check(og.ok && og2.ok && og3.ok && oc.ok, "0.5mm: both backends and repeats ok");
     if (og.ok && oc.ok) {
       const double dT = maxAbsDT(og.sol.T, oc.sol.T);
       const double dutyRel = relErr(og.channels.duty, oc.channels.duty);
@@ -252,10 +253,11 @@ int main() {
       }
       const int outerDelta = std::abs(og.channels.outerIterations - oc.channels.outerIterations);
       std::printf("  %-32s |dT|inf=%.3e K  dutyRel=%.3e  mdotRel=%.3e  dPRel=%.3e  outer(gpu=%d,cpu=%d)  headroom=%.3fx\n",
-                  "0.5mm-synthetic (MG-ENGAGED)", dT, dutyRel, mdotRel, dPRel,
+                  "0.5mm-synthetic", dT, dutyRel, mdotRel, dPRel,
                   og.channels.outerIterations, oc.channels.outerIterations,
                   DT_GATE / std::max(dT, 1e-30));
       ct::check(ct::bitEqualF64(og.sol.T, og2.sol.T), "0.5mm: GPU self-rerun byte-identical");
+      ct::check(ct::bitEqualF64(og.sol.T, og3.sol.T), "0.5mm: third GPU run byte-identical");
       ct::check(dT <= DT_GATE, "0.5mm: |dT|inf <= 1e-3 K", "worst=" + std::to_string(dT));
       ct::check(dutyRel <= REL_GATE, "0.5mm: duty <= 5e-4 rel", std::to_string(dutyRel));
       ct::check(mdotRel <= REL_GATE, "0.5mm: mdot <= 5e-4 rel", std::to_string(mdotRel));

@@ -444,7 +444,31 @@ std::vector<cc::NeumannSource> TecFold::neumannFor(const std::vector<double>* T)
   return neumann;
 }
 
-TecFold::FinalizeResult TecFold::finalize(const std::vector<double>& T) {
+bool TecFold::matchesDepositedHeat(const std::vector<double>& T, const std::vector<double>& watts) const {
+  if (watts.size() != tracks_.size()) return false;
+  for (std::size_t i = 0; i < tracks_.size(); ++i) {
+    const TecTrack& t = tracks_[i];
+    for (const int64_t cell : t.cells)
+      if (!std::isfinite(T[static_cast<std::size_t>(cell)])) return false;
+    const double Th = meanCellTemp(T, t.cells);
+    const auto cold = tecColdSide(t.mod, t.rect->tec->current, t.Qdie, Th);
+    // A field and its own heat source must agree per stage. The absolute 0.1 mW
+    // floor also gives a well-defined test at zero current and zero payload.
+    const double toleranceW = 1e-4 + 1e-5 * std::abs(watts[i]);
+    if (!(Th > 0 && cold.Tc > 0 && std::isfinite(cold.Tc) && std::isfinite(cold.Qh) &&
+          std::isfinite(watts[i]) && std::abs(cold.Qh - watts[i]) <= toleranceW))
+      return false;
+  }
+  return true;
+}
+
+double TecFold::appliedPower(const std::vector<double>& watts) const {
+  double total = nonTecTotal_;
+  for (const double q : watts) total += q;
+  return total;
+}
+
+TecFold::FinalizeResult TecFold::finalize(const std::vector<double>& T) const {
   FinalizeResult fr;
   fr.appliedPower = nonTecTotal_;
   for (const TecTrack& t : tracks_) {

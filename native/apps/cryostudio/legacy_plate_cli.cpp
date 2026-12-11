@@ -24,6 +24,7 @@
 
 #include "cli_options.hpp"
 #include "cryo/app/app_state.hpp"
+#include "cryo/app/host_memory.hpp"  // E19 no-cap: the per-run host memory budget
 #include "cryo/app/plate_field_view.hpp"
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
@@ -252,7 +253,10 @@ std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path,
 std::optional<cryo::PlateSimInput> commandInput(const Options& opts,
                                                 std::optional<cryo::SatTable>& table,
                                                 const char* diagnosticPrefix) {
+  // E19 no-cap: this machine's per-run budget (CRYO_HOST_MEMORY_BYTES overrides it).
+  const std::optional<std::uint64_t> budget = cryo::app::hostRunBudgetFromEnvironment();
   cryo::PlateSimInput input = sampleInput();
+  input.hostMemoryBudgetBytes = budget;
   if (opts.openPath.empty()) return input;
   std::string error;
   std::optional<cryo::PlateSimInput> loaded =
@@ -261,6 +265,7 @@ std::optional<cryo::PlateSimInput> commandInput(const Options& opts,
     std::fprintf(stderr, "%s: %s\n", diagnosticPrefix, error.c_str());
     return std::nullopt;
   }
+  loaded->hostMemoryBudgetBytes = budget;
   return loaded;
 }
 

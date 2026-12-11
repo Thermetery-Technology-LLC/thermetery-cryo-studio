@@ -1,13 +1,4 @@
-// ============================================================================================
-// ui/status_bar.cpp — N5.2 bottom status band. Port of src/ui/layout/StatusBar.tsx.
-//
-// Full-width footer via ImGui::BeginViewportSideBar (ImGuiDir_Down, one frame-height), contents
-// left-to-right exactly like the web flex row: engine dot + label, an optional error text, an
-// optional compile-error chip (click -> Builder), an optional solve-failed text, and (mutually
-// exclusive with the failed text — mirrors cycleResult.ok vs !ok in the web JSX) the KPI chips.
-// Labels/colors are byte/hex-verbatim from STATUS_LABEL and layout.css's .status-dot classes —
-// see chrome_state.hpp for the field-by-field mapping this reads.
-// ============================================================================================
+// Session feedback and solver status share one footer across workspaces.
 #include "chrome_state.hpp"
 #include "ui_scale.hpp"
 
@@ -103,7 +94,10 @@ void hoverTooltip(const std::string& text) {
 
 }  // namespace
 
-void drawStatusBar(cryo::app::AppState& app) {
+void drawStatusBar(cryo::app::AppState& app, ChromeState& chrome) {
+  const double now = ImGui::GetTime();
+  if (now >= chrome.loadErrorUntil) chrome.loadError.clear();
+  if (now >= chrome.undoNoticeUntil) chrome.undoNotice.clear();
   const cryo::app::WorkerStatus workerStatus = app.workerStatus();
   const std::string workerError = app.workerError.value_or("");
   ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -113,7 +107,10 @@ void drawStatusBar(cryo::app::AppState& app) {
   ImGui::PushStyleColor(ImGuiCol_WindowBg, kPanelBg);
   ImGui::PushStyleColor(ImGuiCol_Border, kBorder);
   ImGui::PushStyleColor(ImGuiCol_Text, kText);
-  if (ImGui::BeginViewportSideBar("##CryoStatusBar", viewport, ImGuiDir_Down, height, flags)) {
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImGui::GetStyle().FramePadding);
+  const bool open = ImGui::BeginViewportSideBar("##CryoStatusBar", viewport, ImGuiDir_Down, height, flags);
+  ImGui::PopStyleVar();
+  if (open) {
     // --- 1. engine status: dot + label (StatusBar.tsx:25-28) ---
     drawStatusDot(workerStatus);
     ImGui::SameLine(0.0f, 7.0f * uiScale());
@@ -131,8 +128,17 @@ void drawStatusBar(cryo::app::AppState& app) {
       hoverTooltip(workerError);
     }
 
-    // --- 3. compile-error chip (StatusBar.tsx:36-45) ---
-    if (!app.compileErrors.empty()) {
+    const bool hasNotice = !chrome.loadError.empty() || !chrome.undoNotice.empty();
+    if (hasNotice) {
+      const bool error = !chrome.loadError.empty();
+      const std::string& notice = error ? chrome.loadError : chrome.undoNotice;
+      ImGui::SameLine(0.0f, 14.0f * uiScale());
+      ImGui::PushStyleColor(ImGuiCol_Text, error ? kDanger : kAccent);
+      ImGui::TextUnformatted(notice.c_str());
+      ImGui::PopStyleColor();
+      hoverTooltip(notice);
+    }
+    if (!hasNotice && !app.compileErrors.empty()) {
       ImGui::SameLine(0.0f, 14.0f * uiScale());
       const std::size_t n = app.compileErrors.size();
       const std::string label =
@@ -153,14 +159,23 @@ void drawStatusBar(cryo::app::AppState& app) {
 
     // --- 4/5. solve-failed text (mutually exclusive with the KPI chips, StatusBar.tsx:47-77) ---
     const std::shared_ptr<const cryo::SystemResult> result = app.cycleResult;
-    if (result && !result->ok && result->error.has_value()) {
+    if (!hasNotice && app.plate.running) {
+      std::string progress = app.plate.preparing ? "Preparing plate" : "Solving plate";
+      if (app.plate.progress) {
+        if (app.plate.progress->pct) progress += "  " + cryo::app::fmt(*app.plate.progress->pct, 0) + "%";
+        if (!app.plate.progress->note.empty()) progress += "  " + app.plate.progress->note;
+      }
+      ImGui::SameLine(0.0f, 14.0f * uiScale());
+      ImGui::TextUnformatted(progress.c_str());
+      hoverTooltip(progress);
+    } else if (!hasNotice && result && !result->ok && result->error.has_value()) {
       ImGui::SameLine(0.0f, 14.0f * uiScale());
       ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
-      const std::string text = "solve failed: " + *result->error;
+      const std::string text = "Cycle solve failed: " + *result->error;
       ImGui::TextUnformatted(text.c_str());
       ImGui::PopStyleColor();
       hoverTooltip(text);
-    } else if (result && result->ok) {
+    } else if (!hasNotice && result && result->ok && app.view != cryo::app::AppView::Platelab) {
       // status-kpis is margin-left: auto (pushed to the far right of the bar).
       const bool stale = app.cycleStale;
       const std::string netCapText = cryo::app::fmtQ(result->netCapacity) + (stale ? "*" : "");
@@ -203,7 +218,7 @@ void drawStatusBar(cryo::app::AppState& app) {
       ImGui::PopStyleColor();
       ImGui::EndGroup();
 
-      if (stale) hoverTooltip("Design changed since this solve \xE2\x80\x94 results are stale; hit Run");
+      if (stale) hoverTooltip("Design changed since the last cycle solve. Choose Run cycle to update.");
     }
   }
   ImGui::End();

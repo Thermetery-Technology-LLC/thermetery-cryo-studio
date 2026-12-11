@@ -55,6 +55,9 @@ struct AdaptiveResolutionLevel {
   std::optional<double> temperatureChange;
   std::string meshFingerprint;
   double maxIndicator{0}; // K, flux-gradient activity, not a certified error bound
+  // The refinement requests stored once this level is marked, counted over this and every
+  // earlier level (a box requested again counts once). Not the number of marked cells: a marked
+  // cell that the mesher would not split makes no request and is not counted (E17 1D.12).
   uint64_t markedCells{0};
   std::string topologyIdentity;
   double wettedArea{0};
@@ -71,7 +74,17 @@ struct AdaptiveTransientFrameIdentity {
 
 struct AdaptivePlateField {
   int version{1};
-  std::string algorithmVersion{"adaptive-hmm-0.1.0"};
+  // 0.1.1 (E17 P1 + P2): curved-section convexity tolerance and crossing
+  // orientation; geometry, curved sections and mesh refinement no longer use
+  // long double, so acceptance and published values match on every platform.
+  // 0.1.2 (E17 1D.8): the resolution trend test's tie band is 1% of the
+  // target, and the policy's optional markingFraction can mark below it, so
+  // the same inputs can get a different verdict.
+  // 0.1.3 (E17 1D.12, ruling 63): a marked cell that the mesher would not
+  // split makes no refinement request, and a run that has built its floor
+  // level ends with its resolution assessment where it ended on the request
+  // budget; levels[].markedCells falls where such requests were stored.
+  std::string algorithmVersion{"adaptive-hmm-0.1.3"};
   std::string executionBackend{"cpu"}; // actual adaptive operator, independent of a legacy backend request
   std::optional<std::string> executionDevice;
   std::optional<std::string> executionFallbackReason;

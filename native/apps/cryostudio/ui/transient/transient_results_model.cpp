@@ -4,9 +4,10 @@
 #include "ui/transient/transient_results_model.hpp"
 
 #include <cmath>
-#include <cstdio>  // [QW-5] snprintf %.17g — round-trip CSV number formatting
 
+#include "cryo/app/csv_format.hpp"
 #include "cryo/app/units.hpp"
+#include "cryo/plate/transient.hpp"
 
 namespace cryostudio::ui {
 
@@ -107,6 +108,9 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
                      "∫ q_out dt to the coolant/pool over the march."));
   rows.push_back(row("Energy stored", formatTransientEnergy(s.energyStoredJ), TransientTone::Default,
                      "Σ ρcpV·ΔT — the change in the plate's stored thermal energy."));
+  if (s.waterHeatW) rows.push_back(row("Last water heat pickup", ca::fmtQ(*s.waterHeatW, 1), TransientTone::Default));
+  if (s.tecElectricalW) rows.push_back(row("Last TEC electrical input", ca::fmtQ(*s.tecElectricalW, 1), TransientTone::Default));
+  if (s.waterOutletK) rows.push_back(row("Last mixed outlet", ca::fmtT(*s.waterOutletK), TransientTone::Default));
 
   // --- E9/β dynamic pool (D-E9β-9) — shown IFF the march ran a dynamic pool ---
   if (s.hasPool) {
@@ -238,40 +242,70 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
   return rows;
 }
 
-// [QW-5] — see the header contract.
-namespace {
-std::string csvField(const std::string& s) {
-  if (s.find_first_of(",\"\r\n") == std::string::npos) return s;
-  std::string out = "\"";
-  for (char c : s) {
-    if (c == '"') out += "\"\"";
-    else out.push_back(c);
+// [QW-5] / E17 1C.2 — see the header contract.
+std::vector<TransientCsvColumn> transientCsvColumns(
+    const std::vector<TransientCsvSeriesK>& seriesK, const cryo::plate::TransientResult* result) {
+  std::vector<TransientCsvColumn> cols;
+  for (const TransientCsvSeriesK& s : seriesK) {
+    TransientCsvColumn c;
+    c.header = s.label + "_C";
+    if (s.valuesK != nullptr) {
+      c.values.reserve(s.valuesK->size());
+      for (double k : *s.valuesK) c.values.push_back(ca::toC(k));
+    }
+    cols.push_back(std::move(c));
   }
-  out += "\"";
-  return out;
+  if (result != nullptr) {
+    if (!result->energyLedger.empty() && result->energyLedger.front().waterEnthalpyGainW) {
+      TransientCsvColumn heat{"heat_to_plate_W", {}}, water{"water_enthalpy_gain_W", {}};
+      TransientCsvColumn stored{"solid_storage_change_J", {}}, electrical{"tec_electrical_W", {}};
+      const bool hasTec = result->energyLedger.front().tecElectricalW.has_value();
+      for (const auto& step : result->energyLedger) {
+        heat.values.push_back(step.qInW);
+        water.values.push_back(step.waterEnthalpyGainW.value_or(NAN));
+        stored.values.push_back(step.dStoredJ);
+        if (hasTec) electrical.values.push_back(step.tecElectricalW.value_or(NAN));
+      }
+      cols.push_back(std::move(heat));
+      cols.push_back(std::move(water));
+      cols.push_back(std::move(stored));
+      if (!electrical.values.empty()) cols.push_back(std::move(electrical));
+    }
+    if (!result->poolPressurePa.empty()) {
+      cols.push_back({"pool_pressure_Pa", result->poolPressurePa});
+      cols.push_back({"pool_level_frac", result->poolLevelFraction});
+      cols.push_back({"pool_Qevap_pumped_W", result->poolQevapPumpedW});
+    }
+    if (!result->gammaFilmAreaFrac.empty())
+      cols.push_back({"gamma_film_area_frac_EXPERIMENTAL", result->gammaFilmAreaFrac});
+  }
+  return cols;
 }
-
-std::string csvNumber(double v) {
-  char buf[40];
-  std::snprintf(buf, sizeof(buf), "%.17g", v);
-  return std::string(buf);
-}
-}  // namespace
 
 std::string transientMarchCsv(const std::vector<double>& timeS,
-                              const std::vector<TransientCsvColumn>& columns) {
-  std::string out = "t_s";
-  for (const TransientCsvColumn& c : columns) out += "," + csvField(c.header);
+                              const std::vector<TransientCsvColumn>& columns,
+                              const ca::CsvStampLines& stampLines) {
+  std::string out = ca::writeStampLines(stampLines);
+  out += "t_s";
+  for (const TransientCsvColumn& c : columns) out += "," + ca::csvField(c.header);
   out += "\n";
   for (std::size_t i = 0; i < timeS.size(); ++i) {
-    out += csvNumber(timeS[i]);
+    out += ca::csvNumber(timeS[i]);
     for (const TransientCsvColumn& c : columns) {
       out += ",";
-      if (c.values != nullptr && i < c.values->size()) out += csvNumber((*c.values)[i]);
+      if (i < c.values.size()) out += ca::csvNumber(c.values[i]);
     }
     out += "\n";
   }
   return out;
+}
+
+void appendTransientCancelledStamp(ca::CsvStampLines& lines, bool cancelled, double reachedS,
+                                   double requestedDurationS) {
+  if (!cancelled) return;
+  lines.emplace_back("cancelled", "true; partial; reached_t_s=" + ca::csvNumber(reachedS) +
+                                      "; requested_duration_s=" +
+                                      ca::csvNumber(requestedDurationS));
 }
 
 // [QW-4] — see the header contract.

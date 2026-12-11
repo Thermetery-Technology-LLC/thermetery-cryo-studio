@@ -23,7 +23,10 @@
 // ============================================================================================
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -40,14 +43,18 @@
 #include "cryo/app/demos.hpp"
 #include "cryo/app/graph_types.hpp"
 #include "cryo/app/loadmap.hpp"
+#include "cryo/app/plate_geometry.hpp"  // proposePorts — E18 2B.1 centred-import case
+#include "cryo/plate/channels/label.hpp"  // resolveChannelPorts — E18 2B.1 centred-import case
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/app/plate_material.hpp"  // E9 (D-E9-6) catalog resolution / run-gate predicate
 #include "cryo/plate/channels/jetChf.hpp"  // E12ε F5/F7 — the ENGINE verdict on a reloaded spec
 #include "cryo/plate/sample.hpp"    // makeBoxMesh — v0.5 flooded-pool apply-to-loop real run
 #include "cryo/plate/simulate.hpp"  // simulatePlate — v0.5 flooded-pool apply-to-loop real run
+#include "cryo/plate/stl.hpp"       // meshBounds — E18 2B.1 centred-import case
 #include "cryo/plate/voxelize.hpp"  // MAX_STRUCTURAL_CELLS — pins the D-V4-2 reader saturation
 #include "design_file.hpp"  // DesignFile — the canonical save() the round-trip gate compares to
 #include "golden.hpp"
+#include "json_adapters.hpp"  // cryo_core src: to_json for the run-input field compare (E18 2E.2)
 
 namespace fs = std::filesystem;
 using namespace cryo;
@@ -3027,6 +3034,99 @@ void beginRunPlateFloodedAssembly() {
     s.setPlateMesh(mesh, std::string("plate.stl"));
   };
 
+  // E19 no-cap: the machine's per-run budget is runtime-only on AppState (nullopt by default, so
+  // tests do not see the machine) and plateInput() carries it onto the run input.
+  {
+    AppState s;
+    withMesh(s);
+    check(!s.hostMemoryBudget.has_value(), "E19: AppState has no memory budget by default");
+    auto none = s.plateInput();
+    check(none && !none->hostMemoryBudgetBytes.has_value(), "E19: no budget gives an absent field");
+    const std::string saved = s.serializeDesign();
+    s.hostMemoryBudget = 42;
+    auto in = s.plateInput();
+    check(in && in->hostMemoryBudgetBytes == std::optional<std::uint64_t>(42),
+          "E19: plateInput() copies hostMemoryBudget");
+    check(s.serializeDesign() == saved, "E19: the budget is not saved in the design");
+  }
+
+  // E19 no-cap (S5): Run's stage A at the app boundary. A budget the grid's lower bound does not
+  // fit refuses Run with the solve's own error and HOST_MEMORY_EXCEEDED text, and takes no claim;
+  // with no budget the same plate is admitted.
+  {
+    AppState s;
+    s.setPlateMesh(std::make_shared<TriangleMesh>(
+                       cryo::plate::makeBoxMesh({0, 0, 0}, {0.01, 0.01, 0.01})),
+                   std::string("box.stl"));
+    s.engineReady({});
+    s.hostMemoryBudget = 1;
+    const WorkerStatus before = s.workerStatus();
+    const std::optional<PlateSimInput> input = s.plateInput();
+    const std::optional<PlateSimResult> engine =
+        input ? cryo::plate::hostMemoryStageARefusal(*input) : std::nullopt;
+    check(engine.has_value(), "E19: the engine's stage A refuses budget 1");
+    check(!s.beginRunPlate().has_value() && !s.plate.running,
+          "E19: budget 1: beginRunPlate returns nullopt and starts nothing");
+    const auto& r = s.plate.result;
+    check(r && !r->ok && r->error == std::optional<std::string>("Not enough memory for this run"),
+          "E19: budget 1: the result carries 'Not enough memory for this run'");
+    check(r && r->warnings.size() == 1 && r->warnings[0].code == "HOST_MEMORY_EXCEEDED" &&
+              r->warnings[0].severity == WarningSeverity::Critical &&
+              r->warnings[0].message.rfind("This run needs at least ", 0) == 0 &&
+              r->warnings[0].message.find(" grid cells; this machine can give one run 0.0 GB. "
+                                          "Use a coarser voxel size or Adaptive meshing.") !=
+                  std::string::npos,
+          "E19: budget 1: one HOST_MEMORY_EXCEEDED with the 'at least' text");
+    check(r && engine && r->warnings.size() == 1 && engine->warnings.size() == 1 &&
+              r->warnings[0].message == engine->warnings[0].message && r->error == engine->error,
+          "E19: budget 1: the app's texts are the engine's, byte for byte");
+    check(s.workerStatus() == before, "E19: budget 1: the engine is not claimed");
+    s.hostMemoryBudget.reset();
+    const auto run = s.beginRunPlate();
+    check(run.has_value() && s.plate.running && !run->input.hostMemoryBudgetBytes,
+          "E19: no budget: the same plate is admitted");
+    if (run) s.cancelRunPlate(run->token);
+  }
+
+  // Lead ruling 13 at the app boundary: a design whose own total key is below its grid is not
+  // refused for memory at Run, whatever the budget; Run starts, and the solve answers with
+  // GRID_TOO_LARGE before it allocates the mask, as on a machine with room.
+  {
+    AppState s;
+    s.setPlateMesh(std::make_shared<TriangleMesh>(
+                       cryo::plate::makeBoxMesh({0, 0, 0}, {0.01, 0.01, 0.01})),
+                   std::string("box.stl"));
+    s.engineReady({});
+    const std::optional<PlateSimInput> probe = s.plateInput();
+    const cryo::plate::MeshBounds bb = probe ? cryo::plate::meshBounds(probe->mesh) : cryo::plate::MeshBounds{};
+    const int64_t total =
+        probe ? cryo::plate::voxelGridEstimate({bb.max[0] - bb.min[0], bb.max[1] - bb.min[1],
+                                                bb.max[2] - bb.min[2]},
+                                               probe->voxelSize)
+                    .total
+              : 0;
+    check(total > 1, "E19 ruling 13: the box has a grid", std::to_string(total));
+    s.plate.maxTotalCells = total - 1;
+    s.hostMemoryBudget = 1;
+    const auto run = s.beginRunPlate();
+    check(run.has_value() && s.plate.running,
+          "E19 ruling 13: a total key below the grid with budget 1: Run is not refused for memory",
+          s.plate.result && s.plate.result->error ? *s.plate.result->error : "(no result)");
+    if (run) {
+      const PlateSimResult r = cryo::plate::simulatePlate(run->input, std::nullopt);
+      bool memory = false;
+      bool tooLarge = false;
+      for (const auto& w : r.warnings) {
+        memory = memory || w.code == "HOST_MEMORY_EXCEEDED";
+        tooLarge = tooLarge || w.code == "GRID_TOO_LARGE";
+      }
+      check(!r.ok && r.error == std::optional<std::string>("Voxel grid too large") && tooLarge && !memory,
+            "E19 ruling 13: the submitted run is refused with GRID_TOO_LARGE, not for memory",
+            r.error.value_or("(admitted)"));
+      s.cancelRunPlate(run->token);
+    }
+  }
+
   // manual source with an explicit refrigerant + positive pressure → flooded set.
   {
     AppState s;
@@ -3378,13 +3478,10 @@ void beginRunPlateChargeInverseAssembly() {
   }
 }
 
-// ---- beginRunPlate coupled-routing decision (v0.5 D-V5-2, MINOR-3 v0.5 review) --------------
-// The native twin of plateSlice.test.ts's coupled-routing test. A From-cycle flooded-pool
-// solve-for is bound by the attached cycle, so beginRunPlate re-solves the CYCLE at each candidate
-// load: it attaches coupledCycleSpec (the compiled graph + ambient, exactly beginRunCycle's spec)
-// and commandedChargeKg (grams/1000 off the loops[0] compressor, via commandedChargeKgForColdLoop).
-// The web mirror was the only automated gate on this routing decision — ctest now covers it
-// directly. Uses the real r290-chiller-1kw demo so compileGraph is genuine (no hand-assembled spec).
+void seedChillerGraph(AppState& s, bool thermalEvaporator);
+
+// From-cycle power searches carry the live compiled graph and ambient. Flooded-pool runs
+// also carry the charge of the cold loop's compressor when it is specified.
 void beginRunPlateCoupledRouting() {
   const auto withMesh = [](AppState& s) {
     auto mesh = std::make_shared<TriangleMesh>();
@@ -3421,8 +3518,8 @@ void beginRunPlateCoupledRouting() {
     s.plate.wettedMode = WettedMode::FloodedPool;
     s.plate.channels.source = ChannelsSource::FromCycle;
     s.plate.solveFor = SolveForUiState{true, "die", 358.15};
-    s.cycleResult = solvedCycle();
     s.setAmbient(300.0, 0.5);
+    s.cycleResult = solvedCycle();
     s.engineReady({});
   };
 
@@ -3470,14 +3567,19 @@ void beginRunPlateCoupledRouting() {
     check(req && req->input.flooded.has_value() && !req->coupledCycleSpec.has_value(),
           "coupled routing: a manual pool source is NOT rerouted to the coupled engine");
   }
-  // Negated conjunct — not a flooded pool (e.g. all-except-base): no pool spec, no coupled routing.
+  // A thermal chiller lacks a direct-expansion cold plate whose load could be searched.
   {
     AppState s;
     configure(s, 500.0);
+    seedChillerGraph(s, true);
     s.plate.wettedMode = WettedMode::AllExceptBase;
+    check(s.platePowerSearchUsesCycle() && !s.beginRunPlate() && s.plate.result &&
+              !s.plate.result->ok && !s.plate.result->solveForResult && !s.plate.running,
+          "coupled routing: a thermal evaporator cannot silently run a fixed-temperature power search");
+    s.plate.tcoolantMode = TcoolantMode::Manual;
     auto req = s.beginRunPlate();
-    check(req && !req->input.flooded.has_value() && !req->coupledCycleSpec.has_value(),
-          "coupled routing: a non-floodedPool wetted mode is not rerouted");
+    check(req && !req->coupledCycleSpec && !s.platePowerSearchUsesCycle(),
+          "coupled routing: explicit manual HTC still admits an independent plate power search");
   }
   // D-V6-3: a from-cycle flooded FORWARD run (solveFor OFF) now ALSO routes to the coupled engine —
   // the coupled-forward mode (one cycle solve at Q_total; refuse if the loop cannot absorb the load,
@@ -3491,14 +3593,399 @@ void beginRunPlateCoupledRouting() {
               req->coupledCycleSpec.has_value(),
           "coupled routing (D-V6-3): a from-cycle flooded run WITHOUT solveFor routes coupled-forward");
   }
-  // Negated conjunct — cycle unsolved: the pool spec cannot resolve fromCycle, so no coupled routing.
+  // An unresolved From-cycle pool cannot fall back to an independent power search.
   {
     AppState s;
     configure(s, 500.0);
     s.cycleResult.reset();
-    auto req = s.beginRunPlate();
-    check(req && !req->input.flooded.has_value() && !req->coupledCycleSpec.has_value(),
-          "coupled routing: an unsolved cycle leaves the from-cycle pool spec (and coupled) absent");
+    check(!s.plateRunInputs() && !s.beginRunPlate() && !s.engineCoordinator.active,
+          "coupled routing: a pool power search requires its solved initial refrigerant state");
+    s.cycleResult = solvedCycle();
+    s.setAmbient(301.0, 0.5);
+    check(!s.beginRunPlate() && s.platePowerSearchBlocker().has_value(),
+          "coupled routing: an old pool state cannot seed a power search after the graph changes");
+  }
+  {
+    AppState s;
+    configure(s, std::nullopt);
+    const DemoDesign* cascade = findDemo("thermetery-cascade-neu2178-neu2183");
+    if (!cascade) { check(false, "coupled routing: cascade demo exists"); return; }
+    s.setGraph(cascade->nodes, cascade->edges);
+    s.plate.wettedMode = WettedMode::InternalChannels;
+    const auto run = s.plateRunInputs();
+    check(!s.cycleResult && run && run->coupledCycleSpec && run->input.solveFor &&
+              run->coupledCycleSpec->loops.size() == 2 && !run->commandedChargeKg,
+          "coupled routing: open the unlinked, 300 W Thermetery cascade and immediately search the live graph");
+    s.cycleResult = solvedCycle();
+    s.cycleStale = true;
+    s.plate.tcoolantManual = 390.0;
+    const auto req = s.beginRunPlate();
+    check(req && run && req->coupledCycleSpec && req->input.Tcoolant == run->input.Tcoolant,
+          "coupled routing: an old result and the manual fallback cannot supply the inverse boundary");
+    s.setAmbient(315.0, 0.45);
+    check(req && !s.finishRunPlate(req->token, std::make_shared<PlateSimResult>()),
+          "coupled routing: an ambient edit invalidates an in-flight coupled search");
+    s.clearGraph();
+    check(!s.beginRunPlate() && s.plate.result && !s.plate.result->ok &&
+              !s.plate.result->solveForResult && !s.engineCoordinator.active,
+          "coupled routing: a missing graph publishes a refusal with no allowable watts");
+    s.plate.discretization = DiscretizationSpec{};
+    s.plate.discretization->mode = DiscretizationMode::Adaptive;
+    const auto prepare = s.beginPreparePlate();
+    check(prepare && s.plate.preparing, "coupled routing: geometry can still be prepared without a cycle");
+  }
+  {
+    AppState s;
+    configure(s, std::nullopt);
+    s.plate.wettedMode = WettedMode::InternalChannels;
+    s.plate.tcoolantMode = TcoolantMode::Manual;
+    s.plate.channels.enabled = true;
+    check(s.platePowerSearchUsesCycle() && !s.beginRunPlate(),
+          "coupled routing: a cycle-fed two-phase inlet cannot be frozen across trial powers");
+    s.plate.channels.phase = ChannelPhase::SinglePhase;
+    check(!s.platePowerSearchUsesCycle() && !s.beginRunPlate(),
+          "coupled routing: incomplete single-phase channels cannot silently become uniform HTC");
+    s.plate.channels.inlet = PortRegion{};
+    s.plate.channels.outlet = PortRegion{};
+    s.plate.tcoolantMode = TcoolantMode::FromCycle;
+    check(s.platePowerSearchUsesCycle() && !s.beginRunPlate(),
+          "coupled routing: single-phase flow cannot reuse cycle temperature on unfed wetted faces");
+    s.plate.tcoolantMode = TcoolantMode::Manual;
+    const auto req = s.beginRunPlate();
+    check(req && req->input.channels && !req->coupledCycleSpec,
+          "coupled routing: single-phase cooling with an explicit manual fallback remains independent");
+  }
+  {
+    AppState s;
+    configure(s, std::nullopt);
+    s.plate.wettedMode = WettedMode::InternalChannels;
+    s.plate.solveFor.enabled = false;
+    auto previous = solvedCycle();
+    previous->loops.front().Qevap = 300.;
+    s.cycleResult = previous;
+    const auto req = s.beginRunPlate();
+    check(req && !req->coupledCycleSpec && s.finishRunPlate(req->token, std::make_shared<PlateSimResult>()) &&
+              s.plate.resultPresentationProvenance &&
+              s.plate.resultPresentationProvenance->fixedCoolantCycleDutyW == 300.,
+          "coupled routing: forward field retains the original 300 W boundary's operating duty");
+  }
+}
+
+// ---- E18 2E.2, spec 2E acceptance test 3: const run inputs equal the request -----------------
+// plateRunInputs() and cycleRunInputs() are const accessors over exactly what beginRunPlate and
+// beginRunCycle submit (the requests are built from them). On a flooded From-cycle state with a
+// solved cycle, on a single-phase channels state with a non-default coolant, and on demo1, the
+// accessor's output matches the request field by field, and the accessor calls leave
+// plate.running, engineCoordinator.active, compileErrors and both revisions unchanged.
+
+std::string jsonDump(const nlohmann::json& j) { return j.dump(); }
+
+/// Every PlateSimInput field compared on its own, down to every nested member: doubles bit for
+/// bit, structs through their cryo_core JSON adapters where one exists (DiscretizationSpec,
+/// PlateMaterial, LoadMap, ChannelFlowSpec, IhsBlockSpec, PortRegion), the rest member by member
+/// (FloodedPoolSpec with its chargeInverse and jet, BathSpec, SolveForSpec, SourceBodySpec with
+/// its regions, InterfaceSpec, warmStart->T element by element, sourceBodyComponents).
+void expectSameRunInput(const PlateSimInput& a, const PlateSimInput& b, const std::string& what) {
+  const auto same = [&](bool equal, const char* field) {
+    check(equal, what + ": input." + field + " matches the request");
+  };
+  const auto optDouble = [](const std::optional<double>& x, const std::optional<double>& y) {
+    return x.has_value() == y.has_value() && (!x.has_value() || std::memcmp(&*x, &*y, sizeof(double)) == 0);
+  };
+  const auto bits = [](double x, double y) { return std::memcmp(&x, &y, sizeof(double)) == 0; };
+  same(a.discretization.has_value() == b.discretization.has_value() &&
+           (!a.discretization || jsonDump(*a.discretization) == jsonDump(*b.discretization)),
+       "discretization");
+  same(a.mesh.positions == b.mesh.positions, "mesh.positions");
+  same(bits(a.voxelSize, b.voxelSize), "voxelSize");
+  same(jsonDump(a.material) == jsonDump(b.material), "material");
+  same(bits(a.hCoolant, b.hCoolant), "hCoolant");
+  same(bits(a.Tcoolant, b.Tcoolant), "Tcoolant");
+  same(a.wettedMode == b.wettedMode, "wettedMode");
+  same(optDouble(a.floodLevel, b.floodLevel), "floodLevel");
+  same(optDouble(a.floodVaporH, b.floodVaporH), "floodVaporH");
+  same(a.flooded.has_value() == b.flooded.has_value(), "flooded presence");
+  if (a.flooded && b.flooded) {
+    same(a.flooded->refrigerant == b.flooded->refrigerant, "flooded.refrigerant");
+    same(bits(a.flooded->pressure, b.flooded->pressure), "flooded.pressure");
+    same(a.flooded->chargeInverse.has_value() == b.flooded->chargeInverse.has_value(),
+         "flooded.chargeInverse presence");
+    if (a.flooded->chargeInverse && b.flooded->chargeInverse) {
+      same(bits(a.flooded->chargeInverse->commandedKg, b.flooded->chargeInverse->commandedKg) &&
+               bits(a.flooded->chargeInverse->externalInventoryKg,
+                    b.flooded->chargeInverse->externalInventoryKg) &&
+               bits(a.flooded->chargeInverse->mdotTotal, b.flooded->chargeInverse->mdotTotal),
+           "flooded.chargeInverse");
+    }
+    same(a.flooded->jet.has_value() == b.flooded->jet.has_value(), "flooded.jet presence");
+    if (a.flooded->jet && b.flooded->jet) {
+      const FloodedJetSpec& ja = *a.flooded->jet;
+      const FloodedJetSpec& jb = *b.flooded->jet;
+      same(ja.jets == jb.jets && bits(ja.nozzleDiameter, jb.nozzleDiameter) &&
+               optDouble(ja.nozzleVelocity, jb.nozzleVelocity) &&
+               optDouble(ja.volumetricFlow, jb.volumetricFlow) && ja.fromCycle == jb.fromCycle &&
+               optDouble(ja.circulationRatio, jb.circulationRatio) && bits(ja.pitch, jb.pitch) &&
+               bits(ja.standoff, jb.standoff) && bits(ja.target.x, jb.target.x) &&
+               bits(ja.target.y, jb.target.y) && bits(ja.target.w, jb.target.w) &&
+               bits(ja.target.d, jb.target.d) && optDouble(ja.chfMultiplier, jb.chfMultiplier),
+           "flooded.jet");
+    }
+  }
+  same(jsonDump(a.load) == jsonDump(b.load), "load");
+  same(optDouble(a.hAmbient, b.hAmbient), "hAmbient");
+  same(optDouble(a.Tambient, b.Tambient), "Tambient");
+  same(a.maxIterations == b.maxIterations, "maxIterations");
+  same(optDouble(a.tolerance, b.tolerance), "tolerance");
+  same(a.maxTotalCells == b.maxTotalCells, "maxTotalCells");
+  same(a.maxSolidCells == b.maxSolidCells, "maxSolidCells");
+  same(a.channels.has_value() == b.channels.has_value() &&
+           (!a.channels || jsonDump(*a.channels) == jsonDump(*b.channels)),
+       "channels");
+  same(a.bath.has_value() == b.bath.has_value(), "bath presence");
+  if (a.bath && b.bath) {
+    same(a.bath->family == b.bath->family && a.bath->fluid == b.bath->fluid &&
+             a.bath->loop == b.bath->loop && optDouble(a.bath->pressure, b.bath->pressure) &&
+             optDouble(a.bath->bathTemp, b.bath->bathTemp) &&
+             optDouble(a.bath->poured.volumeM3, b.bath->poured.volumeM3) &&
+             optDouble(a.bath->poured.massKg, b.bath->poured.massKg) &&
+             jsonDump(a.bath->seal) == jsonDump(b.bath->seal),
+         "bath");
+  }
+  same(a.solveFor.has_value() == b.solveFor.has_value() &&
+           (!a.solveFor || (a.solveFor->label == b.solveFor->label &&
+                            bits(a.solveFor->maxJunctionTemp, b.solveFor->maxJunctionTemp))),
+       "solveFor");
+  same(a.ihsBlock.has_value() == b.ihsBlock.has_value() &&
+           (!a.ihsBlock || jsonDump(*a.ihsBlock) == jsonDump(*b.ihsBlock)),
+       "ihsBlock");
+  bool bodies = a.sourceBodies.size() == b.sourceBodies.size();
+  for (std::size_t i = 0; bodies && i < a.sourceBodies.size(); ++i) {
+    const SourceBodySpec& ba = a.sourceBodies[i];
+    const SourceBodySpec& bb = b.sourceBodies[i];
+    bodies = ba.id == bb.id && bits(ba.x, bb.x) && bits(ba.y, bb.y) && bits(ba.w, bb.w) &&
+             bits(ba.d, bb.d) && bits(ba.h, bb.h) && bits(ba.power, bb.power) &&
+             ba.material.has_value() == bb.material.has_value() &&
+             (!ba.material || jsonDump(*ba.material) == jsonDump(*bb.material)) &&
+             ba.component == bb.component && ba.regions.size() == bb.regions.size();
+    for (std::size_t r = 0; bodies && r < ba.regions.size(); ++r) {
+      const HeatRegionSpec& ra = ba.regions[r];
+      const HeatRegionSpec& rb = bb.regions[r];
+      bodies = ra.id == rb.id && bits(ra.x, rb.x) && bits(ra.y, rb.y) && bits(ra.z, rb.z) &&
+               bits(ra.w, rb.w) && bits(ra.d, rb.d) && bits(ra.h, rb.h) &&
+               bits(ra.power, rb.power);
+    }
+  }
+  same(bodies, "sourceBodies");
+  bool interfaces = a.interfaces.size() == b.interfaces.size();
+  for (std::size_t i = 0; interfaces && i < a.interfaces.size(); ++i) {
+    interfaces = a.interfaces[i].a == b.interfaces[i].a && a.interfaces[i].b == b.interfaces[i].b &&
+                 bits(a.interfaces[i].resistance, b.interfaces[i].resistance) &&
+                 optDouble(a.interfaces[i].timThicknessMm, b.interfaces[i].timThicknessMm) &&
+                 optDouble(a.interfaces[i].timK, b.interfaces[i].timK);
+  }
+  same(interfaces, "interfaces");
+  same(a.warmStart.has_value() == b.warmStart.has_value(), "warmStart presence");
+  if (a.warmStart && b.warmStart) {
+    bool field = a.warmStart->T.size() == b.warmStart->T.size();
+    for (std::size_t i = 0; field && i < a.warmStart->T.size(); ++i) {
+      field = bits(a.warmStart->T[i], b.warmStart->T[i]);
+    }
+    same(field, "warmStart.T");
+  }
+  bool components = a.sourceBodyComponents.size() == b.sourceBodyComponents.size();
+  for (std::size_t i = 0; components && i < a.sourceBodyComponents.size(); ++i) {
+    components = a.sourceBodyComponents[i].has_value() == b.sourceBodyComponents[i].has_value() &&
+                 (!a.sourceBodyComponents[i] ||
+                  a.sourceBodyComponents[i]->positions == b.sourceBodyComponents[i]->positions);
+  }
+  same(components, "sourceBodyComponents");
+}
+
+std::string specDumpOrAbsent(const std::optional<SystemSpec>& spec) {
+  return spec.has_value() ? nlohmann::json(*spec).dump() : std::string("absent");
+}
+
+struct RunSideEffects {
+  bool running;
+  bool active;
+  std::vector<std::string> compileErrors;
+  uint64_t cycleRevision;
+  uint64_t plateRevision;
+};
+
+RunSideEffects sideEffectsOf(const AppState& s) {
+  return RunSideEffects{s.plate.running, s.engineCoordinator.active.has_value(), s.compileErrors,
+                        s.cycleInputRevision, s.plateInputRevision};
+}
+
+void expectNoSideEffects(const RunSideEffects& before, const AppState& s, const std::string& what) {
+  check(s.plate.running == before.running, what + ": plate.running unchanged");
+  check(s.engineCoordinator.active.has_value() == before.active,
+        what + ": engineCoordinator.active unchanged");
+  check(s.compileErrors == before.compileErrors, what + ": compileErrors unchanged");
+  check(s.cycleInputRevision == before.cycleRevision &&
+            s.plateInputRevision == before.plateRevision,
+        what + ": both revisions unchanged");
+}
+
+/// plateRunInputs() then beginRunPlate(): the accessor is side-effect free and every request
+/// field equals the accessor's.
+void expectPlateRunInputsEqualRequest(AppState& s, const std::string& what) {
+  const RunSideEffects before = sideEffectsOf(s);
+  const std::optional<PlateRunInputs> run = s.plateRunInputs();
+  const std::optional<PlateRunInputs> again = s.plateRunInputs();
+  expectNoSideEffects(before, s, what + " (plateRunInputs)");
+  check(before.active == false && before.running == false, what + ": nothing runs before");
+  check(run.has_value() && again.has_value(), what + ": plateRunInputs returns the run's inputs");
+  const std::optional<PlateRunRequest> req = s.beginRunPlate();
+  check(req.has_value(), what + ": beginRunPlate admits the run");
+  check(s.plate.running && s.engineCoordinator.active.has_value(),
+        what + ": beginRunPlate (not the accessor) claims and sets running");
+  if (!run.has_value() || !req.has_value()) return;
+  expectSameRunInput(run->input, req->input, what);
+  check(run->coolantFluid == req->coolantFluid, what + ": coolantFluid matches the request");
+  check(specDumpOrAbsent(run->coupledCycleSpec) == specDumpOrAbsent(req->coupledCycleSpec),
+        what + ": coupledCycleSpec matches the request (ambient included)");
+  check(run->commandedChargeKg == req->commandedChargeKg,
+        what + ": commandedChargeKg matches the request");
+  check(specDumpOrAbsent(again->coupledCycleSpec) == specDumpOrAbsent(run->coupledCycleSpec) &&
+            again->coolantFluid == run->coolantFluid,
+        what + ": a second accessor call returns the same fields");
+}
+
+void loadE2E2Fixture(AppState& s, const fs::path& designsDir, const std::string& name) {
+  std::ifstream in(designsDir / name, std::ios::binary);
+  std::stringstream text;
+  text << in.rdbuf();
+  const AppState::LoadResult loaded = s.loadDesign(text.str());
+  check(loaded.ok, "2E.2 fixture loads: " + name, loaded.error);
+  if (s.plate.expectedMeshName.has_value() &&
+      *s.plate.expectedMeshName == cryo::plate::kSampleMeshName) {
+    s.setPlateMesh(std::make_shared<TriangleMesh>(cryo::plate::generateSamplePlate()),
+                   std::string(cryo::plate::kSampleMeshName));
+  }
+  s.engineReady({});
+}
+
+void constRunInputsEqualTheRequest(const fs::path& designsDir) {
+  // (a) A flooded From-cycle pool with a solved cycle: the coupled routing attaches the compiled
+  // spec (ambient included) and the commanded charge.
+  {
+    const DemoDesign* demo = findDemo("r290-chiller-1kw");
+    check(demo != nullptr, "2E.2: r290-chiller-1kw demo present");
+    if (demo != nullptr) {
+      AppState s;
+      auto mesh = std::make_shared<TriangleMesh>(cryo::plate::generateSamplePlate());
+      s.setPlateMesh(mesh, std::string(cryo::plate::kSampleMeshName));
+      std::vector<PartNode> nodes = demo->nodes;
+      for (PartNode& n : nodes) {
+        if (n.id == "demo1-comp") std::get<CompressorData>(n.data).refrigerantCharge = 450.0;
+      }
+      s.setGraph(nodes, demo->edges);
+      s.plate.wettedMode = WettedMode::FloodedPool;
+      s.plate.channels.source = ChannelsSource::FromCycle;
+      s.plate.tcoolantMode = TcoolantMode::FromCycle;
+      auto res = std::make_shared<SystemResult>();
+      res->ok = true;
+      LoopResult loop;
+      loop.loopId = "demo1-comp";
+      loop.refrigerant = "R290";
+      loop.Pe = 2.8e5;
+      loop.Te = 263.15;
+      res->loops.push_back(loop);
+      s.cycleResult = res;
+      s.setAmbient(301.5, 0.4);
+      s.markPlateInputChanged();
+      s.engineReady({});
+      const std::optional<PlateRunInputs> run = s.plateRunInputs();
+      check(run && run->input.flooded.has_value() && run->coupledCycleSpec.has_value() &&
+                run->commandedChargeKg == std::optional<double>(0.45) &&
+                !run->coolantFluid.has_value(),
+            "2E.2 (a): the flooded From-cycle inputs carry the coupled spec and the charge");
+      check(run && run->coupledCycleSpec && run->coupledCycleSpec->ambient.has_value() &&
+                run->coupledCycleSpec->ambient->T == 301.5,
+            "2E.2 (a): the coupled spec carries the ambient");
+      expectPlateRunInputsEqualRequest(s, "2E.2 (a) flooded From-cycle");
+    }
+  }
+  // (b) Single-phase channels on a non-default coolant (E1 fixture switched to single phase).
+  {
+    AppState s;
+    loadE2E2Fixture(s, designsDir, "plate-e1-sample-r134a.design.json");
+    s.plate.channels.phase = ChannelPhase::SinglePhase;
+    s.plate.channels.inletTemperature = 300;
+    cryo::CoolantFluidSpec meg;
+    meg.kind = cryo::CoolantFluidKind::Incomp;
+    meg.name = "MEG";
+    meg.massFraction = 0.3;
+    s.plate.channels.fluid = meg;
+    s.markPlateInputChanged();
+    const std::optional<PlateRunInputs> run = s.plateRunInputs();
+    check(run && run->input.channels.has_value() &&
+              run->coolantFluid == std::optional<cryo::CoolantFluidSpec>(meg) &&
+              !run->coupledCycleSpec.has_value(),
+          "2E.2 (b): single-phase channels carry the authored coolant");
+    expectPlateRunInputsEqualRequest(s, "2E.2 (b) single-phase MEG");
+  }
+  // (b') The same coolant on a two-phase run never reaches the prep.
+  {
+    AppState s;
+    loadE2E2Fixture(s, designsDir, "plate-e1-sample-r134a.design.json");
+    cryo::CoolantFluidSpec meg;
+    meg.kind = cryo::CoolantFluidKind::Incomp;
+    meg.name = "MEG";
+    meg.massFraction = 0.3;
+    s.plate.channels.fluid = meg;
+    s.markPlateInputChanged();
+    const std::optional<PlateRunInputs> run = s.plateRunInputs();
+    check(run && !run->coolantFluid.has_value(),
+          "2E.2 (b'): a two-phase run carries no coolantFluid");
+    expectPlateRunInputsEqualRequest(s, "2E.2 (b') two-phase");
+  }
+  // No plate input: the accessor is nullopt exactly when plateInput() is.
+  {
+    AppState s;
+    s.engineReady({});
+    check(!s.plateRunInputs().has_value() && !s.plateInput().has_value(),
+          "2E.2: no mesh gives no run inputs");
+  }
+  // (c) demo1: cycleRunInputs() then beginRunCycle().
+  {
+    AppState s;
+    loadE2E2Fixture(s, designsDir, "demo1-r290-chiller.json");
+    s.setAmbient(296.0, 0.55);
+    s.compileErrors = {"sentinel"};
+    const RunSideEffects before = sideEffectsOf(s);
+    const CompileOutput out = s.cycleRunInputs();
+    expectNoSideEffects(before, s, "2E.2 (c) cycleRunInputs");
+    check(out.spec.has_value() && out.errors.empty(), "2E.2 (c): demo1 compiles");
+    check(out.spec && out.spec->ambient.has_value() && out.spec->ambient->T == 296.0 &&
+              out.spec->ambient->relHumidity == std::optional<double>(0.55),
+          "2E.2 (c): cycleRunInputs attaches the ambient");
+    const std::optional<CycleRunRequest> req = s.beginRunCycle();
+    check(req.has_value(), "2E.2 (c): beginRunCycle admits the run");
+    check(req && out.spec && nlohmann::json(req->spec).dump() == nlohmann::json(*out.spec).dump(),
+          "2E.2 (c): the cycle spec matches the request, ambient included");
+    check(s.compileErrors == out.errors, "2E.2 (c): beginRunCycle still writes compileErrors");
+  }
+  // (c') A graph that does not compile: the accessor reports the errors without writing them;
+  // beginRunCycle writes the same errors and admits nothing.
+  {
+    AppState s;
+    s.engineReady({});
+    const DemoDesign* demo = findDemo("r290-chiller-1kw");
+    if (demo != nullptr) {
+      std::vector<PartNode> nodes = demo->nodes;
+      nodes.pop_back();
+      s.setGraph(nodes, {});
+    }
+    s.compileErrors.clear();
+    const CompileOutput out = s.cycleRunInputs();
+    check(!out.spec.has_value() && !out.errors.empty() && s.compileErrors.empty(),
+          "2E.2 (c'): cycleRunInputs reports compile errors without writing compileErrors");
+    check(!s.beginRunCycle().has_value() && s.compileErrors == out.errors &&
+              !s.engineCoordinator.active.has_value(),
+          "2E.2 (c'): beginRunCycle writes the same errors and claims nothing");
   }
 }
 
@@ -4284,6 +4771,23 @@ void plateLoopRunPhases() {
     check(s.beginRunPlate().has_value(),
           "a refused loop run never claimed the Plate slot (beginRunPlate still can)");
   }
+  // E19 no-cap (S5): the loop's Run takes the same stage A. Budget 1 refuses with the memory
+  // texts and claims nothing; no budget admits the same loop.
+  {
+    AppState s;
+    meshed(s);
+    s.plate.loop = manualLoopUi(1, 1);
+    s.hostMemoryBudget = 1;
+    check(!s.beginRunPlateLoop().has_value() && !s.plate.running,
+          "E19: budget 1: beginRunPlateLoop returns nullopt and starts nothing");
+    check(s.plate.result && !s.plate.result->ok &&
+              s.plate.result->error == std::optional<std::string>("Not enough memory for this run") &&
+              s.plate.result->warnings.size() == 1 &&
+              s.plate.result->warnings[0].code == "HOST_MEMORY_EXCEEDED",
+          "E19: budget 1: the loop's refusal carries the memory texts");
+    s.hostMemoryBudget.reset();
+    check(s.beginRunPlateLoop().has_value(), "E19: no budget: the same loop is admitted");
+  }
   // The 2 × 2 assembly: ids, scaled rects, per-station provenance, the revision capture.
   {
     AppState s;
@@ -4601,6 +5105,416 @@ void secondaryLoopFromCycleBlockerAndRequest() {
   }
 }
 
+// E18 2F.1 (spec 2F, acceptance test 1, "Issues equal the run gate"): every row runs on a meshed
+// uniform-h plate (channels off), and loopRunBlocker() is the first secondaryLoopIssues() entry,
+// whose section and text are pinned (the pre-existing strings byte for byte). Each parser-
+// invariant row is then saved and reloaded: the parser drops the whole `lines` object for it, and
+// every other row's `lines` survives unchanged, so the issue list flags exactly the values a save
+// would lose (the Loop card refuses to commit a flagged value; 2F.2).
+PlateLoopUI secondarySetpointLoopUi() {
+  PlateLoopUI ui = manualLoopUi(1, 1);
+  ui.phaseManual = LoopPhase::SinglePhase;
+  ui.fluidManual = "Water";
+  SinkSpec sink;
+  sink.kind = SinkKind::Setpoint;
+  sink.supplyT = 263.15;
+  ui.sink = sink;
+  PumpSpec pump;
+  pump.kind = PumpKind::FixedFlow;
+  pump.mdot = 0.3;
+  ui.pump = pump;
+  SecondaryLinesSpec lines;
+  lines.supply = SecondaryLineSpec{};
+  lines.supply->line.length = 6.0;
+  lines.supply->line.innerDiameter = 0.019;
+  lines.supply->line.bendCount = 4.0;
+  lines.ret = SecondaryLineSpec{};
+  lines.ret->line.length = 6.0;
+  lines.ret->line.innerDiameter = 0.019;
+  lines.ret->uaAmbient = 1.5;
+  lines.ret->tAmbient = 298.15;
+  ui.lines = lines;
+  return ui;
+}
+
+void secondaryLoopIssuesEqualRunGate() {
+  struct Row {
+    const char* name;
+    void (*edit)(AppState&);
+    LoopSection section;
+    const char* text;
+    bool invariant;  ///< a parser-invariant row: the reload drops `lines`
+  };
+  const Row rows[] = {
+      {"both mdot and volumeFlow",
+       [](AppState& s) { s.plate.loop->pump->volumeFlow = 3.3333333333333333e-4; },
+       LoopSection::Pump, "a pump takes mdot or volumeFlow, not both", false},
+      {"curve a0 <= 0",
+       [](AppState& s) {
+         s.plate.loop->pump->kind = PumpKind::Curve;
+         s.plate.loop->pump->a0 = 0.0;
+         s.plate.loop->pump->a2 = -187500.0;
+       },
+       LoopSection::Pump, "pump curve needs a positive shutoff head a0", false},
+      {"curve a1 > 0",
+       [](AppState& s) {
+         s.plate.loop->pump->kind = PumpKind::Curve;
+         s.plate.loop->pump->a0 = 135000.0;
+         s.plate.loop->pump->a1 = 1.0;
+       },
+       LoopSection::Pump, "pump curve must be non-increasing (a1 <= 0, a2 <= 0)", false},
+      {"heatToFluid on fixed flow",
+       [](AppState& s) { s.plate.loop->pump->heatToFluid = true; }, LoopSection::Pump,
+       "pump heat to the fluid needs the pump curve — clear heatToFluid", false},
+      {"efficiency 1.2", [](AppState& s) { s.plate.loop->pump->efficiency = 1.2; },
+       LoopSection::Pump, "pump efficiency must lie in (0, 1]", false},
+      {"UA sink without Tsat",
+       [](AppState& s) {
+         s.plate.loop->sink->kind = SinkKind::EvaporatorUA;
+         s.plate.loop->sink->UA = 1200.0;
+       },
+       LoopSection::Chiller,
+       "evaporator-UA sink needs a conductance (UA, W/K) and a saturation temperature (Tsat, K)",
+       false},
+      {"fromCycle sink without a cycle",
+       [](AppState& s) {
+         seedChillerGraph(s, true);
+         s.plate.loop->sink->kind = SinkKind::FromCycle;
+       },
+       LoopSection::Chiller,
+       "from-cycle sink needs a solved cycle — solve the Builder cycle first (or pick the "
+       "setpoint or evaporator-UA sink)",
+       false},
+      {"fromCycle sink on a graph that does not compile",
+       [](AppState& s) {
+         s.plate.loop->sink->kind = SinkKind::FromCycle;
+         s.cycleResult = solvedCycle(250.0);
+       },
+       LoopSection::Chiller,
+       "from-cycle sink: the Builder graph does not compile — fix the graph first", false},
+      {"fromCycle sink on a DX cold plate",
+       [](AppState& s) {
+         seedChillerGraph(s, false);
+         s.plate.loop->sink->kind = SinkKind::FromCycle;
+         s.cycleResult = solvedCycle(250.0);
+       },
+       LoopSection::Chiller,
+       "from-cycle sink needs a thermal Evaporator part as the cold loop's heat absorber "
+       "(SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR) — the absorber is a DX cold plate; swap it for "
+       "an Evaporator, or pick the setpoint or evaporator-UA sink",
+       false},
+      {"from-cycle inlet with a sink",
+       [](AppState& s) { s.plate.loop->source = LoopInletSource::FromCycle; },
+       LoopSection::Chiller,
+       "secondary loop needs a manual inlet — the chiller sink feeds the plate, not the cycle's "
+       "cold leg (pick manual, or remove the sink)",
+       false},
+      {"negative ambient UA", [](AppState& s) { s.plate.loop->lines->ret->uaAmbient = -1.0; },
+       LoopSection::Lines, "line ambient UA must be non-negative", false},
+      {"ID 0", [](AppState& s) { s.plate.loop->lines->supply->line.innerDiameter = 0.0; },
+       LoopSection::Lines, "supply line inner diameter must be positive (m)", true},
+      {"uaAmbient without tAmbient",
+       [](AppState& s) { s.plate.loop->lines->ret->tAmbient.reset(); }, LoopSection::Lines,
+       "return line ambient UA needs an ambient temperature (tAmbient, K)", true},
+      {"negative length", [](AppState& s) { s.plate.loop->lines->ret->line.length = -1.0; },
+       LoopSection::Lines, "return line length must be zero or more (m)", true},
+      {"negative bend count",
+       [](AppState& s) { s.plate.loop->lines->supply->line.bendCount = -1.0; },
+       LoopSection::Lines, "supply line bend count must be zero or more", true},
+      {"non-finite heat gain",
+       [](AppState& s) {
+         s.plate.loop->lines->supply->line.heatGain = std::numeric_limits<double>::infinity();
+       },
+       LoopSection::Lines, "supply line values must be finite numbers", true},
+  };
+
+  const auto meshedUniformH = [](AppState& s) {
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("plate.stl"));
+    s.plate.channels.enabled = false;  // uniform-h: the coolant is the plate's hCoolant
+    s.engineReady({});
+  };
+
+  // The base loop is clean: no issue, no blocker, and its lines survive a reload.
+  {
+    AppState s;
+    meshedUniformH(s);
+    s.plate.loop = secondarySetpointLoopUi();
+    check(s.secondaryLoopIssues().empty() && !s.loopRunBlocker().has_value(),
+          "2F.1 issues: the base setpoint loop has no issue and runs",
+          s.loopRunBlocker().value_or("<none>"));
+  }
+
+  for (const Row& row : rows) {
+    const std::string name = std::string("2F.1 issues [") + row.name + "]: ";
+    AppState s;
+    meshedUniformH(s);
+    s.plate.loop = secondarySetpointLoopUi();
+    row.edit(s);
+    const std::vector<LoopIssue> issues = s.secondaryLoopIssues();
+    check(!issues.empty(), name + "at least one issue");
+    if (issues.empty()) continue;
+    check(issues.front().section == row.section, name + "the first issue carries its section",
+          issues.front().text);
+    check(issues.front().text == row.text, name + "the first issue's text, byte for byte",
+          issues.front().text);
+    check(s.loopRunBlocker() == std::optional<std::string>(issues.front().text),
+          name + "loopRunBlocker() == issues.front().text", s.loopRunBlocker().value_or("<none>"));
+    check(!s.beginRunPlateLoop().has_value(), name + "the run refuses");
+
+    // Save, then reload: the parser keeps `lines` IFF the row raised no Lines invariant.
+    const bool lineInvariant =
+        std::any_of(issues.begin(), issues.end(), [](const LoopIssue& i) {
+          return i.section == LoopSection::Lines &&
+                 i.text != "line ambient UA must be non-negative";
+        });
+    check(lineInvariant == row.invariant,
+          name + (row.invariant ? "a parser-invariant issue is raised"
+                                : "no parser-invariant issue is raised"));
+    const std::string saved = s.serializeDesign();
+    AppState re;
+    check(re.loadDesign(saved).ok && re.plate.loop.has_value(), name + "the save reloads");
+    if (!re.plate.loop.has_value()) continue;
+    if (row.invariant) {
+      check(!re.plate.loop->lines.has_value(),
+            name + "the reload drops `lines` — the value the issue blocks would be lost");
+    } else {
+      const nlohmann::ordered_json before = nlohmann::ordered_json::parse(saved);
+      const nlohmann::ordered_json after = nlohmann::ordered_json::parse(re.serializeDesign());
+      check(re.plate.loop->lines.has_value() &&
+                after.at("plate").at("loop").at("lines") == before.at("plate").at("loop").at("lines"),
+            name + "`lines` survives the reload unchanged");
+    }
+  }
+
+  // E18 2F.1 review: a non-finite pump or sink number is an issue, and the reload shows why —
+  // the parser drops the whole pump or sink object (a dropped sink silently turns the chiller
+  // loop into a plain loop).
+  {
+    struct ObjRow {
+      const char* name;
+      void (*edit)(AppState&);
+      LoopSection section;
+      const char* text;
+      bool dropsPump;  ///< else the reload drops the sink
+    };
+    const ObjRow objRows[] = {
+        {"+inf pump mdot",
+         [](AppState& s) { s.plate.loop->pump->mdot = std::numeric_limits<double>::infinity(); },
+         LoopSection::Pump, "pump values must be finite numbers", true},
+        {"NaN sink supplyT",
+         [](AppState& s) {
+           s.plate.loop->sink->supplyT = std::numeric_limits<double>::quiet_NaN();
+         },
+         LoopSection::Chiller, "chiller sink values must be finite numbers", false},
+    };
+    for (const ObjRow& row : objRows) {
+      const std::string name = std::string("2F.1 issues [") + row.name + "]: ";
+      AppState s;
+      meshedUniformH(s);
+      s.plate.loop = secondarySetpointLoopUi();
+      row.edit(s);
+      const std::vector<LoopIssue> issues = s.secondaryLoopIssues();
+      check(issues == std::vector<LoopIssue>{LoopIssue{row.section, row.text}},
+            name + "exactly the finiteness issue", issues.empty() ? "<none>" : issues.front().text);
+      check(s.loopRunBlocker() == std::optional<std::string>(row.text),
+            name + "loopRunBlocker() is that issue", s.loopRunBlocker().value_or("<none>"));
+      check(!s.beginRunPlateLoop().has_value(), name + "the run refuses");
+      AppState re;
+      check(re.loadDesign(s.serializeDesign()).ok && re.plate.loop.has_value(),
+            name + "the save reloads");
+      if (!re.plate.loop.has_value()) continue;
+      if (row.dropsPump) {
+        check(!re.plate.loop->pump.has_value() && re.plate.loop->sink.has_value(),
+              name + "the reload drops the pump — the value the issue blocks would be lost");
+      } else {
+        check(!re.plate.loop->sink.has_value() && !loopHasSecondary(*re.plate.loop),
+              name + "the reload drops the sink — the chiller loop would reload as a plain loop");
+      }
+    }
+  }
+
+  // The parser's boundary values are NOT issues: a zero-length line, zero bends and an ambient
+  // UA of 0 with its temperature reload as authored.
+  {
+    AppState s;
+    meshedUniformH(s);
+    s.plate.loop = secondarySetpointLoopUi();
+    s.plate.loop->lines->supply->line.length = 0.0;
+    s.plate.loop->lines->supply->line.bendCount = 0.0;
+    s.plate.loop->lines->ret->uaAmbient = 0.0;
+    check(s.secondaryLoopIssues().empty() && !s.loopRunBlocker().has_value(),
+          "2F.1 issues: the parser's boundary values raise no issue",
+          s.loopRunBlocker().value_or("<none>"));
+    AppState re;
+    check(re.loadDesign(s.serializeDesign()).ok && re.plate.loop.has_value() &&
+              re.plate.loop->lines.has_value() && re.plate.loop->lines->supply.has_value() &&
+              re.plate.loop->lines->supply->line.length == 0.0 &&
+              re.plate.loop->lines->ret->uaAmbient == std::optional<double>(0.0),
+          "2F.1 issues: the boundary values survive a reload");
+  }
+}
+
+// E18 2F.2 (spec 2F test 3, toggle cases): the chiller-loop toggle is a user mutator through 1B's
+// document history. A libs/app test cannot link the shell's loop_panel_model, so each gesture
+// repeats what cryostudio::ui::setChillerLoop does (markUserEdit, the transition, one revision
+// bump) inside one shell transaction; cryostudio::loop_panel_model drives the real setter
+// through the same history. The sink stash is the caller's, outside AppState: it never reaches a
+// history snapshot (the undo of the disable restores the sink from history, after the stash has
+// been emptied) or serializeDesign().
+void chillerLoopToggleIsOneUndoStep() {
+  AppState s;
+  seedChillerGraph(s, true);
+  s.plate.loop = manualLoopUi(1, 1);
+  s.plate.loop->temperatureManual = 258.15;
+  std::optional<SinkSpec> stash;
+  const auto gesture = [&](const char* label, auto&& body) {
+    s.beginDocumentEdit();
+    s.markUserEdit(label);
+    body();
+    s.markPlateInputChanged();
+    return s.commitDocumentEdit();
+  };
+  const std::size_t d0 = s.editHistoryStats().undoDepth;
+  const std::string savedOffBefore = s.serializeDesign();
+
+  check(gesture("Enable chiller loop",
+                [&] {
+                  SinkSpec sink;
+                  sink.kind = SinkKind::Setpoint;
+                  sink.supplyT = s.plate.loop->temperatureManual;
+                  s.plate.loop->sink = sink;
+                  CoolantFluidSpec water;
+                  water.kind = CoolantFluidKind::CoolProp;
+                  water.name = "Water";
+                  s.plate.loop->fluid = water;
+                  PumpSpec pump;
+                  pump.kind = PumpKind::FixedFlow;
+                  pump.mdot = s.plate.loop->mdotManual;
+                  s.plate.loop->pump = pump;
+                  s.plate.loop->source = LoopInletSource::Manual;
+                  s.plate.loop->phaseManual = LoopPhase::SinglePhase;
+                }) &&
+            s.editHistoryStats().undoDepth == d0 + 1 && s.undoLabel() == "Enable chiller loop",
+        "2F.2 test 3: enable adds exactly one history entry", s.undoLabel());
+  check(gesture("Edit chiller", [&] { s.plate.loop->sink->supplyT = 250.0; }) &&
+            s.editHistoryStats().undoDepth == d0 + 2,
+        "2F.2 test 3: a chiller edit is one history entry");
+  check(gesture("Disable chiller loop",
+                [&] {
+                  stash = s.plate.loop->sink;
+                  s.plate.loop->sink.reset();
+                }) &&
+            s.editHistoryStats().undoDepth == d0 + 3 && s.undoLabel() == "Disable chiller loop",
+        "2F.2 test 3: disable adds exactly one history entry", s.undoLabel());
+  const std::string savedOff = s.serializeDesign();
+  check(savedOff.find("\"sink\"") == std::string::npos && stash.has_value(),
+        "2F.2 test 3: the stash never appears in serializeDesign()");
+
+  // Undo of disable: the sink comes back from history, not from the stash.
+  stash.reset();
+  s.undoEdit();
+  check(s.plate.loop->sink.has_value() && s.plate.loop->sink->supplyT == std::optional<double>(250.0) &&
+            s.plate.loop->fluid.has_value() && s.plate.loop->pump.has_value(),
+        "2F.2 test 3: undo of disable restores the sink from history");
+  check(s.editHistoryStats().undoDepth == d0 + 2 && s.undoLabel() == "Edit chiller",
+        "2F.2 test 3: one undo walks back one step", s.undoLabel());
+  // Undo of the edit and of enable: no sink, no fluid, no pump; the file is the one before.
+  s.undoEdit();
+  check(s.undoLabel() == "Enable chiller loop", "2F.2 test 3: the enable step is next",
+        s.undoLabel());
+  s.undoEdit();
+  check(!s.plate.loop->sink.has_value() && !s.plate.loop->fluid.has_value() &&
+            !s.plate.loop->pump.has_value(),
+        "2F.2 test 3: undo of enable restores the loop as it was");
+  check(s.serializeDesign() == savedOffBefore,
+        "2F.2 test 3: after both undos the saved bytes equal those before the enable");
+  // Redo walks forward again, one step each.
+  s.redoEdit();
+  check(s.plate.loop->sink.has_value() && s.editHistoryStats().undoDepth == d0 + 1,
+        "2F.2 test 3: redo of enable is one step");
+}
+
+// E18 2F.6, spec 2F acceptance test 3 (the Apply case): the Evaporator Apply of the Loop card is
+// one undo step, because E17 1B marks applySecondaryLoopToEvaporator ([F] rulings 32, 36, 38).
+// The shell applies inside its frame transaction; this test opens and commits that transaction
+// around the call, as window_app.cpp's frame does. The "run" publishes a synthetic converged
+// evaporator-UA result outside any transaction (a publication is not a user edit).
+void evaporatorApplyIsOneUndoStep() {
+  AppState s;
+  seedChillerGraph(s, true);
+  s.plate.loop = manualLoopUi(1, 1);
+  s.plate.loop->temperatureManual = 258.15;
+  SinkSpec sink;
+  sink.kind = SinkKind::EvaporatorUA;
+  sink.UA = 600.0;
+  sink.Tsat = 250.0;
+  s.plate.loop->sink = sink;
+  const auto inTransaction = [&](auto&& body) {
+    s.beginDocumentEdit();
+    body();
+    return s.commitDocumentEdit();
+  };
+  const EvaporatorData before = std::get<EvaporatorData>(s.nodes[3].data);
+  const std::size_t d0 = s.editHistoryStats().undoDepth;
+
+  // A press with no secondary result is refused and adds no history entry.
+  AppState::ApplyResult refused{true, {}};
+  (void)inTransaction([&] { refused = s.applySecondaryLoopToEvaporator(); });
+  check(!refused.ok && s.editHistoryStats().undoDepth == d0,
+        "2F.6 test 3: a refused Evaporator Apply adds no history entry", refused.reason);
+
+  // The run.
+  auto res = std::make_shared<PlateLoopResult>();
+  res->ok = true;
+  res->totalDuty = 200.0;
+  SecondaryLoopResult sec;
+  sec.ret.temperature = 253.09057214463661;
+  sec.supply.temperature = 252.7675004327522;
+  sec.mdot = 0.27641361500517464;
+  sec.closureIterations = 6;
+  sec.closureConverged = true;
+  sec.sinkCapacityRate = 618.39631361439217;
+  sec.sinkEffectiveness = 0.2708817330211654;
+  res->secondary = sec;
+  s.plate.loopResult = res;
+  s.plate.resultInputRevision = s.plateInputRevision;
+  s.plate.loopResultInputRevision = s.plateInputRevision;
+  check(s.editHistoryStats().undoDepth == d0, "2F.6 test 3: the run publication is no history entry");
+
+  AppState::ApplyResult applied;
+  check(inTransaction([&] { applied = s.applySecondaryLoopToEvaporator(); }) && applied.ok,
+        "2F.6 test 3: the Evaporator Apply succeeds", applied.reason);
+  check(s.editHistoryStats().undoDepth == d0 + 1 &&
+            s.undoLabel() == "Apply secondary loop to evaporator",
+        "2F.6 test 3: the Evaporator Apply adds exactly one history entry", s.undoLabel());
+  {
+    const EvaporatorData& after = std::get<EvaporatorData>(s.nodes[3].data);
+    check(after.mediumInletT == sec.ret.temperature &&
+              after.mediumFlowCapacity == *sec.sinkCapacityRate,
+          "2F.6 test 3: the apply wrote the return T and ṁ·cp");
+  }
+  const std::string savedApplied = s.serializeDesign();
+
+  s.undoEdit();
+  {
+    const EvaporatorData& undone = std::get<EvaporatorData>(s.nodes[3].data);
+    check(undone.mediumInletT == before.mediumInletT &&
+              undone.mediumFlowCapacity == before.mediumFlowCapacity && undone.UA == before.UA,
+          "2F.6 test 3: undo of Apply restores the Evaporator's mediumInletT and mediumFlowCapacity");
+  }
+  check(s.editHistoryStats().undoDepth == d0, "2F.6 test 3: one undo walks back the whole Apply");
+  s.redoEdit();
+  {
+    const EvaporatorData& redone = std::get<EvaporatorData>(s.nodes[3].data);
+    check(redone.mediumInletT == sec.ret.temperature &&
+              redone.mediumFlowCapacity == *sec.sinkCapacityRate &&
+              s.serializeDesign() == savedApplied,
+          "2F.6 test 3: redo re-applies the same values");
+  }
+}
+
 void applySecondaryLoopToEvaporatorBranches() {
   const auto secondaryResult = [](bool withCapacity, bool converged) {
     auto res = std::make_shared<PlateLoopResult>();
@@ -4899,6 +5813,815 @@ void componentBodyRoundTrips() {
               lone.plate.mesh->positions.size() == 108 && lone.emptyPlateImportReason().empty(),
           "component: releasing the last plate geometry returns it instead of hiding it");
   }
+}
+
+// E18 2B.1 (spec 2B acceptance test 6(a)): ports are plate-local (bbox minimum subtracted), so a
+// centred import, whose mesh minimum is negative in x and y, must still feed the channel in a
+// Uniform solve. Before the frame fix the voxel path read the ports against the raw mesh minimum:
+// the inlet band landed mid-channel, the outlet band fell off the grid, and the couple returned
+// CHANNEL_PORT_UNMATCHED and the uniform-h fallback.
+cryo::LiquidPropTable centredImportLiquidTable() {
+  // The singlephase_unit_test fixture: constant cp, so no CoolProp is needed.
+  cryo::LiquidPropTable t;
+  t.fluid = "Water";
+  t.pressure = 1e5;
+  t.Tsat = 372.76;
+  for (int i = 0; i < 8; ++i) {
+    const double Ti = 290.0 + 70.0 * i / 7.0;
+    t.T.push_back(Ti);
+    t.h.push_back(4180.0 * (Ti - 290.0));
+    t.rho.push_back(1000.0 - 0.5 * (Ti - 290.0));
+    t.mu.push_back(1e-3);
+    t.k.push_back(0.6);
+    t.cp.push_back(4180.0);
+  }
+  return t;
+}
+
+void centredImportPortsResolve() {
+  AppState s;
+  s.loadPlateDesignPreset("waterblock");
+  s.importPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateWaterblockMesh(
+                        0.06, 0.02, 0.008, 0.005, 0.002, 0.058, 0.002, 0.006)),
+                    "waterblock.stl");
+  MeshImportSettings next = s.plate.meshImport;
+  next.center = true;
+  s.setMeshImport(next);
+  check(s.plate.meshBounds.has_value(), "centred import: bounds computed");
+  if (!s.plate.meshBounds) return;
+  const auto& b = *s.plate.meshBounds;
+  check(b[0][0] < 0 && b[0][1] < 0 && b[0][2] == 0, "centred import: mesh minimum is negative in x and y");
+  const auto ports = cryo::app::proposePorts(b[0], b[1]);
+  check(ports.has_value(), "centred import: auto-propose yields ports");
+  if (!ports) return;
+  s.plate.channels.inlet = ports->inlet;
+  s.plate.channels.outlet = ports->outlet;
+  s.plate.voxelSize = 0.0005;
+  // New designs default to Adaptive; this case pins the Uniform (voxel) path explicitly.
+  s.plate.discretization = DiscretizationSpec{1, DiscretizationMode::Uniform, std::nullopt};
+  s.markPlateInputChanged();
+  const std::optional<PlateSimInput> in = s.plateInput();
+  check(in.has_value() && in->channels.has_value(), "centred import: plateInput carries channels");
+  if (!in || !in->channels) return;
+
+  // The spec's form: resolveChannelPorts on voxelize(plateInput()->mesh, 0.5 mm).
+  const cryo::plate::VoxelizeOutcome vox = cryo::plate::voxelize(in->mesh, 0.0005);
+  check(vox.ok, "centred import: waterblock voxelizes at 0.5 mm");
+  if (!vox.ok) return;
+  const cryo::plate::ResolveChannelPortsResult resolved = cryo::plate::resolveChannelPorts(
+      vox.grid, in->channels->inlet, in->channels->outlet, cryo::plate::meshBounds(in->mesh).min);
+  bool critical = false;
+  for (const SimWarning& w : resolved.ports.warnings)
+    if (w.severity == WarningSeverity::Critical) critical = true;
+  check(resolved.ports.fedChannelIds == std::vector<int32_t>{0} && !critical,
+        "centred import: resolveChannelPorts feeds channel 0 with no critical warning");
+
+  const cryo::PlateSimResult r =
+      cryo::plate::simulatePlate(*in, std::nullopt, nullptr, {}, centredImportLiquidTable());
+  bool portWarning = false;
+  std::string codes;
+  for (const SimWarning& w : r.warnings) {
+    codes += w.code + " ";
+    if (w.code.rfind("CHANNEL_PORT_", 0) == 0 || w.code == "CHANNEL_NONE_FED") portWarning = true;
+  }
+  check(r.ok && !portWarning && r.channels.has_value(),
+        "centred import: Uniform solve feeds the channel (no CHANNEL_PORT_* fallback)", codes);
+}
+
+// E18 2B.2 (spec 2B acceptance test 6(b)): ports are plate-local, so when tagging or hiding a
+// component moves the plate's bbox minimum, carryPlateItemsWithDatum (carryPortsWithDatum before
+// E18 2A.7, [F] amendment C2) shifts them by the same amount and
+// each keeps its world position: port + plate bbox minimum is unchanged.
+std::array<double, 3> portAnchor(const std::optional<PortRegion>& port) {
+  if (!port) return {std::nan(""), std::nan(""), std::nan("")};
+  if (const auto* box = std::get_if<PortBox>(&*port)) return box->min;
+  return std::get<PortSphere>(*port).center;
+}
+
+std::array<double, 3> plateSolveMin(const AppState& s) {
+  const std::optional<PlateSimInput> in = s.plateInput();
+  if (!in || in->mesh.positions.empty()) return {std::nan(""), std::nan(""), std::nan("")};
+  return cryo::plate::meshBounds(in->mesh).min;
+}
+
+bool worldUnchanged(const std::array<double, 3>& before, const std::array<double, 3>& min,
+                    const std::array<double, 3>& port, double tol) {
+  for (std::size_t a = 0; a < 3; ++a)
+    if (!(std::abs(min[a] + port[a] - before[a]) <= tol)) return false;
+  return true;
+}
+
+void portsFollowTheDatum() {
+  AppState s;
+  SourceBodySpec die;
+  die.id = "die"; die.power = 50;
+  s.plate.sourceBodies = {die};
+  // Component 0 is the 60 x 40 x 8 mm plate, component 1 a die below it that also overhangs the
+  // plate's -x and -y sides (so tagging it moves the minimum on all three axes), component 2 a
+  // bracket beside the plate's -x side (hidden from the Geometry card below).
+  s.importPlateMesh(std::make_shared<TriangleMesh>(concatTwo(
+                        concatTwo(testBox(0, 0, 0, .06, .04, .008),
+                                  testBox(-.005, -.004, -.002, .015, .012, 0)),
+                        testBox(-.012, .01, .001, -.002, .03, .006))),
+                    "plate-die-bracket.stl");
+  check(s.plate.bodies.size() == 3, "ports datum: three components imported", std::to_string(s.plate.bodies.size()));
+  if (s.plate.bodies.size() != 3) return;
+  s.plate.channels.enabled = true;
+  s.plate.channels.inlet = PortRegion{PortBox{{0.002, 0.015, 0.002}, {0.006, 0.025, 0.006}}};
+  s.plate.channels.outlet = PortRegion{PortSphere{{0.055, 0.02, 0.004}, 0.002}};
+  const PortRegion outletBefore = *s.plate.channels.outlet;
+  s.markPlateInputChanged();
+  const std::array<double, 3> min0 = plateSolveMin(s);
+  check(min0[0] == static_cast<double>(-.012f) && min0[1] == static_cast<double>(-.004f) &&
+            min0[2] == static_cast<double>(-.002f),
+        "ports datum: untagged, the plate minimum is the die's and bracket's corner");
+  std::array<double, 3> inletWorld{}, outletWorld{};
+  for (std::size_t a = 0; a < 3; ++a) {
+    inletWorld[a] = min0[a] + portAnchor(s.plate.channels.inlet)[a];
+    outletWorld[a] = min0[a] + portAnchor(s.plate.channels.outlet)[a];
+  }
+  const double inletWidth = std::get<PortBox>(*s.plate.channels.inlet).max[0] -
+                            std::get<PortBox>(*s.plate.channels.inlet).min[0];
+
+  // Tag the die: it leaves the plate, whose minimum rises 2 mm in z and moves +4 mm in y; x stays
+  // at the bracket's -12 mm.
+  s.markDocumentSaved();
+  tagSourceBodyComponent(s, 0, 1);
+  const std::array<double, 3> min1 = plateSolveMin(s);
+  check(min1[0] == min0[0] && min1[1] == 0.0 && min1[2] == 0.0,
+        "ports datum: tagging the die moves the plate minimum in y and z");
+  check(worldUnchanged(inletWorld, min1, portAnchor(s.plate.channels.inlet), 1e-12) &&
+            worldUnchanged(outletWorld, min1, portAnchor(s.plate.channels.outlet), 1e-12),
+        "ports datum (6b): tagging the die leaves port + plate bbox minimum unchanged to 1e-12 m");
+  check(std::abs(std::get<PortBox>(*s.plate.channels.inlet).max[0] -
+                 std::get<PortBox>(*s.plate.channels.inlet).min[0] - inletWidth) < 1e-15 &&
+            std::get<PortSphere>(*s.plate.channels.outlet).radius == 0.002,
+        "ports datum: a carry moves a port and never resizes it");
+  check(s.documentDirty(), "ports datum: a carried port is a saved-value change (document dirty)");
+  {
+    // Isolate the port: a saved state whose only change is a carried port (the hidden list that
+    // would move the datum is passed but never stored) still reads dirty.
+    // The ports are put back afterwards, so the walk below starts from the same state.
+    // E18 2A.7: the one carry (carryPlateItemsWithDatum) moves the loads too, so everything but
+    // the channels is put back right after it, and the memo it wrote is restored as well.
+    const auto savedChannels = s.plate.channels;
+    const PlateLabState savedPlate = s.plate;
+    const PlateDatumCarryMemo savedMemo = s.plateDatumCarry;
+    s.markDocumentSaved();
+    const auto inletBefore = portAnchor(s.plate.channels.inlet);
+    carryPlateItemsWithDatum(s, s.plate.sourceBodies, std::vector<int>{2});
+    {
+      PlateChannelsUI carried = s.plate.channels;
+      s.plate = savedPlate;
+      s.plate.channels = std::move(carried);
+      s.plateDatumCarry = savedMemo;
+    }
+    check(portAnchor(s.plate.channels.inlet) != inletBefore && s.plate.meshImport.hiddenBodies.empty() &&
+              s.documentDirty(),
+          "ports datum: a carried port alone makes the document dirty");
+    s.plate.channels = savedChannels;
+    check(!s.documentDirty(), "ports datum: putting the ports back returns to the saved document");
+  }
+
+  // Hide the bracket from the Geometry card: the minimum moves +12 mm in x, the ports follow.
+  MeshImportSettings hide = s.plate.meshImport;
+  hide.hiddenBodies = {2};
+  s.setMeshImport(hide);
+  const std::array<double, 3> min2 = plateSolveMin(s);
+  check(min2[0] == 0.0 && min2[1] == 0.0 && min2[2] == 0.0,
+        "ports datum: hiding the bracket moves the plate minimum in x");
+  check(worldUnchanged(inletWorld, min2, portAnchor(s.plate.channels.inlet), 1e-12) &&
+            worldUnchanged(outletWorld, min2, portAnchor(s.plate.channels.outlet), 1e-12),
+        "ports datum: hiding a component keeps every port's world position to 1e-12 m");
+
+  // Show it, release the die: back to the first datum, so the ports return to their first values.
+  hide.hiddenBodies.clear();
+  s.setMeshImport(hide);
+  tagSourceBodyComponent(s, 0, std::nullopt);  // the analytic box hides the die
+  hide = s.plate.meshImport;
+  check(hide.hiddenBodies == std::vector<int>{1}, "ports datum: releasing the die hides it");
+  hide.hiddenBodies.clear();
+  s.setMeshImport(hide);
+  const std::array<double, 3> min3 = plateSolveMin(s);
+  check(min3 == min0 && worldUnchanged(inletWorld, min3, portAnchor(s.plate.channels.inlet), 1e-12) &&
+            worldUnchanged(outletWorld, min3, portAnchor(s.plate.channels.outlet), 1e-12),
+        "ports datum: the round trip returns the datum and every port's world position");
+  const PortSphere& outletAfter = std::get<PortSphere>(*s.plate.channels.outlet);
+  const PortSphere& outletFirst = std::get<PortSphere>(outletBefore);
+  check(std::abs(outletAfter.center[0] - outletFirst.center[0]) < 1e-15 &&
+            std::abs(outletAfter.center[1] - outletFirst.center[1]) < 1e-15 &&
+            std::abs(outletAfter.center[2] - outletFirst.center[2]) < 1e-15,
+        "ports datum: the round trip returns the plate-local values");
+
+  // A centred import re-centres on every hide; the datum is measured on one component array, so
+  // only the plate-relative shift moves the ports (the plate component is the fixed reference).
+  MeshImportSettings centred = s.plate.meshImport;
+  centred.center = true;
+  const std::array<double, 3> portBeforeCentre = portAnchor(s.plate.channels.inlet);
+  s.setMeshImport(centred);
+  check(portAnchor(s.plate.channels.inlet) == portBeforeCentre,
+        "ports datum: a centre toggle moves no port (a rigid shift)");
+  auto plateComponentMin = [&]() { return cryo::plate::meshBounds(s.plate.bodies[0]).min; };
+  std::array<double, 3> relBefore{};
+  const std::array<double, 3> minC = plateSolveMin(s);
+  for (std::size_t a = 0; a < 3; ++a)
+    relBefore[a] = minC[a] + portAnchor(s.plate.channels.inlet)[a] - plateComponentMin()[a];
+  centred.hiddenBodies = {2};
+  s.setMeshImport(centred);
+  const std::array<double, 3> minD = plateSolveMin(s);
+  bool relKept = true;
+  for (std::size_t a = 0; a < 3; ++a)
+    relKept = relKept && std::abs(minD[a] + portAnchor(s.plate.channels.inlet)[a] -
+                                  plateComponentMin()[a] - relBefore[a]) < 1e-9;
+  check(minD[0] != minC[0] && relKept,
+        "ports datum: on a centred import a hide keeps the port fixed to the plate (f32 re-centre)");
+}
+
+// E18 2A.7 (frame-and-ports F1-2B-01, [F] ruling 44): one hide moves no authored item relative to
+// the plate. The reviewer's case: a 40 x 20 x 10 mm plate at x 0..40 mm and a fitting beside it at
+// x -15..-1 mm. Hiding the fitting moves the plate's bbox minimum +15 mm in x; before 2A.7 the
+// ports followed and the loads, the IHS block and the analytic bodies did not, so the die moved
+// 15 mm on the plate (world x 15..25 -> 30..40 mm) next to the outlet.
+bool sameOptionalPort(const std::optional<PortRegion>& a, const std::optional<PortRegion>& b) {
+  if (a.has_value() != b.has_value()) return false;
+  if (!a) return true;
+  if (a->index() != b->index()) return false;
+  if (const auto* x = std::get_if<PortBox>(&*a)) {
+    const PortBox& y = std::get<PortBox>(*b);
+    return x->min == y.min && x->max == y.max;
+  }
+  const PortSphere& x = std::get<PortSphere>(*a);
+  const PortSphere& y = std::get<PortSphere>(*b);
+  return x.center == y.center && x.radius == y.radius;
+}
+
+void datumCarriesEveryPlateItem() {
+  AppState s;
+  s.importPlateMesh(std::make_shared<TriangleMesh>(concatTwo(
+                        testBox(0, 0, 0, .04, .02, .01), testBox(-.015, .005, .002, -.001, .015, .008))),
+                    "plate-fitting.stl");
+  check(s.plate.bodies.size() == 2, "hide carry: two components imported");
+  if (s.plate.bodies.size() != 2) return;
+  const int fitting = cryo::plate::meshBounds(s.plate.bodies[0]).min[0] < -0.01 ? 0 : 1;
+  const auto rect = [](double x, double y, double w, double d, std::optional<LoadFaceDir> face,
+                       const std::string& label) {
+    HeatSourceRect r{x, y, w, d, 10, label};
+    r.face = face;
+    return r;
+  };
+  // Plate-local values while the fitting is shown (the minimum is the fitting's x, -15 mm).
+  s.plate.channels.enabled = true;
+  s.plate.channels.inlet = PortRegion{PortBox{{0.017, 0.008, 0.003}, {0.020, 0.012, 0.007}}};
+  s.plate.channels.outlet = PortRegion{PortSphere{{0.052, 0.01, 0.005}, 0.0015}};
+  s.plate.channels.bathSeal = PortRegion{PortBox{{0.02, 0.002, 0.0}, {0.04, 0.018, 0.01}}};
+  s.plate.load.sources = {
+      rect(0.030, 0.005, 0.010, 0.010, LoadFaceDir::PosZ, "die"),     // world x 15..25 mm
+      rect(0.020, 0.002, 0.005, 0.005, std::nullopt, "base"),         // the shipped -z default
+      rect(0.025, 0.002, 0.004, 0.003, LoadFaceDir::PosY, "side +y"),  // along x, up z
+      rect(0.004, 0.002, 0.004, 0.003, LoadFaceDir::PosX, "side +x"),  // along y, up z
+      rect(0.002, 0.007, 0.004, 0.004, LoadFaceDir::NegZ, "on fitting")};  // world x -13..-9 mm
+  s.plate.ihsBlock = cryo::IhsBlockSpec{0.020, 0.004, 0.010, 0.010, 1};
+  SourceBodySpec chip;
+  chip.id = "chip";
+  chip.x = 0.022; chip.y = 0.006; chip.w = 0.006; chip.d = 0.006; chip.h = 0.002; chip.power = 20;
+  s.plate.sourceBodies = {chip};
+  s.plate.jet = PlateJetUI{};
+  s.plate.jet->target = cryo::FloodedJetTarget{0.018, 0.004, 0.010, 0.010};
+  s.markPlateInputChanged();
+  const PlateLabState first = s.plate;
+  const std::array<double, 3> min0 = plateSolveMin(s);
+  check(min0[0] == static_cast<double>(-.015f) && min0[1] == 0.0 && min0[2] == 0.0,
+        "hide carry: shown, the plate minimum is the fitting's x");
+
+  // World x of every x-carried coordinate (rect, footprint or port min corner), for comparison.
+  const auto worldX = [](const PlateLabState& p, double minX) {
+    std::vector<double> xs;
+    for (const HeatSourceRect& r : p.load.sources)
+      if (r.face != LoadFaceDir::PosX) xs.push_back(minX + r.x);
+    xs.push_back(minX + p.ihsBlock->x);
+    xs.push_back(minX + p.sourceBodies[0].x);
+    xs.push_back(minX + p.jet->target.x);
+    xs.push_back(minX + portAnchor(p.channels.inlet)[0]);
+    xs.push_back(minX + portAnchor(p.channels.outlet)[0]);
+    xs.push_back(minX + portAnchor(p.channels.bathSeal)[0]);
+    return xs;
+  };
+  const std::vector<double> world0 = worldX(s.plate, min0[0]);
+
+  const uint64_t rev0 = s.plateInputRevision;
+  MeshImportSettings hide = s.plate.meshImport;
+  hide.hiddenBodies = {fitting};
+  s.setMeshImport(hide);
+  const std::array<double, 3> min1 = plateSolveMin(s);
+  check(min1[0] == 0.0 && min1[1] == 0.0 && min1[2] == 0.0,
+        "hide carry: hiding the fitting moves the plate minimum +15 mm in x");
+  check(s.plateInputRevision == rev0 + 1, "hide carry: the hide advances plateInputRevision once");
+  const std::vector<double> world1 = worldX(s.plate, min1[0]);
+  bool kept = world1.size() == world0.size();
+  for (std::size_t i = 0; kept && i < world0.size(); ++i)
+    kept = std::abs(world1[i] - world0[i]) <= 1e-12;
+  check(kept, "hide carry: every load, the IHS block, the analytic body, the jet target, both "
+              "ports and the bath seal keep their world x to 1e-12 m");
+  const HeatSourceRect* die = nullptr;
+  for (const HeatSourceRect& r : s.plate.load.sources)
+    if (r.label == std::optional<std::string>("die")) die = &r;
+  check(die && std::abs(die->x - (0.030 - static_cast<double>(.015f))) <= 1e-15 &&
+            std::abs(die->x - portAnchor(s.plate.channels.inlet)[0] - (0.030 - 0.017)) <= 1e-15,
+        "hide carry: the die stays 15 mm into the plate body and 13 mm from the inlet",
+        die ? std::to_string(die->x) : "none");
+  // Only x moved: every y and z (and every size and power) has its first bits.
+  bool yzKept = s.plate.load.sources.size() == first.load.sources.size();
+  for (std::size_t i = 0; yzKept && i < first.load.sources.size(); ++i) {
+    const HeatSourceRect& a = first.load.sources[i];
+    const HeatSourceRect& b = s.plate.load.sources[i];
+    const bool alongY = a.face == LoadFaceDir::PosX;  // a +x face's x runs along world y
+    yzKept = b.y == a.y && b.w == a.w && b.d == a.d && b.power == a.power &&
+             (alongY ? b.x == a.x : true);
+  }
+  check(yzKept && s.plate.ihsBlock->y == first.ihsBlock->y &&
+            s.plate.sourceBodies[0].y == chip.y && s.plate.sourceBodies[0].h == chip.h &&
+            s.plate.jet->target.y == first.jet->target.y &&
+            portAnchor(s.plate.channels.inlet)[1] == portAnchor(first.channels.inlet)[1] &&
+            portAnchor(s.plate.channels.inlet)[2] == portAnchor(first.channels.inlet)[2],
+        "hide carry: y, z, sizes and power are untouched (the shift is in x only)");
+  // An item that leaves the plate keeps its world position: the load on the fitting is now at
+  // plate-local x -13 mm (off the plate's -x edge), not clamped, moved or deleted.
+  const HeatSourceRect& onFitting = s.plate.load.sources[4];
+  check(onFitting.label == std::optional<std::string>("on fitting") && onFitting.x < 0 &&
+            std::abs(onFitting.x - (0.002 - static_cast<double>(.015f))) <= 1e-15 &&
+            s.plate.load.sources.size() == first.load.sources.size(),
+        "hide carry: a load on the hidden component keeps its world position, off the plate",
+        std::to_string(onFitting.x));
+
+  // Show the fitting again: every item returns to its first plate-local values exactly.
+  hide.hiddenBodies.clear();
+  s.setMeshImport(hide);
+  bool exact = true;
+  for (std::size_t i = 0; i < first.load.sources.size(); ++i) {
+    const HeatSourceRect& a = first.load.sources[i];
+    const HeatSourceRect& b = s.plate.load.sources[i];
+    exact = exact && a.x == b.x && a.y == b.y && a.w == b.w && a.d == b.d;
+  }
+  exact = exact && s.plate.ihsBlock->x == first.ihsBlock->x && s.plate.ihsBlock->y == first.ihsBlock->y &&
+          s.plate.sourceBodies[0].x == chip.x && s.plate.sourceBodies[0].y == chip.y &&
+          s.plate.jet->target.x == first.jet->target.x && s.plate.jet->target.y == first.jet->target.y &&
+          sameOptionalPort(s.plate.channels.inlet, first.channels.inlet) &&
+          sameOptionalPort(s.plate.channels.outlet, first.channels.outlet) &&
+          sameOptionalPort(s.plate.channels.bathSeal, first.channels.bathSeal);
+  check(exact, "hide carry: showing the fitting again returns every item to its first values "
+               "exactly");
+  check(plateSolveMin(s) == min0, "hide carry: and the datum is the first one");
+}
+
+// E18 2A.7 ([F] amendment A6): the reverse of a datum carry is exact, by the anchored base. A plain
+// carry x' = x - s is not undone by x' + s (on this rig 0.007 came back as 0.0069999999999999993
+// and 0.0015 as 0.0014999999999999996), and one changed last digit changes the run fingerprint and
+// the saved bytes. Every comparison here is of bits.
+std::uint64_t bitsOf(double v) { return std::bit_cast<std::uint64_t>(v); }
+
+void pushPortBits(std::vector<std::uint64_t>& out, const std::optional<PortRegion>& port) {
+  if (!port) return;
+  if (const auto* box = std::get_if<PortBox>(&*port)) {
+    for (std::size_t a = 0; a < 3; ++a) {
+      out.push_back(bitsOf(box->min[a]));
+      out.push_back(bitsOf(box->max[a]));
+    }
+    return;
+  }
+  const PortSphere& sphere = std::get<PortSphere>(*port);
+  for (std::size_t a = 0; a < 3; ++a) out.push_back(bitsOf(sphere.center[a]));
+  out.push_back(bitsOf(sphere.radius));
+}
+
+/// The bits of every coordinate (and size) of every item kind a datum carry moves.
+std::vector<std::uint64_t> carryBits(const PlateLabState& p) {
+  std::vector<std::uint64_t> out;
+  pushPortBits(out, p.channels.inlet);
+  pushPortBits(out, p.channels.outlet);
+  pushPortBits(out, p.channels.bathSeal);
+  for (const HeatSourceRect& r : p.load.sources)
+    for (double v : {r.x, r.y, r.w, r.d}) out.push_back(bitsOf(v));
+  if (p.ihsBlock)
+    for (double v : {p.ihsBlock->x, p.ihsBlock->y, p.ihsBlock->w, p.ihsBlock->d}) out.push_back(bitsOf(v));
+  for (const SourceBodySpec& b : p.sourceBodies)
+    for (double v : {b.x, b.y, b.w, b.d, b.h}) out.push_back(bitsOf(v));
+  if (p.jet)
+    for (double v : {p.jet->target.x, p.jet->target.y, p.jet->target.w, p.jet->target.d})
+      out.push_back(bitsOf(v));
+  return out;
+}
+
+/// The reviewer's rig: a 40 x 20 x 10 mm plate at the origin and a fitting beside it at x -15..-1
+/// mm (y 5..15, z 2..8). With `bracket`, a third component at x 10..30, y -12..-2, z 2..8 mm
+/// beside the plate's -y side, so a hide can move the datum in y as well. Returns the component
+/// indices {fitting, bracket} (bracket -1 without one).
+std::array<int, 2> carryRig(AppState& s, bool bracket) {
+  TriangleMesh mesh = concatTwo(testBox(0, 0, 0, .04, .02, .01), testBox(-.015, .005, .002, -.001, .015, .008));
+  if (bracket) mesh = concatTwo(mesh, testBox(.01, -.012, .002, .03, -.002, .008));
+  s.importPlateMesh(std::make_shared<TriangleMesh>(mesh), "plate-fitting.stl");
+  std::array<int, 2> index{-1, -1};
+  for (std::size_t i = 0; i < s.plate.bodies.size(); ++i) {
+    const auto b = cryo::plate::meshBounds(s.plate.bodies[i]);
+    if (b.min[0] < -0.01) index[0] = static_cast<int>(i);
+    if (b.min[1] < -0.001) index[1] = static_cast<int>(i);
+  }
+  return index;
+}
+
+/// Every carried item kind at plate-local x (and y) = v: both ports (a box and a sphere), the bath
+/// seal, a top, a bottom and two side loads (+y runs along world x, +x along world y), the IHS
+/// block, an analytic body and the jet target. The items are added in the same count every time.
+void placeCarryItems(AppState& s, double v) {
+  const auto rect = [](double x, double y, double w, double d, std::optional<LoadFaceDir> face,
+                       const std::string& label) {
+    HeatSourceRect r{x, y, w, d, 10, label};
+    r.face = face;
+    return r;
+  };
+  s.plate.channels.enabled = true;
+  s.plate.channels.inlet = PortRegion{PortBox{{v, v, 0.003}, {v + 0.003, v + 0.004, 0.007}}};
+  s.plate.channels.outlet = PortRegion{PortSphere{{v, v, 0.005}, 0.0015}};
+  s.plate.channels.bathSeal = PortRegion{PortBox{{v, v, 0.0}, {0.04, 0.018, 0.01}}};
+  s.plate.load.sources = {rect(v, v, 0.010, 0.010, LoadFaceDir::PosZ, "top"),
+                          rect(v, v, 0.005, 0.005, LoadFaceDir::NegZ, "bottom"),
+                          rect(v, 0.002, 0.004, 0.003, LoadFaceDir::PosY, "side +y"),
+                          rect(v, 0.002, 0.004, 0.003, LoadFaceDir::PosX, "side +x")};
+  s.plate.ihsBlock = cryo::IhsBlockSpec{v, v, 0.010, 0.010, 1};
+  SourceBodySpec chip;
+  chip.id = "chip";
+  chip.x = v; chip.y = v; chip.w = 0.006; chip.d = 0.006; chip.h = 0.002; chip.power = 20;
+  s.plate.sourceBodies = {chip};
+  s.plate.jet = PlateJetUI{};
+  s.plate.jet->target = cryo::FloodedJetTarget{v, v, 0.010, 0.010};
+  s.markPlateInputChanged();
+}
+
+void setHidden(AppState& s, std::vector<int> hidden) {
+  MeshImportSettings next = s.plate.meshImport;
+  next.hiddenBodies = std::move(hidden);
+  s.setMeshImport(next);
+}
+
+void datumCarryIsExact() {
+  // (1) Hide then show with off-plate values that plain arithmetic does not return.
+  for (const double v : {0.007, 0.0015}) {
+    const std::string tag = "carry exact (hide, show, x = " + std::to_string(v) + "): ";
+    AppState s;
+    const auto [fitting, unused] = carryRig(s, false);
+    check(fitting >= 0 && s.plate.bodies.size() == 2, tag + "two components imported");
+    if (fitting < 0) return;
+    placeCarryItems(s, v);
+    const std::vector<std::uint64_t> first = carryBits(s.plate);
+    const double shown = plateSolveMin(s)[0];
+    setHidden(s, {fitting});
+    const double hiddenMin = plateSolveMin(s)[0];
+    const double shift = hiddenMin - shown;
+    check(bitsOf((v - shift) + shift) != bitsOf(v),
+          tag + "precondition: plain arithmetic does not return v");
+    check(carryBits(s.plate) != first && bitsOf(s.plate.load.sources[0].x) == bitsOf(v - shift),
+          tag + "the hide carries every item, the first carry as plain arithmetic gives it");
+    setHidden(s, {});
+    check(carryBits(s.plate) == first,
+          tag + "the show returns every coordinate of every item kind to its first bits");
+  }
+  // (2) Show then hide on a design authored with the fitting hidden, with on-plate values. For
+  // x = 0.005, 0.009 and 0.013 mm-scale metres plain arithmetic gives a different last digit:
+  // (x + 0.015f) - 0.015f is 0.005000000000000001, 0.009000000000000001 and 0.012999999999999998.
+  for (const double v : {0.005, 0.009, 0.013}) {
+    const std::string tag = "carry exact (authored hidden, show, hide, x = " + std::to_string(v) + "): ";
+    AppState s;
+    const auto [fitting, unused] = carryRig(s, false);
+    if (fitting < 0) return;
+    setHidden(s, {fitting});
+    placeCarryItems(s, v);  // authored while hidden
+    const std::vector<std::uint64_t> first = carryBits(s.plate);
+    const double hiddenMin = plateSolveMin(s)[0];
+    setHidden(s, {});
+    const double shift = plateSolveMin(s)[0] - hiddenMin;
+    check(bitsOf((v - shift) + shift) != bitsOf(v),
+          tag + "precondition: plain arithmetic does not return v");
+    setHidden(s, {fitting});
+    check(carryBits(s.plate) == first, tag + "the hide returns every coordinate to its first bits");
+    // A4: a design saved while hidden and opened again has no memo; a show anchors at the opened
+    // values, which are the authored ones, so show then hide is exact from the reopened design.
+    AppState reopened;
+    check(reopened.loadDesign(s.serializeDesign()).ok && reopened.plateDatumCarry.entries.empty() &&
+              reopened.plate.meshImport.hiddenBodies == std::vector<int>{fitting} &&
+              carryBits(reopened.plate) == first,
+          tag + "saved hidden and reopened: the authored values, and no memo");
+    setHidden(reopened, {});
+    setHidden(reopened, {fitting});
+    check(carryBits(reopened.plate) == first, tag + "reopened: a show and a hide are exact");
+  }
+  // (3) Hide A, hide B, show A, show B returns the first bits (the datum moves in x, then y).
+  {
+    AppState s;
+    const auto [fitting, bracket] = carryRig(s, true);
+    check(fitting >= 0 && bracket >= 0 && s.plate.bodies.size() == 3, "carry exact (A, B): three components");
+    if (fitting < 0 || bracket < 0) return;
+    placeCarryItems(s, 0.0015);
+    const std::vector<std::uint64_t> first = carryBits(s.plate);
+    const std::array<double, 3> min0 = plateSolveMin(s);
+    setHidden(s, {fitting});
+    setHidden(s, {fitting, bracket});
+    const std::array<double, 3> min2 = plateSolveMin(s);
+    check(min2[0] != min0[0] && min2[1] != min0[1], "carry exact (A, B): both hides move the datum");
+    setHidden(s, {bracket});
+    check(carryBits(s.plate) != first, "carry exact (A, B): with B hidden the items are carried in y");
+    setHidden(s, {});
+    check(carryBits(s.plate) == first, "carry exact (A, B): hide A, hide B, show A, show B returns the first bits");
+  }
+  // (4) Hide, edit one coordinate of one load, show: the edited load keeps its world position and
+  // every other coordinate returns to its first bits.
+  {
+    AppState s;
+    const auto [fitting, unused] = carryRig(s, false);
+    if (fitting < 0) return;
+    placeCarryItems(s, 0.007);
+    const PlateLabState first = s.plate;
+    const double shown = plateSolveMin(s)[0];
+    setHidden(s, {fitting});
+    const double hiddenMin = plateSolveMin(s)[0];
+    const double edited = 0.021;
+    s.plate.load.sources[0].x = edited;  // the panel's edit of the top load's x
+    s.markPlateInputChanged();
+    setHidden(s, {});
+    PlateLabState expected = first;
+    expected.load.sources[0].x = edited - (shown - hiddenMin);
+    check(carryBits(s.plate) == carryBits(expected),
+          "carry exact (edit): the edited x is anchored again at its edited value; every other "
+          "coordinate returns to its first bits");
+    check(std::abs((shown + s.plate.load.sources[0].x) - (hiddenMin + edited)) <= 1e-15,
+          "carry exact (edit): the edited load keeps its world position");
+  }
+  // (5) Undo: the hide is one undo step; undo returns the state before it, and a following hide
+  // and show is still exact (the memo is not in the history; the restored values are ones the
+  // memo has seen at that datum, so the next carry finds their anchors).
+  {
+    AppState s;
+    const auto [fitting, unused] = carryRig(s, false);
+    if (fitting < 0) return;
+    placeCarryItems(s, 0.007);
+    const std::vector<std::uint64_t> first = carryBits(s.plate);
+    const std::array<double, 3> min0 = plateSolveMin(s);
+    s.beginPlateEdit();
+    setHidden(s, {fitting});
+    check(s.commitPlateEdit(), "carry exact (undo): the hide is one undo step");
+    check(carryBits(s.plate) != first, "carry exact (undo): the hide carried the items");
+    check(s.undoPlateEdit() && s.plate.meshImport.hiddenBodies.empty() && plateSolveMin(s) == min0 &&
+              carryBits(s.plate) == first,
+          "carry exact (undo): undo returns the state before the hide");
+    setHidden(s, {fitting});
+    setHidden(s, {});
+    check(carryBits(s.plate) == first, "carry exact (undo): a hide and a show after the undo are exact");
+    // Redo restores the carried values the memo of that hide wrote; a show from there is exact too.
+    s.beginPlateEdit();
+    setHidden(s, {fitting});
+    check(s.commitPlateEdit() && s.undoPlateEdit() && s.redoPlateEdit() &&
+              s.plate.meshImport.hiddenBodies == std::vector<int>{fitting},
+          "carry exact (undo): undo then redo returns to the hidden state");
+    setHidden(s, {});
+    check(carryBits(s.plate) == first, "carry exact (undo): a show after the redo is exact");
+  }
+  // [F] amendment 2 (rule A2'): an undo or a redo restores the plate's values through the history
+  // and leaves the memo as it was. Each sequence below is driven through the real undo path, one
+  // undo step per hide, show and edit. (5b) failed at d8d81c7 (rule A2): the show after the undo
+  // found the memo's end datum at the shown datum, anchored again at the carried value and gave
+  // 0.0069999999999999993 for 0.007. Its fingerprint half is in run_fingerprint_test.cpp.
+  const auto step = [](AppState& s, const auto& edit) {
+    s.beginPlateEdit();
+    edit();
+    return s.commitPlateEdit();
+  };
+  // (5b) Hide, show, undo the show, show: the first bits.
+  for (const double v : {0.007, 0.0015}) {
+    const std::string tag = "carry exact (5b: hide, show, undo, show, x = " + std::to_string(v) + "): ";
+    AppState s;
+    const auto [fitting, unused] = carryRig(s, false);
+    if (fitting < 0) return;
+    placeCarryItems(s, v);
+    const std::vector<std::uint64_t> first = carryBits(s.plate);
+    check(step(s, [&] { setHidden(s, {fitting}); }) && step(s, [&] { setHidden(s, {}); }) &&
+              carryBits(s.plate) == first,
+          tag + "the hide and the show are undo steps, the show exact");
+    check(s.undoPlateEdit() && s.plate.meshImport.hiddenBodies == std::vector<int>{fitting} &&
+              carryBits(s.plate) != first,
+          tag + "undo of the show returns the hidden state");
+    check(step(s, [&] { setHidden(s, {}); }) && carryBits(s.plate) == first,
+          tag + "the show after the undo returns every coordinate to its first bits");
+    check(bitsOf(s.plate.load.sources[0].x) == bitsOf(v), tag + "the top load's x is v bit for bit");
+  }
+  // (5c) Hide, edit one coordinate of one load, show, undo, undo, show: the first bits. The edit's
+  // undo returns the coordinate to the carried value its first anchor gives at the hidden datum;
+  // under rule A2 the show anchored it again there and it came back one last digit off.
+  {
+    const std::string tag = "carry exact (5c: hide, edit, show, undo, undo, show): ";
+    AppState s;
+    const auto [fitting, unused] = carryRig(s, false);
+    if (fitting < 0) return;
+    placeCarryItems(s, 0.007);
+    const std::vector<std::uint64_t> first = carryBits(s.plate);
+    check(step(s, [&] { setHidden(s, {fitting}); }), tag + "the hide is an undo step");
+    const std::vector<std::uint64_t> hidden = carryBits(s.plate);
+    check(step(s, [&] {
+            s.plate.load.sources[0].x = 0.021;  // the panel's edit of the top load's x
+            s.markPlateInputChanged();
+          }),
+          tag + "the edit is an undo step");
+    check(step(s, [&] { setHidden(s, {}); }) && carryBits(s.plate) != first,
+          tag + "the show carries the edited x from its edited value");
+    check(s.undoPlateEdit() && s.undoPlateEdit() && carryBits(s.plate) == hidden &&
+              s.plate.meshImport.hiddenBodies == std::vector<int>{fitting},
+          tag + "two undos return the hidden state before the edit");
+    check(step(s, [&] { setHidden(s, {}); }) && carryBits(s.plate) == first,
+          tag + "the show returns every coordinate to its first bits");
+  }
+  // (5d) Hide, show, undo, redo: the first bits (the redo restores the show's values), and a
+  // further hide and show stays exact.
+  for (const double v : {0.007, 0.0015}) {
+    const std::string tag = "carry exact (5d: hide, show, undo, redo, x = " + std::to_string(v) + "): ";
+    AppState s;
+    const auto [fitting, unused] = carryRig(s, false);
+    if (fitting < 0) return;
+    placeCarryItems(s, v);
+    const std::vector<std::uint64_t> first = carryBits(s.plate);
+    check(step(s, [&] { setHidden(s, {fitting}); }) && step(s, [&] { setHidden(s, {}); }),
+          tag + "the hide and the show are undo steps");
+    check(s.undoPlateEdit() && s.redoPlateEdit() && s.plate.meshImport.hiddenBodies.empty() &&
+              carryBits(s.plate) == first,
+          tag + "undo then redo returns every coordinate to its first bits");
+    setHidden(s, {fitting});
+    setHidden(s, {});
+    check(carryBits(s.plate) == first, tag + "a hide and a show after the redo are exact");
+  }
+  // Rule A2': the lists grow only on a carry that finds no match. A hide and a show of values
+  // already seen add no anchor; an edit followed by a carry adds one, to the edited coordinate only.
+  {
+    AppState s;
+    const auto [fitting, unused] = carryRig(s, false);
+    if (fitting < 0) return;
+    placeCarryItems(s, 0.007);
+    const auto anchorCounts = [&] {
+      std::vector<std::size_t> n;
+      for (const PlateDatumCarryEntry& e : s.plateDatumCarry.entries) n.push_back(e.anchors.size());
+      return n;
+    };
+    setHidden(s, {fitting});
+    const std::vector<std::size_t> once = anchorCounts();
+    check(!once.empty() && std::all_of(once.begin(), once.end(), [](std::size_t n) { return n == 1; }),
+          "carry anchors: the first carry makes one anchor per coordinate");
+    for (int i = 0; i < 5; ++i) {
+      setHidden(s, {});
+      setHidden(s, {fitting});
+    }
+    check(anchorCounts() == once, "carry anchors: hides and shows of seen values add none");
+    s.plate.load.sources[0].x = 0.021;
+    s.markPlateInputChanged();
+    setHidden(s, {});
+    std::size_t grown = 0;
+    for (std::size_t n : anchorCounts()) grown += n - 1;
+    check(grown == 1, "carry anchors: an edit followed by a carry adds one anchor, to that coordinate");
+  }
+  // The memo is cleared where the plate is replaced as a whole.
+  {
+    AppState s;
+    const auto [fitting, unused] = carryRig(s, false);
+    if (fitting < 0) return;
+    placeCarryItems(s, 0.007);
+    setHidden(s, {fitting});
+    check(!s.plateDatumCarry.entries.empty(), "carry memo: a carry fills the memo");
+    s.importPlateMesh(std::make_shared<TriangleMesh>(testBox(0, 0, 0, .04, .02, .01)), "plate.stl");
+    check(s.plateDatumCarry.entries.empty(), "carry memo: a new import clears it");
+    setHidden(s, {});
+    s.plateDatumCarry.entries.push_back({});
+    s.newDesign(PlateCreationPolicy::LegacyUniform);
+    check(s.plateDatumCarry.entries.empty(), "carry memo: a new design clears it");
+    s.plateDatumCarry.entries.push_back({});
+    s.createColdPlate(cryo::plate::ColdPlatePattern::Parallel);
+    check(s.plateDatumCarry.entries.empty(), "carry memo: the generator taking over clears it");
+  }
+}
+
+// E18 2B.2 (spec 2B acceptance test 6(c)): a load-face change rotates the plate, so setMeshImport
+// clears both ports and sets geometryImportNotice; undo restores them.
+void loadFaceChangeClearsPorts() {
+  AppState s;
+  s.loadPlateDesignPreset("waterblock");
+  s.importPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateWaterblockMesh(
+                        0.06, 0.02, 0.008, 0.005, 0.002, 0.058, 0.002, 0.006)),
+                    "waterblock.stl");
+  check(s.plate.meshBounds.has_value(), "load face: waterblock imported");
+  if (!s.plate.meshBounds) return;
+  const auto ports = cryo::app::proposePorts((*s.plate.meshBounds)[0], (*s.plate.meshBounds)[1]);
+  check(ports.has_value(), "load face: auto-propose yields ports");
+  if (!ports) return;
+  s.plate.channels.inlet = ports->inlet;
+  s.plate.channels.outlet = ports->outlet;
+  s.markPlateInputChanged();
+  const std::string noticeBefore = s.plate.geometryImportNotice;
+  const auto sameRegion = [](const std::optional<PortRegion>& a, const PortRegion& b) {
+    return a && portAnchor(a) == portAnchor(b) && a->index() == b.index() &&
+           (!std::holds_alternative<PortBox>(b) || std::get<PortBox>(*a).max == std::get<PortBox>(b).max);
+  };
+
+  // A centre toggle is a rigid shift: the ports stay, no notice.
+  MeshImportSettings next = s.plate.meshImport;
+  next.center = true;
+  s.setMeshImport(next);
+  check(sameRegion(s.plate.channels.inlet, ports->inlet) && sameRegion(s.plate.channels.outlet, ports->outlet) &&
+            s.plate.geometryImportNotice == noticeBefore,
+        "load face: a centre toggle leaves both ports and the notice alone");
+
+  s.markDocumentSaved();
+  s.beginPlateEdit();
+  next = s.plate.meshImport;
+  next.loadFace = LoadFace::PosZ;
+  s.setMeshImport(next);
+  check(s.commitPlateEdit(), "load face: the change is one undo step");
+  check(!s.plate.channels.inlet && !s.plate.channels.outlet && !s.plate.geometryImportNotice.empty() &&
+            s.plate.geometryImportNotice != noticeBefore,
+        "load face (6c): both ports cleared, geometryImportNotice set", s.plate.geometryImportNotice);
+  check(s.documentDirty(), "load face: cleared ports are a saved-value change (document dirty)");
+
+  check(s.undoPlateEdit(), "load face: undo applies");
+  check(s.plate.meshImport.loadFace == LoadFace::NegZ && sameRegion(s.plate.channels.inlet, ports->inlet) &&
+            sameRegion(s.plate.channels.outlet, ports->outlet) && s.plate.geometryImportNotice == noticeBefore,
+        "load face (6c): undo restores the load face, both ports and the notice");
+  check(!s.documentDirty(), "load face: undo returns to the saved document");
+
+  // With no ports set a load-face change has nothing to clear and adds no notice.
+  s.plate.channels.inlet.reset();
+  s.plate.channels.outlet.reset();
+  next = s.plate.meshImport;
+  next.loadFace = LoadFace::PosX;
+  s.setMeshImport(next);
+  check(s.plate.geometryImportNotice == noticeBefore, "load face: no ports, no notice");
+
+  // Review follow-up: a FRESH import over a design with ports (the GUI and headless import paths
+  // then apply the -y load-face default through setMeshImport). The ports are cleared, but the
+  // import's own notice is kept and the port sentence is appended to it, not put in its place.
+  AppState fresh;
+  fresh.loadPlateDesignPreset("waterblock");
+  check(fresh.plate.channels.inlet.has_value() && fresh.plate.channels.outlet.has_value(),
+        "load face (fresh import): the waterblock preset carries ports");
+  fresh.importPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateWaterblockMesh(
+                            0.06, 0.02, 0.008, 0.005, 0.002, 0.058, 0.002, 0.006)),
+                        "fresh-import.stl");
+  const std::string importNotice = fresh.plate.geometryImportNotice;
+  check(!importNotice.empty() && fresh.plate.meshImport.loadFace == LoadFace::NegZ,
+        "load face (fresh import): importPlateMesh sets its notice and the identity load face", importNotice);
+  MeshImportSettings defaultFace = fresh.plate.meshImport;
+  defaultFace.loadFace = LoadFace::NegY;
+  fresh.setMeshImport(defaultFace);
+  const std::string& after = fresh.plate.geometryImportNotice;
+  check(!fresh.plate.channels.inlet && !fresh.plate.channels.outlet,
+        "load face (fresh import): the -y default clears the ports");
+  check(after.size() > importNotice.size() && after.compare(0, importNotice.size(), importNotice) == 0 &&
+            after.find("ports were cleared") != std::string::npos &&
+            after.find("rotated") == std::string::npos,
+        "load face (fresh import): the import notice is kept and a neutral port sentence appended", after);
+
+  // Review round 2: the notice outlives the clear, so re-placing the ports and changing the load
+  // face again clears them again but must not repeat the sentence.
+  const std::string sentence =
+      "The load face changed, so the inlet and outlet ports were cleared; place them again.";
+  const auto occurrences = [&sentence](const std::string& text) {
+    std::size_t n = 0;
+    for (std::size_t at = text.find(sentence); at != std::string::npos; at = text.find(sentence, at + 1)) ++n;
+    return n;
+  };
+  check(occurrences(fresh.plate.geometryImportNotice) == 1,
+        "load face (fresh import): the port sentence appears once after the first clear",
+        fresh.plate.geometryImportNotice);
+  check(fresh.plate.meshBounds.has_value(), "load face (repeat): the rotated import has bounds");
+  if (fresh.plate.meshBounds) {
+    const auto again = cryo::app::proposePorts((*fresh.plate.meshBounds)[0], (*fresh.plate.meshBounds)[1]);
+    check(again.has_value(), "load face (repeat): auto-propose yields ports again");
+    if (again) {
+      fresh.plate.channels.inlet = again->inlet;
+      fresh.plate.channels.outlet = again->outlet;
+      fresh.markPlateInputChanged();
+      const std::string noticeBeforeRepeat = fresh.plate.geometryImportNotice;
+      MeshImportSettings repeatFace = fresh.plate.meshImport;
+      repeatFace.loadFace = LoadFace::PosX;
+      fresh.setMeshImport(repeatFace);
+      check(!fresh.plate.channels.inlet && !fresh.plate.channels.outlet,
+            "load face (repeat): a second load-face change clears the re-placed ports");
+      check(occurrences(fresh.plate.geometryImportNotice) == 1 &&
+                fresh.plate.geometryImportNotice == noticeBeforeRepeat,
+            "load face (repeat): the port sentence appears exactly once", fresh.plate.geometryImportNotice);
+    }
+  }
+
+  // Without a live import nothing rotates now (the settings apply at the next import): ports stay.
+  AppState bare;
+  bare.plate.channels.inlet = ports->inlet;
+  bare.plate.channels.outlet = ports->outlet;
+  MeshImportSettings bareNext = bare.plate.meshImport;
+  bareNext.loadFace = LoadFace::PosY;
+  bare.setMeshImport(bareNext);
+  check(sameRegion(bare.plate.channels.inlet, ports->inlet) && bare.plate.geometryImportNotice.empty(),
+        "load face: without a live import the ports stay");
 }
 
 // E14 (D-E14-7 / D-E14-13): the side-face z datum is the PLATE's bottom bbox plane, so tagging or
@@ -5296,6 +7019,40 @@ void discretizationRoundTrips() {
             patched["plate"]["unknownSibling"] == "retained" &&
             patched["plate"]["discretization"]["adaptive"]["temperatureTolerance"] == 0.1,
         "E16: owned edits preserve foreign policy and plate siblings");
+  {
+    // E17 1D.8: markingFraction through the document patch. A design without the key saves
+    // byte-identically and never gains it; a design with it keeps it across reopen and other
+    // policy edits; removing it in the model erases it from the saved bytes.
+    AppState marking;
+    check(marking.loadDesign(patched.dump()).ok, "E17 1D.8: the marking fixture opens");
+    const auto without = marking.serializeDesign();
+    check(without.find("markingFraction") == std::string::npos,
+          "E17 1D.8: a design without markingFraction does not gain it on save");
+    marking.plate.discretization->adaptive->temperatureTolerance = 0.3;
+    (void)marking.serializeDesign();
+    marking.plate.discretization->adaptive->temperatureTolerance = 0.1;
+    check(marking.serializeDesign() == without,
+          "E17 1D.8: a design without markingFraction saves byte-identically after a policy edit and its undoing");
+    marking.plate.discretization->adaptive->markingFraction = 0.5;
+    const auto withText = marking.serializeDesign();
+    const auto withJson = nlohmann::ordered_json::parse(withText);
+    const auto& savedPolicy = withJson["plate"]["discretization"]["adaptive"];
+    check(savedPolicy.contains("markingFraction") && savedPolicy["markingFraction"] == 0.5 &&
+              savedPolicy["vendorBudget"] == 123,
+          "E17 1D.8: markingFraction is saved beside foreign policy members");
+    AppState markedOpen;
+    check(markedOpen.loadDesign(withText).ok && markedOpen.plate.discretization->adaptive->markingFraction == 0.5 &&
+              markedOpen.serializeDesign() == withText,
+          "E17 1D.8: a design with markingFraction keeps it across reopen, byte-identically");
+    markedOpen.plate.discretization->adaptive->maxCells = 12345;
+    check(nlohmann::json::parse(markedOpen.serializeDesign())["plate"]["discretization"]["adaptive"]["markingFraction"] == 0.5,
+          "E17 1D.8: an edit of another policy member keeps markingFraction");
+    markedOpen.plate.discretization->adaptive->maxCells = 600000;
+    markedOpen.plate.discretization->adaptive->markingFraction.reset();
+    const auto erased = markedOpen.serializeDesign();
+    check(erased.find("markingFraction") == std::string::npos && erased == without,
+          "E17 1D.8: removing markingFraction in the model erases it from the saved bytes");
+  }
   reopened.plate.discretization->mode = DiscretizationMode::Uniform;
   const auto uniformText = reopened.serializeDesign();
   check(reopened.loadDesign(uniformText).ok && reopened.plate.discretization &&
@@ -5373,15 +7130,183 @@ void run() {
     check(fresh.loadDesign(legacyBytes).ok && !fresh.plate.discretization &&
         fresh.serializeDesign()==legacyBytes && !fresh.plate.creationMethodNotice,
         "legacy open clears authored creation default and preserves absent serialization bytes");
-    for(const auto* id:{"ln2-pot","dry-ice-pot","waterblock","novec-immersion",
-                        "water-vacuum-bath","thermetery-2hp-404a-14900k"}) {
+    for(const auto* id:{"ln2-pot","dry-ice-pot","novec-immersion",
+                        "water-vacuum-bath"}) {
       AppState preset;preset.plate.voxelSize=.003;
       preset.loadPlateDesignPreset(id,PlateCreationPolicy::NativeQualifiedDefaults);
+      // E17 1D.8 ([F] ruling 51): the four bath templates author a 0.125 mm minimum cell, 5 passes
+      // and markingFraction 0.5. The Waterblock is Uniform since E17 1D.9 and the 404a since
+      // E17 1D.11 (both checked below).
+      const std::string preset_id(id);
+      const bool bath=preset_id=="ln2-pot" || preset_id=="dry-ice-pot" || preset_id=="novec-immersion" ||
+          preset_id=="water-vacuum-bath";
       check(preset.plate.discretization && preset.plate.discretization->mode==DiscretizationMode::Adaptive &&
             preset.plate.discretization->adaptive && preset.plate.discretization->adaptive->minCellSize==
-              (std::string(id)=="waterblock"?.0005:.00025) &&
-            preset.plate.voxelSize==.003 && !preset.plate.result && !preset.plate.creationMethodNotice,
+              (bath?.000125:.00025) &&
+            preset.plate.discretization->adaptive->maxRefinementPasses==(bath?5:4) &&
+            preset.plate.discretization->adaptive->markingFraction==(bath?std::optional<double>(.5):std::nullopt) &&
+            // E17 ruling 55: the creation sets the fresh voxel size, whatever size was retained.
+            preset.plate.voxelSize==AppState{}.plate.voxelSize && !preset.plate.result &&
+            !preset.plate.creationMethodNotice,
             "qualified new preset authors Adaptive without using retained Uniform voxel classification",id);
+      nlohmann::json policy={{"minCellSize",bath?.000125:.00025},{"maxCellSize",.004},
+          {"maxCells",600000},{"maxRefinementPasses",bath?5:4},{"temperatureTolerance",.2}};
+      if(bath)policy["markingFraction"]=.5;
+      check(nlohmann::json::parse(preset.serializeDesign())["plate"]["discretization"]==
+                nlohmann::json({{"version",1},{"mode","adaptive"},{"adaptive",policy}}),
+            "the template's authored discretization JSON is exact (markingFraction only on the four bath templates)",id);
+    }
+    {
+      // E17 1D.9 ([F] ruling 52; owner decision of 2026-11-24): the Waterblock template is created
+      // Uniform at 0.25 mm with no adaptive policy, whatever voxel size the state held before, and
+      // its notice states the measured accuracy and that a Uniform run has no Resolution check.
+      AppState preset;preset.plate.voxelSize=.003;
+      preset.loadPlateDesignPreset("waterblock",PlateCreationPolicy::NativeQualifiedDefaults);
+      const std::string notice=preset.plate.creationMethodNotice.value_or("");
+      check(preset.plate.discretization && preset.plate.discretization->mode==DiscretizationMode::Uniform &&
+            !preset.plate.discretization->adaptive && preset.plate.voxelSize==.00025 && !preset.plate.result,
+            "the Waterblock template is created Uniform at 0.25 mm and its one cavity classifies",
+            std::to_string(preset.plate.voxelSize));
+      check(notice.find("Uniform/manual at 0.25 mm")!=std::string::npos &&
+            notice.find("about 0.2 K below a run at half the voxel size (0.125 mm)")!=std::string::npos &&
+            notice.find("not the limit either")!=std::string::npos &&
+            notice.find("A Uniform run has no Resolution check")!=std::string::npos &&
+            notice.find("Adaptive did not reach its 0.2 K target on this plate within the default budgets")!=
+              std::string::npos,
+            "the Waterblock notice states the voxel size, the measured accuracy, the absent check and Adaptive's miss",
+            notice);
+      const auto plateJson=nlohmann::json::parse(preset.serializeDesign())["plate"];
+      check(plateJson["discretization"]==nlohmann::json({{"version",1},{"mode","uniform"}}) &&
+            plateJson["voxelSize"]==.00025,
+            "the Waterblock template's authored discretization JSON is exact (Uniform, no adaptive policy)",
+            plateJson["discretization"].dump());
+      // E19 no-cap (2026-12-11): the template authors no cell cap (its 1,200,000 solid-cell cap of
+      // E17 1D.9 was removed with the default caps). A design created from it with a solid-cell cap
+      // the user sets round-trips with that cap: saved (the key), read back, compared clean by the
+      // document key, and an edit of it is undone.
+      check(!preset.plate.maxSolidCells && !preset.plate.maxTotalCells &&
+            !plateJson.contains("maxSolidCells") && !plateJson.contains("maxTotalCells"),
+            "the Waterblock template authors no cell cap",
+            plateJson.value("maxSolidCells",nlohmann::json()).dump());
+      {
+        const auto bare=preset.plateInput();
+        check(bare && !bare->maxSolidCells && !bare->maxTotalCells,
+              "the Waterblock template's solver input carries no cell cap");
+      }
+      preset.beginPlateEdit();
+      preset.plate.maxSolidCells=1'200'000;
+      preset.markPlateInputChanged();
+      check(preset.commitPlateEdit(),"setting a solid-cell cap on the Waterblock design is a plate edit");
+      const auto input=preset.plateInput();
+      check(input && input->maxSolidCells==std::optional<int64_t>(1'200'000) && !input->maxTotalCells,
+            "the Waterblock design's solver input carries the solid-cell cap the user set");
+      const std::string bytes=preset.serializeDesign();
+      AppState reopened;
+      check(reopened.loadDesign(bytes).ok && reopened.plate.maxSolidCells==std::optional<int64_t>(1'200'000) &&
+            !reopened.plate.maxTotalCells && reopened.serializeDesign()==bytes && !reopened.documentDirty() &&
+            reopened.plate.voxelSize==.00025,
+            "a Waterblock design round-trips with the solid-cell cap the user set");
+      reopened.beginPlateEdit();
+      reopened.plate.maxSolidCells.reset();
+      reopened.markPlateInputChanged();
+      check(reopened.commitPlateEdit() && reopened.documentDirty(),
+            "removing the design's solid-cell cap is a plate edit that reads modified");
+      check(reopened.undoPlateEdit() && reopened.plate.maxSolidCells==std::optional<int64_t>(1'200'000) &&
+            !reopened.documentDirty() && reopened.serializeDesign()==bytes,
+            "undo restores the design's solid-cell cap and reads clean");
+      // Any other template authors no cell cap (E17 1D.9, third part: whatever the state held).
+      AppState other;other.loadPlateDesignPreset("ln2-pot",PlateCreationPolicy::NativeQualifiedDefaults);
+      check(!other.plate.maxSolidCells && !other.plate.maxTotalCells,
+            "a non-Waterblock template as created authors no cell cap");
+      // E17 1D.9 (third part; ruling 55): a template creation after the Waterblock is one undo step,
+      // and undoing it restores the Waterblock's voxel size and solid-cell cap (E19 no-cap: a cap
+      // the test sets, since the template authors none).
+      for(const bool coldPlate:{false,true}) {
+        AppState s{PlateCreationPolicy::NativeQualifiedDefaults};
+        s.loadPlateDesignPreset("waterblock",PlateCreationPolicy::NativeQualifiedDefaults);
+        s.plate.maxSolidCells=1'200'000;
+        s.markPlateInputChanged();
+        const std::string waterblockBytes=s.serializeDesign();
+        s.beginPlateEdit();
+        if(coldPlate) s.createColdPlate(cryo::plate::ColdPlatePattern::Parallel);
+        else s.loadPlateDesignPreset("tec-cold-plate",PlateCreationPolicy::NativeQualifiedDefaults);
+        const std::string what=coldPlate?"a new parallel cold plate":"the TEC cold plate template";
+        check(s.commitPlateEdit() && s.plate.voxelSize==(coldPlate?.0005:AppState{}.plate.voxelSize) &&
+              !s.plate.maxSolidCells && !s.plate.maxTotalCells,
+              what+" created after the Waterblock authors its own voxel size and no cell cap");
+        check(s.undoPlateEdit() && !s.canUndo() && s.plate.voxelSize==.00025 &&
+              s.plate.maxSolidCells==std::optional<int64_t>(1'200'000) && !s.plate.maxTotalCells &&
+              s.serializeDesign()==waterblockBytes,
+              "one undo of "+what+" restores the Waterblock's voxel size and solid-cell cap");
+        check(s.redoPlateEdit() && s.plate.voxelSize==(coldPlate?.0005:AppState{}.plate.voxelSize) &&
+              !s.plate.maxSolidCells && !s.plate.maxTotalCells,
+              "redo of "+what+" authors its own discretization again");
+      }
+      // LegacyUniform mirrors the frozen web store: a preset keeps the state's voxel size and caps.
+      AppState legacy;legacy.plate.voxelSize=.0007;legacy.plate.maxSolidCells=900'000;legacy.plate.maxTotalCells=2'000'000;
+      legacy.loadPlateDesignPreset("ln2-pot",PlateCreationPolicy::LegacyUniform);
+      check(legacy.plate.voxelSize==.0007 && legacy.plate.maxSolidCells==std::optional<int64_t>(900'000) &&
+            legacy.plate.maxTotalCells==std::optional<int64_t>(2'000'000),
+            "a LegacyUniform preset load keeps the state's voxel size and cell caps");
+    }
+    {
+      // E17 1D.11 ([F] ruling 61 (a); owner decision of 2026-12-08, relayed): the 404a pool template
+      // is created Uniform at 0.25 mm with no adaptive policy, whatever voxel size the state held,
+      // and its notice states the measured accuracy and that a Uniform run has no Resolution check.
+      // E19 no-cap (2026-12-11): the template authors no cell cap (its 2,000,000 solid-cell cap of
+      // E17 1D.11 was removed with the default caps); it has 1,484,800 solid voxels at 0.25 mm in a
+      // 240 x 240 x 32 = 1,843,200-cell box.
+      AppState preset;preset.plate.voxelSize=.003;
+      preset.loadPlateDesignPreset("thermetery-2hp-404a-14900k",PlateCreationPolicy::NativeQualifiedDefaults);
+      const std::string notice=preset.plate.creationMethodNotice.value_or("");
+      check(preset.plate.discretization && preset.plate.discretization->mode==DiscretizationMode::Uniform &&
+            !preset.plate.discretization->adaptive && preset.plate.voxelSize==.00025 && !preset.plate.result,
+            "the 404a template is created Uniform at 0.25 mm",std::to_string(preset.plate.voxelSize));
+      check(notice.find("Uniform/manual at 0.25 mm")!=std::string::npos &&
+            notice.find("Against a refinement series from 1 mm to 0.125 mm")!=std::string::npos &&
+            notice.find("source mean was measured about 0.03 K above the estimated limit")!=std::string::npos &&
+            notice.find("hottest cell about 0.2 K below it")!=std::string::npos &&
+            notice.find("A Uniform run has no Resolution check, so no resolution warning appears and the result carries no evidence of its own accuracy.")!=
+              std::string::npos &&
+            notice.find("Adaptive did not reach its 0.2 K target on this plate within the default budgets.")!=
+              std::string::npos,
+            "the 404a notice states the voxel size, the measured accuracy, the absent check and Adaptive's miss",
+            notice);
+      const auto plateJson=nlohmann::json::parse(preset.serializeDesign())["plate"];
+      check(plateJson["discretization"]==nlohmann::json({{"version",1},{"mode","uniform"}}) &&
+            plateJson["voxelSize"]==.00025,
+            "the 404a template's authored discretization JSON is exact (Uniform, no adaptive policy)",
+            plateJson["discretization"].dump());
+      check(!preset.plate.maxSolidCells && !preset.plate.maxTotalCells &&
+            !plateJson.contains("maxSolidCells") && !plateJson.contains("maxTotalCells"),
+            "the 404a template authors no cell cap",
+            plateJson.value("maxSolidCells",nlohmann::json()).dump());
+      {
+        const auto bare=preset.plateInput();
+        check(bare && !bare->maxSolidCells && !bare->maxTotalCells,
+              "the 404a template's solver input carries no cell cap");
+      }
+      preset.beginPlateEdit();
+      preset.plate.maxSolidCells=2'000'000;
+      preset.markPlateInputChanged();
+      check(preset.commitPlateEdit(),"setting a solid-cell cap on the 404a design is a plate edit");
+      const auto input=preset.plateInput();
+      check(input && input->maxSolidCells==std::optional<int64_t>(2'000'000) && !input->maxTotalCells,
+            "the 404a design's solver input carries the solid-cell cap the user set");
+      const std::string bytes=preset.serializeDesign();
+      AppState reopened;
+      check(reopened.loadDesign(bytes).ok && reopened.plate.maxSolidCells==std::optional<int64_t>(2'000'000) &&
+            !reopened.plate.maxTotalCells && reopened.serializeDesign()==bytes && !reopened.documentDirty() &&
+            reopened.plate.voxelSize==.00025,
+            "a 404a design round-trips with the solid-cell cap the user set");
+      reopened.beginPlateEdit();
+      reopened.plate.maxSolidCells.reset();
+      reopened.markPlateInputChanged();
+      check(reopened.commitPlateEdit() && reopened.documentDirty(),
+            "removing the 404a design's solid-cell cap is a plate edit that reads modified");
+      check(reopened.undoPlateEdit() && reopened.plate.maxSolidCells==std::optional<int64_t>(2'000'000) &&
+            !reopened.documentDirty() && reopened.serializeDesign()==bytes,
+            "undo restores the 404a design's solid-cell cap and reads clean");
     }
     for(const auto* id:{"tec-cold-plate","thermetery-2hp-404a-14900k-jet","sco2-block"}) {
       AppState preset;preset.loadPlateDesignPreset(id,PlateCreationPolicy::NativeQualifiedDefaults);
@@ -5394,10 +7319,14 @@ void run() {
       check(preset.serializeDesign()==before && preset.plate.creationMethodNotice==notice,
             "unknown native preset is a complete no-op including mode and scope notice");
     }
+    // E17 1D.9: the Waterblock template is Uniform; a Waterblock design that carries its own
+    // Adaptive policy (the former template policy, minimum cell 0.5 mm) keeps it on reopen.
     AppState balanced;balanced.loadPlateDesignPreset("waterblock",PlateCreationPolicy::NativeQualifiedDefaults);
+    AdaptiveDiscretizationPolicy formerTemplatePolicy;formerTemplatePolicy.minCellSize=.0005;
+    balanced.plate.discretization=DiscretizationSpec{1,DiscretizationMode::Adaptive,formerTemplatePolicy};
     const auto balancedFile=balanced.serializeDesign();AppState balancedOpen;
     check(balancedOpen.loadDesign(balancedFile).ok&&balancedOpen.plate.discretization->adaptive->minCellSize==.0005,
-          "new waterblock Balanced policy is authored and survives reopen");
+          "a waterblock design's explicit Balanced policy survives reopen");
     balanced.plate.discretization->adaptive->minCellSize=.00025;
     const auto detailedFile=balanced.serializeDesign();
     check(balanced.loadDesign(detailedFile).ok&&balanced.plate.discretization->adaptive->minCellSize==.00025,
@@ -5487,6 +7416,7 @@ void run() {
   beginRunPlateFloodedAssembly();
   beginRunPlateChargeInverseAssembly();
   beginRunPlateCoupledRouting();
+  constRunInputsEqualTheRequest(designsDir);  // E18 2E.2, spec 2E test 3
   loadDesignFixtures(designsDir);
   ambientPlausibility();
   loadDesignRejects();
@@ -5508,10 +7438,18 @@ void run() {
   plateLoopRunPhases();
   applyPlateLoopToLoopBranches();
   secondaryLoopFromCycleBlockerAndRequest();  // E15/M3
+  secondaryLoopIssuesEqualRunGate();          // E18 2F.1, spec 2F test 1
+  chillerLoopToggleIsOneUndoStep();           // E18 2F.2, spec 2F test 3 (toggle cases)
   applySecondaryLoopToEvaporatorBranches();   // E15/M3
+  evaporatorApplyIsOneUndoStep();             // E18 2F.6, spec 2F test 3 (Apply case)
   heatRegionRoundTrips();
   componentBodyRoundTrips();
   componentDatumCarriesSideLoads();
+  centredImportPortsResolve();  // E18 2B.1, spec 2B test 6(a)
+  portsFollowTheDatum();        // E18 2B.2, spec 2B test 6(b)
+  datumCarriesEveryPlateItem();  // E18 2A.7, F1-2B-01 (ruling 44)
+  datumCarryIsExact();  // E18 2A.7, [F] amendment A6 (1) to (5)
+  loadFaceChangeClearsPorts();  // E18 2B.2, spec 2B test 6(c)
   {
     AppState s;s.engineReady({});
     s.setPlateMesh(std::make_shared<TriangleMesh>(), std::string("publication-test"));

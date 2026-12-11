@@ -13,6 +13,7 @@
 namespace cryostudio {
 
 enum class HeadlessCommand {
+  ListPlateDevices,
   WorkshopSmoke,
   SurfaceSmoke,
   PreviewBenchmark,
@@ -22,6 +23,7 @@ enum class HeadlessCommand {
   SaveRoundTrip,
   PlateE2e,
   Transient,
+  Sweep,  ///< E18 2E.7: --sweep / --sweep-node / --dump-sweep-csv (headless one-input sweep)
   TransientGoldens,
   SlhxValidation,
   CoolantTable,  ///< E15/M0: --check-coolant-table <fluid.json> <out.json>

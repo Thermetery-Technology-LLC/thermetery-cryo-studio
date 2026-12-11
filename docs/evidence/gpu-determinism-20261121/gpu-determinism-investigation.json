@@ -1,0 +1,14 @@
+{
+  "date": "2026-11-21",
+  "device": "RTX 5080",
+  "driver": "621.01",
+  "default_mg": "Repeated coupled runs fail byte identity; observed finite-temperature maximum differences about 3.3e-12 to 3.9e-12 K, same outer counts.",
+  "standalone_chebyshev": "Fails byte identity; observed maximum difference about 5.1e-12 K.",
+  "jacobi_control": "Full targeted parity test passes, repeated and fresh-backend finite fields match exactly.",
+  "fresh_backend": "Still differs under default MG; not confined to retaining one backend.",
+  "identical_input_probe": "Repeated identical ConductionProblem can differ by 1.14e-13 K with identical iteration counts.",
+  "assembly_hashes": "diag, RHS, initial guess and neighbor-table hashes, plus scalar conductance, match for a failing pair; output hashes differ.",
+  "localization": "GPU execution path associated with Chebyshev preconditioning; precise faulty kernel or driver behavior remains unproven.",
+  "changes": "Temporary diagnostics preserved as gpu-determinism-diagnostics.patch, then reverted. No solver fix or tolerance change applied.",
+  "logs": ["gpu-repeat-diagnostic.log", "gpu-repeat-cheb.log", "gpu-repeat-fresh.log", "gpu-identical-input.log", "gpu-repeat-jacobi.log", "gpu-assembled-input.log"]
+}

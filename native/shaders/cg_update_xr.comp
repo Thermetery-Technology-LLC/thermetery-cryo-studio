@@ -2,14 +2,16 @@
 // x += α·p ; r −= α·q   (α = SCAL[3], device-resident). Elementwise, fixed dispatch
 // 1024×256, grid-stride. See CG_KERNELS.md.
 #extension GL_ARB_gpu_shader_fp64 : require
+// All floating-point destinations, including SSBO/shared values, are precise.
+// shader::fp_contract verifies NoContraction on the compiled arithmetic.
 
 layout(local_size_x = 256) in;
 
-layout(std430, binding = 0) buffer XBuf { double X[]; };
-layout(std430, binding = 1) buffer RBuf { double R[]; };
-layout(std430, binding = 3) readonly buffer PBuf { double P[]; };
-layout(std430, binding = 4) readonly buffer QBuf { double Q[]; };
-layout(std430, binding = 9) readonly buffer ScalBuf { double SCAL[]; };
+layout(std430, binding = 0) buffer XBuf { precise double X[]; };
+layout(std430, binding = 1) buffer RBuf { precise double R[]; };
+layout(std430, binding = 3) readonly buffer PBuf { precise double P[]; };
+layout(std430, binding = 4) readonly buffer QBuf { precise double Q[]; };
+layout(std430, binding = 9) readonly buffer ScalBuf { precise double SCAL[]; };
 
 layout(push_constant) uniform PC {
     uint n;
@@ -20,7 +22,7 @@ layout(push_constant) uniform PC {
 
 void main() {
     uint gsize = gl_NumWorkGroups.x * 256u;
-    double alpha = SCAL[3];
+    precise double alpha = SCAL[3];
     for (uint i = gl_GlobalInvocationID.x; i < pc.n; i += gsize) {
         X[i] += alpha * P[i];
         R[i] -= alpha * Q[i];

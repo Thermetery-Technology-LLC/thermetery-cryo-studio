@@ -9,6 +9,7 @@
 // ============================================================================================
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -73,5 +74,30 @@ ResolvePortsResult resolvePorts(const VoxelGrid& grid, const std::vector<uint8_t
                                 const cryo::PortRegion& inlet, const cryo::PortRegion& outlet,
                                 int64_t baseLayers = 0,
                                 std::optional<int64_t> plateTopLayer = std::nullopt);
+
+/// The three port-resolution results, from one call (E18 2B.1).
+struct ResolveChannelPortsResult {
+  /// classifyVoidsSealed output (CELL_SOLID / VOID_OUTSIDE / VOID_INTERNAL per cell).
+  std::vector<uint8_t> cls;
+  /// labelComponents output over `cls`.
+  LabelComponentsResult labeled;
+  /// resolvePorts output (fed channels, mouths, warnings).
+  ResolvePortsResult ports;
+};
+
+/// E18 2B.1 (spec 2B "Coordinate frame"): the one place a solver path resolves channel ports.
+/// Ports are PLATE-LOCAL: stored relative to the plate mesh's bounding-box minimum. The voxel grid
+/// is in the mesh frame, and its origin is NOT that minimum once a body or IHS augment adds layers,
+/// so the caller passes `meshMin` = meshBounds(plate mesh).min, never grid.origin. Each region is
+/// shifted into the mesh frame (a box's min and max, a sphere's centre, by meshMin; the radius is
+/// unchanged), then classifyVoidsSealed, labelComponents and resolvePorts run on it exactly as
+/// before. `addedLayers` and `plateTopLayer` are passed through (resolvePorts' baseLayers, and the
+/// seal and leak-scan upper bound). A mesh whose minimum is (0,0,0) gives byte-identical results
+/// to the unshifted trio, because adding 0.0 leaves every coordinate unchanged.
+ResolveChannelPortsResult resolveChannelPorts(const VoxelGrid& grid, const cryo::PortRegion& inlet,
+                                              const cryo::PortRegion& outlet,
+                                              const std::array<double, 3>& meshMin,
+                                              int64_t addedLayers = 0,
+                                              std::optional<int64_t> plateTopLayer = std::nullopt);
 
 }  // namespace cryo::plate

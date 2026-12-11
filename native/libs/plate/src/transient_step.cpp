@@ -57,6 +57,47 @@ void buildStepLoads(const simprep::PreparedPlate& prep,
   }
 }
 
+StepOutcome solveWaterStep(SinglePhaseCoupleArgs& args, const simprep::PreparedPlate& prep,
+                          const std::vector<const PowerProfile*>& profiles, double tS, double dtS,
+                          const std::shared_ptr<const std::vector<double>>& prevT) {
+  args.dt = dtS;
+  args.prevT = prevT;
+  args.loadFaceMask = prep.loadFaceMask.empty() ? nullptr : &prep.loadFaceMask;
+  args.neumann.clear();
+  args.appliedPower = 0;
+  auto stages = prep.tecTracks;
+  std::size_t stageIndex = 0;
+  for (std::size_t i = 0; i < prep.loadTracks.size(); ++i) {
+    const auto& track = prep.loadTracks[i];
+    const double watts = profiles[i] ? evalProfileLeft(*profiles[i], tS) : track.rect->power;
+    args.appliedPower += watts;
+    // Preparation emits the load and TEC tracks in source order. Retain original rectangle
+    // identity for the contact-temperature series even when labels repeat.
+    if (stageIndex < stages.size() && stages[stageIndex].rect == track.rect) {
+      stages[stageIndex++].Qdie = watts;
+    } else {
+      const double perCell = watts / static_cast<double>(track.cells.size());
+      for (const auto cell : track.cells) args.neumann.push_back({cell, perCell});
+    }
+  }
+  std::optional<TecFold> fold;
+  if (!stages.empty()) fold.emplace(std::move(stages), args.neumann, 1.0);
+  args.tecFold = fold ? &*fold : nullptr;
+  StepOutcome step;
+  step.tS = tS;
+  step.dtS = dtS;
+  step.water = runSinglePhaseChannels(args);
+  args.tecFold = nullptr;
+  args.prevT.reset();
+  step.appliedW = step.water->appliedPower;
+  step.sol = std::move(step.water->sol);
+  if (!step.water->ok) {
+    step.sol.ok = false;
+    if (!step.water->warnings.empty()) step.sol.error = step.water->warnings.back().message;
+  }
+  return step;
+}
+
 StepSolver::StepSolver(const VoxelGrid& grid,
                        std::shared_ptr<const std::vector<std::uint8_t>> solid, double k,
                        double tolerance, int64_t maxIterations, double rhoCp,
@@ -82,12 +123,14 @@ StepOutcome StepSolver::step(const TransientSchedule& schedule,
                              const simprep::PreparedPlate& prep,
                              const std::vector<const PowerProfile*>& trackProfile,
                              int64_t stepIndex,
-                             const std::shared_ptr<const std::vector<double>>& prevT) {
+                             const std::shared_ptr<const std::vector<double>>& prevT,
+                             SinglePhaseCoupleArgs* water) {
   StepOutcome outcome;
   outcome.tS = schedule.timeS[static_cast<std::size_t>(stepIndex - 1)];
   const double previousTime =
       stepIndex >= 2 ? schedule.timeS[static_cast<std::size_t>(stepIndex - 2)] : 0.0;
   outcome.dtS = outcome.tS - previousTime;
+  if (water) return solveWaterStep(*water, prep, trackProfile, outcome.tS, outcome.dtS, prevT);
   buildStepLoads(prep, trackProfile, outcome.tS, problem_.neumann, outcome.appliedW);
   problem_.dt = outcome.dtS;
   problem_.initialT = prevT;  // warm start from Tⁿ

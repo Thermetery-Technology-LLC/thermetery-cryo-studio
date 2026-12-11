@@ -28,10 +28,12 @@ configure_file(
 
 add_executable(cryostudio
   main.cpp
+  build_info.cpp
   builder_layout_cli.cpp
   cli_options.cpp
   crash_handler.cpp
   credits.cpp
+  document_session.cpp
   cycle_cli.cpp
   headless_app_source.cpp
   headless_dispatch.cpp
@@ -40,6 +42,14 @@ add_executable(cryostudio
   plate_import.cpp
   plate_cli_json.cpp
   plate_e2e_cli.cpp
+  export_stamp.cpp
+  export_tables.cpp
+  export_field_vtk.cpp
+  png_write.cpp
+  export_write.cpp   # E17 1C.7: the atomic write of every export file
+  submission_fingerprint.cpp
+  run_fingerprint.cpp
+  run_history_session.cpp
   transient_cli.cpp
   transient_pool_context.cpp
   slhx_check_cli.cpp
@@ -54,8 +64,13 @@ add_executable(cryostudio
   save_roundtrip_cli.cpp
   win32_dialog.cpp
   ui/top_bar.cpp
+  ui/export_menu_model.cpp
   ui/status_bar.cpp
   ui/results_view.cpp
+  ui/run_history_panel.cpp
+  ui/run_history_panel_model.cpp
+  ui/sweep_panel.cpp
+  ui/sweep_panel_model.cpp
   ui/ph_diagram.cpp
   ui/builder/part_icons.cpp
   ui/builder/builder_view_model.cpp
@@ -67,12 +82,17 @@ add_executable(cryostudio
   ui/platelab/results_panel_model.cpp
   ui/platelab/plate_lab_view_model.cpp
   ui/platelab/plate_panel_widgets.cpp
+  ui/platelab/plate_model_tree.cpp
   ui/platelab/geometry_panel.cpp
   ui/platelab/controls_panel.cpp
   ui/platelab/results_panel.cpp
   ui/platelab/loadmap_editor.cpp
   ui/platelab/plate_viewport_model.cpp
   ui/platelab/plate_viewport.cpp
+  ui/platelab/plate_camera_controls.cpp
+  ui/platelab/die_handle_model.cpp
+  ui/platelab/die_handle_overlay.cpp
+  ui/platelab/plate_frame_selection.cpp
   ui/platelab/viewport_edit_model.cpp
   ui/platelab/ruler_model.cpp
   ui/platelab/ruler_overlay.cpp
@@ -80,6 +100,7 @@ add_executable(cryostudio
   ui/platelab/slice_heightfield.cpp
   ui/platelab/streamlines.cpp
   ui/platelab/cad_plan.cpp
+  ui/platelab/port_placement_model.cpp
   ui/transient/transient_view_model.cpp
   ui/transient/transient_results_model.cpp
   ui/transient/tj_chart_model.cpp
@@ -91,13 +112,17 @@ add_executable(cryostudio
   ui/transient/transient_view.cpp
   ui/ui_font.cpp
   ui/view_registry.cpp
+  ui/help_links.cpp
   ui/workshop/tube_inspector_model.cpp
   ui/workshop/workshop_panel_widgets.cpp
   ui/workshop/tube_inspector.cpp
   ui/workshop/workshop_view.cpp
   workshop_renderer.cpp
+  vk_buffers.cpp
   workshop_cli.cpp
   workshop_command.cpp
+  sweep_runner.cpp
+  sweep_cli.cpp
   window_async_controller.cpp
   window_frame_renderer.cpp
   window_startup.cpp
@@ -109,6 +134,7 @@ add_executable(cryostudio
 # E13/P2 (WP-A0): lane files, EXISTS-guarded so each lane drops files without editing this list
 # (the libs/app skeleton idiom). loop_panel_model is ImGui-free (its own ctest below).
 foreach(_p2 ui/platelab/loop_panel_model.cpp ui/platelab/loop_panel.cpp
+            ui/platelab/coolant_fluid_editor_model.cpp
             ui/platelab/pick3d_model.cpp ui/platelab/region_editor_model.cpp)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_p2}")
     target_sources(cryostudio PRIVATE "${_p2}")
@@ -126,6 +152,14 @@ set_source_files_properties(ui/platelab/region_editor_model.cpp PROPERTIES
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_loop_stub.cpp")
   target_sources(cryostudio PRIVATE plate_loop_stub.cpp)
 endif()
+
+# E17 1C.1 (D-E17-7): the compiled build identity. native/CMakeLists.txt computes CRYO_GIT_SHA and
+# the CRYO_APP_VERSION cache variable before this directory; they are defined on build_info.cpp
+# only (a source property of this directory), so every target here that compiles it — cryostudio
+# and the export_stamp test — gets the same identity without recompiling the rest of the app
+# when the commit changes.
+set_source_files_properties(build_info.cpp PROPERTIES COMPILE_DEFINITIONS
+  "CRYO_APP_VERSION=\"${CRYO_APP_VERSION}\";CRYO_GIT_SHA=\"${CRYO_GIT_SHA}\"")
 
 # Win32 native file dialogs (IFileOpenDialog / IFileSaveDialog) need the COM + shell libraries.
 if(WIN32)
@@ -178,6 +212,11 @@ if(CRYO_BUILD_TESTS AND CRYO_BUILD_COOLPROP)
   target_include_directories(cryostudio PRIVATE "${CMAKE_SOURCE_DIR}/tests/support")
   target_compile_definitions(cryostudio PRIVATE CRYO_HAVE_TEST_SUPPORT)
 endif()
+
+# E17 1C.6: the vendored stb_image_write (png_write.cpp is its one implementation unit). A SYSTEM
+# include directory keeps the vendored header's warnings out of the strict set below (the
+# cryo_props idiom for CoolProp's headers); png_write.cpp's own code stays under -Werror.
+target_include_directories(cryostudio SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/stb")
 
 cryo_target_warnings(cryostudio)   # -Wall -Wextra -Werror  (our code, strict)
 cryo_fp_strict(cryostudio)         # -ffp-contract=off / /fp:precise (determinism policy)
@@ -283,6 +322,28 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::plate_viewport_model" COMMAND cryostudio_plate_viewport_model_test)
   set_tests_properties("cryostudio::plate_viewport_model" PROPERTIES LABELS "cpu;app")
 
+  add_executable(cryostudio_plate_frame_selection_test
+    tests/plate_frame_selection_test.cpp
+    ui/platelab/plate_frame_selection.cpp
+    ui/platelab/die_handle_model.cpp
+    ui/platelab/viewport_edit_model.cpp)
+  target_include_directories(cryostudio_plate_frame_selection_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_plate_frame_selection_test PRIVATE cryo_plate cryo_app)
+  cryo_target_warnings(cryostudio_plate_frame_selection_test)
+  cryo_fp_strict(cryostudio_plate_frame_selection_test)
+  add_test(NAME "cryostudio::plate_frame_selection" COMMAND cryostudio_plate_frame_selection_test)
+  set_tests_properties("cryostudio::plate_frame_selection" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_plate_camera_controls_test
+    tests/plate_camera_controls_test.cpp ui/platelab/plate_camera_controls.cpp
+    ui/platelab/plate_viewport_model.cpp render3d.cpp)
+  target_include_directories(cryostudio_plate_camera_controls_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_plate_camera_controls_test PRIVATE cryo_app cryo_plate imgui)
+  cryo_target_warnings(cryostudio_plate_camera_controls_test)
+  cryo_fp_strict(cryostudio_plate_camera_controls_test)
+  add_test(NAME "cryostudio::plate_camera_controls" COMMAND cryostudio_plate_camera_controls_test)
+  set_tests_properties("cryostudio::plate_camera_controls" PROPERTIES LABELS "cpu;app")
+
   # D-V4-9 mechanism guard (0.4.2 review MINOR-1): the nearest-sampler AddCallback pair probed on
   # a real context-free ImDrawList — links imgui core (no device, no window, no backend init).
   add_executable(cryostudio_viewport_image_draw_test
@@ -342,12 +403,13 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "gpu::plate_preview_residency" COMMAND cryostudio --plate-preview-benchmark)
   set_tests_properties("gpu::plate_preview_residency" PROPERTIES LABELS "gpu;app" SKIP_RETURN_CODE 125 TIMEOUT 180)
 
-  # Section-slice + streamlines CROSS-ENGINE byte-parity gate, NATIVE half (section-slice review
-  # math MINOR-3 / ui MINOR-2): rebuilds the shared fixture generated from the web modules
-  # (src/ui/platelab/sliceStreamlines.parity.json — the same file
-  # sliceStreamlines.parity.test.ts verifies) and exact-compares every extracted slice value,
-  # world coordinate, range, and streamline vertex. The contactMaterials.parity.json pattern
-  # applied to the mirrored platelab presentation math.
+  # Section-slice + streamlines exact-value gate (section-slice review math MINOR-3 / ui MINOR-2):
+  # rebuilds the grid of the native-owned reference native/tests/fixtures/sliceStreamlines.json
+  # and exact-compares every extracted slice value, world coordinate, range, and streamline
+  # vertex. The numbers were first generated from the web modules; E17 W2 copied the file from
+  # the frozen web fixture on 2026-11-24, and a deliberate change to the native slice or
+  # streamline mathematics re-baselines the native copy. Nothing here reads src/. The ctest
+  # keeps its historical name.
   add_executable(cryostudio_slice_streamlines_parity_test
     tests/slice_streamlines_parity_test.cpp
     ui/platelab/plate_viewport_model.cpp
@@ -361,7 +423,7 @@ if(CRYO_BUILD_TESTS)
            COMMAND cryostudio_slice_streamlines_parity_test)
   set_tests_properties("cryostudio::slice_streamlines_parity" PROPERTIES
     LABELS "cpu;app"
-    ENVIRONMENT "CRYO_SLICE_PARITY_FIXTURE=${CMAKE_SOURCE_DIR}/../src/ui/platelab/sliceStreamlines.parity.json")
+    ENVIRONMENT "CRYO_SLICE_PARITY_FIXTURE=${CRYO_NATIVE_FIXTURES_DIR}/sliceStreamlines.json")
 
   # E7ζ Plate-Lab CAD viz: buildCadPlan selection parity + the shared orbit camera (below-plate
   # view) + the translucent CAD raster (pre-solve preview / post-solve overlay). Links cryo_plate
@@ -385,16 +447,35 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::ruler_model" COMMAND cryostudio_ruler_model_test)
   set_tests_properties("cryostudio::ruler_model" PROPERTIES LABELS "cpu;app")
 
+  add_executable(cryostudio_die_handle_model_test
+    tests/die_handle_model_test.cpp ui/platelab/die_handle_model.cpp)
+  target_include_directories(cryostudio_die_handle_model_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_die_handle_model_test PRIVATE cryo_plate)
+  cryo_target_warnings(cryostudio_die_handle_model_test)
+  cryo_fp_strict(cryostudio_die_handle_model_test)
+  add_test(NAME "cryostudio::die_handle_model" COMMAND cryostudio_die_handle_model_test)
+  set_tests_properties("cryostudio::die_handle_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_die_handle_overlay_test
+    tests/die_handle_overlay_test.cpp ui/platelab/die_handle_overlay.cpp
+    ui/platelab/die_handle_model.cpp render3d.cpp)
+  target_include_directories(cryostudio_die_handle_overlay_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_die_handle_overlay_test PRIVATE cryo_plate cryo_app imgui)
+  cryo_target_warnings(cryostudio_die_handle_overlay_test)
+  cryo_fp_strict(cryostudio_die_handle_overlay_test)
+  add_test(NAME "cryostudio::die_handle_overlay" COMMAND cryostudio_die_handle_overlay_test)
+  set_tests_properties("cryostudio::die_handle_overlay" PROPERTIES LABELS "cpu;app")
+
   add_executable(cryostudio_viewport_edit_model_test
-    tests/viewport_edit_model_test.cpp ui/platelab/viewport_edit_model.cpp)
+    tests/viewport_edit_model_test.cpp ui/platelab/viewport_edit_model.cpp ui/platelab/die_handle_model.cpp)
   target_include_directories(cryostudio_viewport_edit_model_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_viewport_edit_model_test PRIVATE cryo_core)
+  target_link_libraries(cryostudio_viewport_edit_model_test PRIVATE cryo_plate)
   cryo_target_warnings(cryostudio_viewport_edit_model_test)
   cryo_fp_strict(cryostudio_viewport_edit_model_test)
   add_test(NAME "cryostudio::viewport_edit_model" COMMAND cryostudio_viewport_edit_model_test)
   set_tests_properties("cryostudio::viewport_edit_model" PROPERTIES LABELS "cpu;app")
 
-  add_executable(cryostudio_plate_import_test tests/plate_import_test.cpp plate_import.cpp)
+  add_executable(cryostudio_plate_import_test tests/plate_import_test.cpp plate_import.cpp export_write.cpp)
   target_include_directories(cryostudio_plate_import_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(cryostudio_plate_import_test PRIVATE cryo_app cryo_plate cryo_test_support nlohmann_json)
   cryo_target_warnings(cryostudio_plate_import_test)
@@ -440,6 +521,21 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::region_editor_model" COMMAND cryostudio_region_editor_model_test)
   set_tests_properties("cryostudio::region_editor_model" PROPERTIES LABELS "cpu;app")
 
+  # E18 2B: the port tools' model (refusals, commit, the store write through the document
+  # transaction, the wireframe). ImGui-free; the CAD plan and pick sources come along so the IHS
+  # and probe cases run through the real pick, and cryo_plate supplies generateWaterblockMesh.
+  add_executable(cryostudio_port_placement_model_test
+    tests/port_placement_model_test.cpp ui/platelab/port_placement_model.cpp
+    ui/platelab/region_editor_model.cpp ui/platelab/pick3d_model.cpp ui/platelab/cad_plan.cpp
+    render3d.cpp)
+  target_include_directories(cryostudio_port_placement_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")
+  target_link_libraries(cryostudio_port_placement_model_test PRIVATE cryo_plate cryo_app)
+  cryo_target_warnings(cryostudio_port_placement_model_test)
+  cryo_fp_strict(cryostudio_port_placement_model_test)
+  add_test(NAME "cryostudio::port_placement_model" COMMAND cryostudio_port_placement_model_test)
+  set_tests_properties("cryostudio::port_placement_model" PROPERTIES LABELS "cpu;app")
+
   target_include_directories(cryostudio_number_field_model_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(cryostudio_number_field_model_test PRIVATE cryo_app)
@@ -462,16 +558,48 @@ if(CRYO_BUILD_TESTS)
   # E13/P2 (D-E13-17, WP-D): the Loop card's pure model (topology label, inlet readout, cost
   # note, results presentation) — ImGui-free, links cryo_app only. EXISTS-guarded (WP-A0 slot).
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/loop_panel_model_test.cpp")
+    # E18 2F.6: presentEvaporatorApplyStatus reuses presentPlateApplyStatus for a refusal, so the
+    # results presenter (and the plate_panel_model it single-sources its bath title from, with
+    # cryo_plate and libs/plate/src, the results_panel_model_test link line) is linked here too.
     add_executable(cryostudio_loop_panel_model_test
       tests/loop_panel_model_test.cpp
-      ui/platelab/loop_panel_model.cpp)
+      ui/platelab/loop_panel_model.cpp
+      # E18 2F.8: loopFieldShownText formats with the plate field's formatNumberFieldValue.
+      ui/platelab/number_field_model.cpp
+      ui/platelab/results_panel_model.cpp
+      ui/platelab/plate_panel_model.cpp)
+    # E18 2F.2: the chiller-loop panel adds cryo_coolant (coolantLibrary(), CoolProp-free) and
+    # cryo_core's private src headers (coolant_fluid_json / secondary_loop_json: the setters
+    # refuse a value the design-file parser would drop; test 6 reads the CLI fixture).
     target_include_directories(cryostudio_loop_panel_model_test PRIVATE
-      "${CMAKE_CURRENT_SOURCE_DIR}")
-    target_link_libraries(cryostudio_loop_panel_model_test PRIVATE cryo_app)
+      "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/core/src"
+      "${CMAKE_SOURCE_DIR}/libs/plate/src")
+    target_link_libraries(cryostudio_loop_panel_model_test PRIVATE cryo_plate cryo_app cryo_coolant)
+    target_compile_definitions(cryostudio_loop_panel_model_test PRIVATE
+      "CRYO_LOOP_SETPOINT_FIXTURE=\"${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e15-loop-secondary-setpoint.design.json\"")
     cryo_target_warnings(cryostudio_loop_panel_model_test)
     cryo_fp_strict(cryostudio_loop_panel_model_test)
     add_test(NAME "cryostudio::loop_panel_model" COMMAND cryostudio_loop_panel_model_test)
     set_tests_properties("cryostudio::loop_panel_model" PROPERTIES LABELS "cpu;app")
+  endif()
+
+  # E18 2F.4 (spec 2F, acceptance test 7): the custom-fluid editor's pure model (draft, verdict,
+  # ceiling, commit). CoolProp-free: cryo_coolant's buildCustomCoolantTable/customCoolantCeiling
+  # and cryo_core's private coolant_fluid_json.hpp (header-only). EXISTS-guarded (WP-A0 slot).
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/coolant_fluid_editor_model_test.cpp")
+    add_executable(cryostudio_coolant_fluid_editor_model_test
+      tests/coolant_fluid_editor_model_test.cpp
+      ui/platelab/coolant_fluid_editor_model.cpp)
+    target_include_directories(cryostudio_coolant_fluid_editor_model_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/core/src")
+    target_link_libraries(cryostudio_coolant_fluid_editor_model_test PRIVATE cryo_app cryo_coolant)
+    target_compile_definitions(cryostudio_coolant_fluid_editor_model_test PRIVATE
+      "CRYO_COOLANT_CUSTOM_CONST_FIXTURE=\"${CMAKE_SOURCE_DIR}/tests/fixtures/coolant-custom-const.fluid.json\"")
+    cryo_target_warnings(cryostudio_coolant_fluid_editor_model_test)
+    cryo_fp_strict(cryostudio_coolant_fluid_editor_model_test)
+    add_test(NAME "cryostudio::coolant_fluid_editor_model"
+             COMMAND cryostudio_coolant_fluid_editor_model_test)
+    set_tests_properties("cryostudio::coolant_fluid_editor_model" PROPERTIES LABELS "cpu;app")
   endif()
 
   add_executable(cryostudio_results_panel_model_test
@@ -523,7 +651,7 @@ if(CRYO_BUILD_TESTS)
     ui/transient/transient_view_model.cpp)
   target_include_directories(cryostudio_transient_view_model_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_transient_view_model_test PRIVATE cryo_app)
+  target_link_libraries(cryostudio_transient_view_model_test PRIVATE cryo_app cryo_plate)  # E19: hostMemoryStageARefusal
   cryo_target_warnings(cryostudio_transient_view_model_test)
   cryo_fp_strict(cryostudio_transient_view_model_test)
   add_test(NAME "cryostudio::transient_view_model" COMMAND cryostudio_transient_view_model_test)
@@ -534,7 +662,7 @@ if(CRYO_BUILD_TESTS)
     ui/transient/transient_results_model.cpp)
   target_include_directories(cryostudio_transient_results_model_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_transient_results_model_test PRIVATE cryo_app)
+  target_link_libraries(cryostudio_transient_results_model_test PRIVATE cryo_app cryo_plate)  # E17 1C.2: transientCsvColumns reads TransientResult
   cryo_target_warnings(cryostudio_transient_results_model_test)
   cryo_fp_strict(cryostudio_transient_results_model_test)
   add_test(NAME "cryostudio::transient_results_model" COMMAND cryostudio_transient_results_model_test)
@@ -594,9 +722,15 @@ if(CRYO_BUILD_TESTS)
 
   add_executable(cryostudio_window_async_controller_test
     tests/window_async_controller_test.cpp
-    window_async_controller.cpp)
+    window_async_controller.cpp
+    sweep_runner.cpp             # E18 2E.5: the controller owns the live sweep
+    export_stamp.cpp             # E18 2E.5: a sweep point keeps engineStamp(result), not the result
+    build_info.cpp               # the identity definitions export_stamp.cpp calls
+    submission_fingerprint.cpp   # E17 1C.1: the run ledger fingerprints at admission
+    plate_cli_json.cpp)
   target_include_directories(cryostudio_window_async_controller_test PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}")
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
   target_link_libraries(cryostudio_window_async_controller_test PRIVATE cryo_app cryo_plate)
   cryo_target_warnings(cryostudio_window_async_controller_test)
   cryo_fp_strict(cryostudio_window_async_controller_test)
@@ -604,13 +738,47 @@ if(CRYO_BUILD_TESTS)
            COMMAND cryostudio_window_async_controller_test)
   set_tests_properties("cryostudio::window_async_controller" PROPERTIES LABELS "cpu;app")
 
+  # E18 2E.5 (spec 2E test 5): sweep patches equal the manual edit, applicability and spacing.
+  # plate_cli_json for canonicalPlateInputJson, libs/core/src for to_json(SystemSpec),
+  # export_stamp + build_info for the engineStamp a completed point keeps, and cryo_test_support
+  # for the validation/designs fixtures.
+  add_executable(cryostudio_sweep_runner_test
+    tests/sweep_runner_test.cpp
+    sweep_runner.cpp
+    export_stamp.cpp
+    build_info.cpp
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_sweep_runner_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_sweep_runner_test PRIVATE cryo_app cryo_plate
+                        cryo_test_support nlohmann_json)
+  cryo_target_warnings(cryostudio_sweep_runner_test)
+  cryo_fp_strict(cryostudio_sweep_runner_test)
+  add_test(NAME "cryostudio::sweep_runner" COMMAND cryostudio_sweep_runner_test)
+  set_tests_properties("cryostudio::sweep_runner" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+  # E18 [F] ruling 38 (a) to (c): the headless sweep's poll bound, the --run-plate gate's three
+  # conditions and the one verdict its per-point line and summary share (header-only pieces of
+  # sweep_cli.hpp; no worker runs).
+  add_executable(cryostudio_sweep_cli_test tests/sweep_cli_test.cpp)
+  target_include_directories(cryostudio_sweep_cli_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_sweep_cli_test PRIVATE cryo_app cryo_plate)
+  cryo_target_warnings(cryostudio_sweep_cli_test)
+  cryo_fp_strict(cryostudio_sweep_cli_test)
+  add_test(NAME "cryostudio::sweep_cli" COMMAND cryostudio_sweep_cli_test)
+  set_tests_properties("cryostudio::sweep_cli" PROPERTIES LABELS "cpu;app")
+
   add_executable(cryostudio_window_view_transition_test
     tests/window_view_transition_test.cpp
+    ui/top_bar.cpp
     ui/view_registry.cpp
     window_view_transition.cpp)
   target_include_directories(cryostudio_window_view_transition_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_window_view_transition_test PRIVATE cryo_app)
+  target_link_libraries(cryostudio_window_view_transition_test PRIVATE cryo_app imgui)
   cryo_target_warnings(cryostudio_window_view_transition_test)
   cryo_fp_strict(cryostudio_window_view_transition_test)
   add_test(NAME "cryostudio::window_view_transition"
@@ -635,10 +803,124 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::window_startup" COMMAND cryostudio_window_startup_test)
   set_tests_properties("cryostudio::window_startup" PROPERTIES LABELS "cpu;app")
 
+  # E17 1A.2–4: ImGui-free document policy, recent files, autosave and recovery (spec 1A tests 6,
+  # 7 and 8). E17 1A.4: window_startup, plate_import and export_write are linked so test 8
+  # recovers a real design with its imported mesh (validation/designs/cpu-evap-import.design.json
+  # with validation/meshes/cpu-evap.stl) and logs the serializeDesignCopy timing on it; cryo_plate
+  # brings the STL import and, through cryo_conduction, the thread library the writer needs.
+  add_executable(cryostudio_document_session_test
+    tests/document_session_test.cpp
+    document_session.cpp
+    window_startup.cpp
+    plate_import.cpp
+    export_write.cpp)
+  target_include_directories(cryostudio_document_session_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_document_session_test PRIVATE cryo_app cryo_plate nlohmann_json)
+  cryo_target_warnings(cryostudio_document_session_test)
+  cryo_fp_strict(cryostudio_document_session_test)
+  add_test(NAME "cryostudio::document_session" COMMAND cryostudio_document_session_test)
+  set_tests_properties("cryostudio::document_session" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+  # E17 1A.10 ([F] ruling 66): the crash dump holds no design data. The dump type and the
+  # reading of a minidump's bytes are checked on every platform; on Windows the executable is
+  # also its own crashing child and searches the dumps it leaves (other platforms report those
+  # cases as skipped).
+  add_executable(cryostudio_crash_dump_test
+    tests/crash_dump_test.cpp
+    crash_handler.cpp
+    minidump_reader.cpp)
+  target_include_directories(cryostudio_crash_dump_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  cryo_target_warnings(cryostudio_crash_dump_test)
+  cryo_fp_strict(cryostudio_crash_dump_test)
+  add_test(NAME "cryostudio::crash_dump" COMMAND cryostudio_crash_dump_test)
+  set_tests_properties("cryostudio::crash_dump" PROPERTIES LABELS "cpu;app")
+
+  # E18 2E.3: the run history session and its 1A hook handlers (spec 2E test 7). The controller
+  # and what it compiles are here for the sweep that beforeDocumentReplace cancels.
+  add_executable(cryostudio_run_history_session_test
+    tests/run_history_session_test.cpp
+    run_history_session.cpp
+    document_session.cpp
+    window_async_controller.cpp
+    sweep_runner.cpp
+    export_stamp.cpp
+    build_info.cpp
+    submission_fingerprint.cpp
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_run_history_session_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_run_history_session_test PRIVATE cryo_app cryo_plate
+    nlohmann_json)
+  cryo_target_warnings(cryostudio_run_history_session_test)
+  cryo_fp_strict(cryostudio_run_history_session_test)
+  add_test(NAME "cryostudio::run_history_session" COMMAND cryostudio_run_history_session_test)
+  set_tests_properties("cryostudio::run_history_session" PROPERTIES LABELS "cpu;app")
+
+  # E18 2E.4: the run-history panel model (rows, chips, deltas and units, stale cause, actions).
+  # Statuses come from run_fingerprint over real fixtures, so it links what that test links.
+  add_executable(cryostudio_run_history_panel_model_test
+    tests/run_history_panel_model_test.cpp
+    ui/run_history_panel_model.cpp
+    run_history_session.cpp
+    document_session.cpp
+    run_fingerprint.cpp
+    window_async_controller.cpp
+    sweep_runner.cpp
+    export_stamp.cpp
+    build_info.cpp
+    submission_fingerprint.cpp
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_run_history_panel_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_run_history_panel_model_test PRIVATE cryo_app cryo_plate
+                        cryo_test_support nlohmann_json)
+  cryo_target_warnings(cryostudio_run_history_panel_model_test)
+  cryo_fp_strict(cryostudio_run_history_panel_model_test)
+  add_test(NAME "cryostudio::run_history_panel_model"
+           COMMAND cryostudio_run_history_panel_model_test)
+  set_tests_properties("cryostudio::run_history_panel_model" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+  # E18 2E.6: the Sweep window's model (form validity and units, applicability through
+  # sweep_runner's refusals, Run's void-check text through beginSweep, status and Cancel wording,
+  # table, plot and the screen-unit CSV with 1C's stamp). The controller is linked for beginSweep.
+  add_executable(cryostudio_sweep_panel_model_test
+    tests/sweep_panel_model_test.cpp
+    ui/sweep_panel_model.cpp
+    ui/run_history_panel_model.cpp
+    ui/transient/tj_chart_model.cpp
+    run_history_session.cpp
+    document_session.cpp
+    run_fingerprint.cpp
+    window_async_controller.cpp
+    sweep_runner.cpp
+    export_stamp.cpp
+    build_info.cpp
+    submission_fingerprint.cpp
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_sweep_panel_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_sweep_panel_model_test PRIVATE cryo_app cryo_plate
+                        cryo_test_support nlohmann_json)
+  cryo_target_warnings(cryostudio_sweep_panel_model_test)
+  cryo_fp_strict(cryostudio_sweep_panel_model_test)
+  add_test(NAME "cryostudio::sweep_panel_model" COMMAND cryostudio_sweep_panel_model_test)
+  set_tests_properties("cryostudio::sweep_panel_model" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
   add_executable(cryostudio_window_staging_test
     tests/window_staging_test.cpp
     window_staging.cpp
     window_startup.cpp
+    export_write.cpp
     plate_import.cpp)
   target_include_directories(cryostudio_window_staging_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -659,6 +941,175 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_plate_cli_json_test)
   add_test(NAME "cryostudio::plate_cli_json" COMMAND cryostudio_plate_cli_json_test)
   set_tests_properties("cryostudio::plate_cli_json" PROPERTIES LABELS "cpu;app")
+
+  # E17 1C.1: the export stamp — FNV vectors, the submission envelope hash, MeshEncoding, mesh
+  # descriptors, the compiled build identity (build_info.cpp carries the two definitions), the
+  # engineStamp/ResultProvenance member-count pin and knownEngineVersions. cryo_plate brings the
+  # libs/plate and (PUBLIC) libs/cycle headers the version constants live in.
+  add_executable(cryostudio_export_stamp_test
+    tests/export_stamp_test.cpp
+    export_stamp.cpp
+    build_info.cpp
+    submission_fingerprint.cpp
+    run_fingerprint.cpp          # E18 2E.2: plate and cycle inputs_current by fingerprint
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_export_stamp_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_export_stamp_test PRIVATE cryo_app cryo_plate)
+  cryo_target_warnings(cryostudio_export_stamp_test)
+  cryo_fp_strict(cryostudio_export_stamp_test)
+  add_test(NAME "cryostudio::export_stamp" COMMAND cryostudio_export_stamp_test)
+  set_tests_properties("cryostudio::export_stamp" PROPERTIES LABELS "cpu;app")
+
+  # E17 1D.2 (spec 1D test 1): the Help table, target resolution, the release name and the About
+  # release line, plus what openExternal may open (planOpenExternal, pure) and the Linux act run
+  # with a recording script instead of xdg-open. help_links.cpp and win32_dialog.cpp are the real
+  # sources; build_info.cpp carries the version definitions (1C.1) so releaseLine() compiles here.
+  # argv[1] is the repository root for the docs/user and .github/ISSUE_TEMPLATE checks.
+  add_executable(cryostudio_help_docs_test
+    tests/help_docs_test.cpp
+    ui/help_links.cpp
+    win32_dialog.cpp
+    build_info.cpp)
+  target_include_directories(cryostudio_help_docs_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_help_docs_test PRIVATE cryo_test_support nlohmann_json)
+  if(WIN32)
+    target_link_libraries(cryostudio_help_docs_test PRIVATE ole32 uuid shell32)
+  endif()
+  cryo_target_warnings(cryostudio_help_docs_test)
+  cryo_fp_strict(cryostudio_help_docs_test)
+  add_test(NAME "cryostudio::help_docs" COMMAND cryostudio_help_docs_test "${CMAKE_SOURCE_DIR}/..")
+  set_tests_properties("cryostudio::help_docs" PROPERTIES LABELS "cpu;app")
+
+  # Source check of ui/platelab/controls_panel.cpp (argv[1]): the voxel-size field is unbounded and
+  # keeps its error message, and the From-cycle jet-drive entry is wired to the policy. The panel
+  # is an ImGui renderer no headless test can drive; these checks replaced two web-side reads of
+  # the same file on 2026-11-24 (web freeze step W2).
+  add_executable(cryostudio_controls_panel_wiring_test tests/controls_panel_wiring_test.cpp)
+  target_link_libraries(cryostudio_controls_panel_wiring_test PRIVATE cryo_test_support)
+  cryo_target_warnings(cryostudio_controls_panel_wiring_test)
+  cryo_fp_strict(cryostudio_controls_panel_wiring_test)
+  add_test(NAME "cryostudio::controls_panel_wiring"
+           COMMAND cryostudio_controls_panel_wiring_test
+                   "${CMAKE_CURRENT_SOURCE_DIR}/ui/platelab/controls_panel.cpp")
+  set_tests_properties("cryostudio::controls_panel_wiring" PROPERTIES LABELS "cpu;app")
+
+  # E18 2E.2 (spec 2E test 4): the current-state fingerprint equals the ledger fingerprint of the
+  # beginPlateRun token on three fixtures, moves with the inputs it covers, and agrees with
+  # inputs_current after undo and redo; the engine-updated check. The controller (and the sweep
+  # runner and export stamp it links) supplies the ledger; cryo_test_support the fixtures.
+  add_executable(cryostudio_run_fingerprint_test
+    tests/run_fingerprint_test.cpp
+    run_fingerprint.cpp
+    window_async_controller.cpp
+    sweep_runner.cpp
+    export_stamp.cpp
+    build_info.cpp
+    submission_fingerprint.cpp
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_run_fingerprint_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_run_fingerprint_test PRIVATE cryo_app cryo_plate
+                        cryo_test_support nlohmann_json)
+  cryo_target_warnings(cryostudio_run_fingerprint_test)
+  cryo_fp_strict(cryostudio_run_fingerprint_test)
+  add_test(NAME "cryostudio::run_fingerprint" COMMAND cryostudio_run_fingerprint_test)
+  set_tests_properties("cryostudio::run_fingerprint" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+  # E17 1C.2 (test 5): the five File > Export CSV builders. Copies the results_panel_model target
+  # (the panel's sensible-phase helper and bath title live in results_panel_model.cpp and
+  # plate_panel_model.cpp; cryo_plate/cryo_coolant for their headers and symbols) plus the stamp
+  # the builders write: export_stamp.cpp calls build_info(), whose two definitions are the source
+  # property above, so build_info.cpp is compiled here too. E17 1C.5 adds the File > Export
+  # view-model (ui/export_menu_model.cpp: items, enable rules, tooltips, default names and the
+  # cycle and plate stamps) and its checks, a block at the end of the test; the model reads an
+  # AppState (cryo_app) and the stamp sources above, and nothing from ImGui or the window.
+  # E18 2E.2b: exportStampFor reads the fingerprint rule, so run_fingerprint.cpp and what it
+  # hashes with (submission_fingerprint.cpp, plate_cli_json.cpp; libs/core/src for the JSON
+  # adapters) are compiled here, as in the export_stamp target.
+  add_executable(cryostudio_export_tables_test
+    tests/export_tables_test.cpp
+    export_tables.cpp
+    export_stamp.cpp
+    build_info.cpp
+    run_fingerprint.cpp
+    submission_fingerprint.cpp
+    plate_cli_json.cpp
+    ui/export_menu_model.cpp
+    ui/platelab/results_panel_model.cpp
+    ui/platelab/plate_panel_model.cpp)
+  target_include_directories(cryostudio_export_tables_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_export_tables_test PRIVATE cryo_app cryo_plate cryo_coolant)
+  cryo_target_warnings(cryostudio_export_tables_test)
+  cryo_fp_strict(cryostudio_export_tables_test)
+  add_test(NAME "cryostudio::export_tables" COMMAND cryostudio_export_tables_test)
+  set_tests_properties("cryostudio::export_tables" PROPERTIES LABELS "cpu;app")
+
+  # E17 1C.4 (test 7): the legacy-VTK field writer. Pure (result + stamp in, bytes out), so no
+  # solver and no CoolProp: it reads two stamp fields (inputHash, and since 1C.5 inputsCurrent, which
+  # adds a token to the title of a stale result) and releaseLine(), hence export_stamp.cpp and
+  # build_info.cpp (the identity definitions) as in the export_stamp target. cryo_app brings
+  # cryo/app/units.hpp (toC); cryo_plate the types and version headers.
+  add_executable(cryostudio_export_field_vtk_test
+    tests/export_field_vtk_test.cpp
+    export_field_vtk.cpp
+    export_stamp.cpp
+    build_info.cpp)
+  target_include_directories(cryostudio_export_field_vtk_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_export_field_vtk_test PRIVATE cryo_app cryo_plate)
+  cryo_target_warnings(cryostudio_export_field_vtk_test)
+  cryo_fp_strict(cryostudio_export_field_vtk_test)
+  add_test(NAME "cryostudio::export_field_vtk" COMMAND cryostudio_export_field_vtk_test)
+  set_tests_properties("cryostudio::export_field_vtk" PROPERTIES LABELS "cpu;app")
+
+  # E17 1C.7 (review finding X2): the atomic export write (export_write.cpp over libs/app's
+  # writeProjectFileAtomic): a missing directory, an overwrite, and two failing overwrites that
+  # must keep the earlier bytes and leave no temporary file.
+  add_executable(cryostudio_export_write_test
+    tests/export_write_test.cpp
+    export_write.cpp)
+  target_include_directories(cryostudio_export_write_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_export_write_test PRIVATE cryo_app)
+  cryo_target_warnings(cryostudio_export_write_test)
+  cryo_fp_strict(cryostudio_export_write_test)
+  add_test(NAME "cryostudio::export_write" COMMAND cryostudio_export_write_test)
+  set_tests_properties("cryostudio::export_write" PROPERTIES LABELS "cpu;app")
+
+  # E17 1C.7 (review note X5): the POSIX save dialog's zenity argv and default-extension rule.
+  add_executable(cryostudio_file_dialog_test
+    tests/file_dialog_test.cpp
+    win32_dialog.cpp)
+  target_include_directories(cryostudio_file_dialog_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  if(WIN32)
+    target_link_libraries(cryostudio_file_dialog_test PRIVATE ole32 uuid shell32)
+  endif()
+  cryo_target_warnings(cryostudio_file_dialog_test)
+  cryo_fp_strict(cryostudio_file_dialog_test)
+  add_test(NAME "cryostudio::file_dialog" COMMAND cryostudio_file_dialog_test)
+  set_tests_properties("cryostudio::file_dialog" PROPERTIES LABELS "cpu;app")
+
+  # E17 1C.6 (test 8): the PNG crop and encode on synthetic swapchain buffers, every format
+  # cropToRgb reads, decoded by the test's own inflate and pinned by hash. Pure: no window, no
+  # device. volk brings the Vulkan format enum (headers only; no entry point is called);
+  # fnv1a64.hpp is header-only. stb comes in as a SYSTEM include, as in the app.
+  add_executable(cryostudio_png_write_test
+    tests/png_write_test.cpp
+    png_write.cpp)
+  target_include_directories(cryostudio_png_write_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_include_directories(cryostudio_png_write_test SYSTEM PRIVATE
+    "${CMAKE_SOURCE_DIR}/third_party/stb")
+  target_link_libraries(cryostudio_png_write_test PRIVATE volk)
+  cryo_target_warnings(cryostudio_png_write_test)
+  cryo_fp_strict(cryostudio_png_write_test)
+  add_test(NAME "cryostudio::png_write" COMMAND cryostudio_png_write_test)
+  set_tests_properties("cryostudio::png_write" PROPERTIES LABELS "cpu;app")
 
   # E7δ persist#1 / regress#2: the bath spec re-derives identically on the interactive app path
   # and the standalone design-lowering path (input-only --check-input-vs-lower parity; CoolProp-
@@ -692,25 +1143,9 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::design_lower_jet" COMMAND cryostudio_design_lower_jet_test)
   set_tests_properties("cryostudio::design_lower_jet" PROPERTIES LABELS "cpu;app")
 
-  # E7δ ui F2 / regress#8: in-tree bath UI string-parity gate — the NATIVE half verifies the
-  # shared manifest (src/ui/platelab/bathStringParity.json) against the .cpp twins; the web half is
-  # src/ui/platelab/bathStringParity.test.ts. A one-sided edit to any mirrored bath string fails
-  # one side's gate. Paths arrive via env (the CRYO_VALIDATION_DIR convention).
-  add_executable(cryostudio_bath_string_parity_test
-    tests/bath_string_parity_test.cpp)
-  target_include_directories(cryostudio_bath_string_parity_test PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_bath_string_parity_test PRIVATE nlohmann_json)
-  cryo_target_warnings(cryostudio_bath_string_parity_test)
-  cryo_fp_strict(cryostudio_bath_string_parity_test)
-  add_test(NAME "cryostudio::bath_string_parity" COMMAND cryostudio_bath_string_parity_test)
-  set_tests_properties("cryostudio::bath_string_parity" PROPERTIES
-    LABELS "cpu;app"
-    ENVIRONMENT "CRYO_BATH_STRING_MANIFEST=${CMAKE_SOURCE_DIR}/../src/ui/platelab/bathStringParity.json;CRYO_NATIVE_UI_DIR=${CMAKE_CURRENT_SOURCE_DIR}/ui/platelab")
-
   # Determinism grep-guard over the platelab UI sources (section-slice review math MINOR-3):
-  # the pure model twins here (plate_viewport_model, streamlines) are byte-gated against the web
-  # modules via sliceStreamlines.parity.json, so a stray chrono/rand/hardware_concurrency would
+  # the pure models here (plate_viewport_model, streamlines) are exact-value gated against the
+  # native-owned reference tests/fixtures/sliceStreamlines.json, so a stray chrono/rand/hardware_concurrency would
   # poison that gate exactly like a solver source. Reuses libs/plate/cmake/DeterminismGuard.cmake
   # (a directory scan); the whole ui/platelab dir — ImGui adapters included — is currently clean
   # of every forbidden token, so all of it is guarded. If an adapter ever legitimately needs a
@@ -733,6 +1168,28 @@ if(CRYO_BUILD_TESTS)
     cryo_fp_strict(cryostudio_e16_defaults_test)
     add_test(NAME "cryostudio::e16_defaults" COMMAND cryostudio_e16_defaults_test)
     set_tests_properties("cryostudio::e16_defaults" PROPERTIES LABELS "cpu;app;adaptive;coolprop" TIMEOUT 900)
+
+    # E18 2F.5 (spec 2F acceptance test 8, modelled on e16_defaults): previewCoolant against
+    # preparePlateLoopRun, the replay check, the preview mailbox through a real SolverThread, and
+    # the window's poll sequence over an AppState (a preview is not a run and not an edit).
+    # loop_panel_model / plate_lab_view_model supply the request, the identity rules and the
+    # presenter (loop_panel_model needs cryo_coolant and cryo_core's private src headers).
+    # E18 2F.6: loop_panel_model's presentEvaporatorApplyStatus reuses presentPlateApplyStatus,
+    # so the results presenter (with the plate_panel_model it reads its bath title from) links too.
+    add_executable(cryostudio_coolant_preview_test tests/coolant_preview_test.cpp solver_thread.cpp
+      crash_handler.cpp transient_pool_context.cpp ui/platelab/loop_panel_model.cpp
+      ui/platelab/number_field_model.cpp
+      ui/platelab/plate_lab_view_model.cpp ui/platelab/results_panel_model.cpp
+      ui/platelab/plate_panel_model.cpp)
+    target_include_directories(cryostudio_coolant_preview_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+      "${CMAKE_SOURCE_DIR}/libs/plate/src" "${CMAKE_SOURCE_DIR}/libs/core/src")
+    target_link_libraries(cryostudio_coolant_preview_test PRIVATE cryo_plate cryo_app cryo_props
+      cryo_coupled cryo_coolant)
+    target_compile_definitions(cryostudio_coolant_preview_test PRIVATE CRYO_HAVE_COOLPROP)
+    cryo_target_warnings(cryostudio_coolant_preview_test)
+    cryo_fp_strict(cryostudio_coolant_preview_test)
+    add_test(NAME "cryostudio::coolant_preview" COMMAND cryostudio_coolant_preview_test)
+    set_tests_properties("cryostudio::coolant_preview" PROPERTIES LABELS "cpu;app;coolprop" TIMEOUT 600)
   endif()
 
   add_executable(cryostudio_solver_thread_test
@@ -747,7 +1204,8 @@ if(CRYO_BUILD_TESTS)
   endif()
   target_include_directories(cryostudio_solver_thread_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")  # bath_fluids.hpp (prepareBathRun)
-  target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_plate cryo_app)
+  # E18 2F.5: cryo_coolant for the CoolProp-free preview route (previewCoolantWithoutProps).
+  target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_plate cryo_app cryo_coolant)
   if(CRYO_BUILD_COOLPROP)
     # v0.5 (D-V5-1): the coupled mailbox (submitPlateCoupled) references cryo::coupled::runCoupledPlate.
     target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_props cryo_coupled)
@@ -788,7 +1246,9 @@ if(CRYO_BUILD_TESTS)
                    -P "${CMAKE_CURRENT_SOURCE_DIR}/window_lifecycle_e2e.cmake")
   set_tests_properties("gpu::window_lifecycle" PROPERTIES
     LABELS "app;gpu"
-    TIMEOUT 90)
+    # 15 cases, 112 frames in all (E17 1A.9 added crash_recovery_off, 2 frames): twice
+    # (112 x 0.5 s + 15 x 2 s = 86 s) is 172 s, rounded up to a multiple of 30: 180 s.
+    TIMEOUT 180)
 
   # N8 V1 renderer smoke (the first graphics-pipeline gate): surfaceless device → offscreen
   # instanced-Lambert render of a hardcoded one-box DisplayList, TWICE into fresh targets,
@@ -997,6 +1457,88 @@ if(CRYO_BUILD_TESTS)
     LABELS "app"
     ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
+  # E18 spec 2C acceptance test 9: the thin-fin design and STL through --import-stl and --run-plate,
+  # twice. The 0.4 mm fin at 1 mm voxels raises THIN_FEATURE_LOST (a Warning, so exit 0) naming the
+  # 0.2 mm recommendation, and the two canonical dumps are byte-identical (plate_e2e_thin.cmake).
+  # COOLPROP-free: the fixture solves E0 with wettedMode allExceptBase.
+  add_test(NAME "cryostudio::plate_e2e_thin"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-2c-thin-fin.design.json"
+                   "-DSTL=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-2c-thin-fin.stl"
+                   "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_thin_1.json"
+                   "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_thin_2.json"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_thin.cmake")
+  set_tests_properties("cryostudio::plate_e2e_thin" PROPERTIES LABELS "app")
+
+  # E18 spec 2A acceptance test 8 (step 2A.6): the generated serpentine fixture (a generator block,
+  # no embedded geometry, Uniform 0.5 mm, single-phase water) through the headless CLI. One driver
+  # (plate_e2e_generator.cmake) for both. The mesh test is COOLPROP-free: open (the plate is
+  # regenerated from its parameters), save, check the block, the geometry and the 80 x 60 x 10 mm
+  # extents, reopen and save byte-identically, and match the pinned SHA-256 of the save. The solve
+  # test (CoolProp: single-phase water) also checks the extents and input-vs-lower in the exe,
+  # solves the fixture and its reopened save to byte-identical dumps with no CHANNEL_PORT_LEAK, and
+  # matches both pins. The pins are per-environment; see the driver's header.
+  set(_generator_pins "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-generated-serpentine.sha256")
+  if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64)$")
+    set(_generator_pins "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-generated-serpentine.windows-x86_64.sha256")
+  endif()
+  add_test(NAME "cryostudio::plate_e2e_generator_mesh"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-generated-serpentine.design.json"
+                   "-DEXPECTED=${_generator_pins}"
+                   "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_generator_mesh_1.json"
+                   "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_generator_mesh_2.json"
+                   "-DSOLVE=OFF"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_generator.cmake")
+  set_tests_properties("cryostudio::plate_e2e_generator_mesh" PROPERTIES LABELS "cpu;app;plate")
+  if(CRYO_BUILD_COOLPROP)
+    add_test(NAME "cryostudio::plate_e2e_generator"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-generated-serpentine.design.json"
+                     "-DEXPECTED=${_generator_pins}"
+                     "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_generator_1.json"
+                     "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_generator_2.json"
+                     "-DSOLVE=ON"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_generator.cmake")
+    set_tests_properties("cryostudio::plate_e2e_generator" PROPERTIES LABELS "app;plate;coolprop")
+  endif()
+
+  # E19 cap amendment (docs/PLAN-v2.md, 2026-12-08): the run-to-run byte repeat test above 600,000
+  # solid cells. The die-region fixture at 0.25 mm (1,607,680 solid cells, no cap key, so no cell
+  # cap applies) is solved 5 times at one thread and 5 at the machine's width; every dump must have
+  # one SHA-256, with no tolerance. A proof run first shows the same design is refused under a
+  # 600,000 solid-cell cap. CRYO_REPEAT_RUNS=10 asks for 10 per width (evidence
+  # runs); the timeout covers that on the slower machine. Registered outside CRYO_BUILD_COOLPROP:
+  # the fixture solves E0 (manual coolant temperature, channels off). See plate_e2e_repeat.cmake.
+  add_test(NAME "cryostudio::plate_repeat_large"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-die-region.design.json"
+                   "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/plate_repeat_large"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_repeat.cmake")
+  set_tests_properties("cryostudio::plate_repeat_large" PROPERTIES
+    LABELS "cpu;app;plate"
+    RUN_SERIAL TRUE
+    TIMEOUT 900)
+
+  # E18 spec 2E test 8: the headless one-input sweep on the E0 sample, heat load 100 to 300 W in
+  # 5 points, through the window's sweep controller against a live SolverThread. The driver
+  # (sweep_e2e.cmake) byte-compares the SI CSV across two runs and 1 / 4 threads, solves every
+  # row's hand-edited design with a plain --run-plate and requires the same numbers and input
+  # hash, checks the failure and refusal arms, and that no .cryoruns sidecar was written.
+  # COOLPROP-free: E0.
+  add_test(NAME "cryostudio::sweep_plate_e0"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DMODE=plate"
+                   "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-e0-sample-200w.design.json"
+                   "-DOUT_ROOT=${CMAKE_CURRENT_BINARY_DIR}/sweep_e2e_plate"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/sweep_e2e.cmake")
+  set_tests_properties("cryostudio::sweep_plate_e0" PROPERTIES LABELS "cpu;app")
+
   add_test(NAME "cryostudio::component_authoring_input"
     COMMAND cryostudio --open "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-authoring.design.json"
       --import-stl "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-assembly.stl"
@@ -1030,6 +1572,71 @@ if(CRYO_BUILD_TESTS)
     LABELS "cpu;app"
     PASS_REGULAR_EXPRESSION "hidden or tagged as a source body, so no plate geometry remains"
     FAIL_REGULAR_EXPRESSION "pass --plate-use-sample")
+
+  # E19 no-cap (S5): --run-plate under CRYO_HOST_MEMORY_BYTES = 1 MiB, a budget no run fits. The
+  # CLI reads the budget, refuses at the app boundary, prints the result's own error ('Not enough
+  # memory for this run', never the generic 'no mesh or engine busy' line) and exits 1
+  # (run_plate_host_memory.cmake). COOLPROP-free.
+  add_test(NAME "cryostudio::run_plate_host_memory"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-six-faces.design.json"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/run_plate_host_memory.cmake")
+  set_tests_properties("cryostudio::run_plate_host_memory" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_HOST_MEMORY_BYTES=1048576")
+  # The same through --run-transient: transient_cli reads the budget and prints the refused
+  # claim's own error (its own copy of the branch; the "transient:" prefix shows which ran).
+  add_test(NAME "cryostudio::run_transient_host_memory"
+    COMMAND cryostudio --open "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-six-faces.design.json"
+      --plate-use-sample --run-transient --transient-duration 5 --transient-dtmax 1)
+  set_tests_properties("cryostudio::run_transient_host_memory" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_HOST_MEMORY_BYTES=1048576"
+    PASS_REGULAR_EXPRESSION "transient: beginRunPlate returned nullopt: Not enough memory for this run")
+
+  # E19 no-cap (S9): a GPU solve that falls back to the CPU during the run (here the Uniform GPU
+  # buffer guard: a 256 MiB budget admits the ~74 MB CPU run but leaves less than the GPU path's
+  # 512 MiB + 128 B/unknown) SKIPs after the solve with exit 125, and its dump equals the cpu
+  # dump (plate_gpu_fallback_skip.cmake). Without a GPU the script reports SKIPPED-NO-GPU.
+  add_test(NAME "gpu::plate_gpu_fallback_skip"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-six-faces.design.json"
+                   "-DOUT=${CMAKE_CURRENT_BINARY_DIR}"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_gpu_fallback_skip.cmake")
+  set_tests_properties("gpu::plate_gpu_fallback_skip" PROPERTIES
+    LABELS "gpu;app"
+    SKIP_REGULAR_EXPRESSION "plate_gpu_fallback_skip: SKIPPED-NO-GPU"
+    ENVIRONMENT "CRYO_HOST_MEMORY_BYTES=268435456")
+
+  # E19 no-cap (ruling 18): the same for --run-transient. 768 MiB admits the march of this design
+  # (on the GB10 the smallest admitted budget measured 611992576 bytes: the grid, its 48 B per cell
+  # and the default 512 MiB keyframe budget) and leaves less than the GPU path's need (the GPU ran
+  # from 1156165056 bytes on, unified), so every step falls back; the control at 2 GiB runs on the
+  # GPU. MODE=dumpfail: a dump FAIL after a fallback exits 1, not 125.
+  add_test(NAME "gpu::transient_gpu_fallback_skip"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-e9-transient-gpu.design.json"
+                   "-DOUT=${CMAKE_CURRENT_BINARY_DIR}"
+                   "-DCONTROL_BUDGET=2147483648"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/transient_gpu_fallback_skip.cmake")
+  set_tests_properties("gpu::transient_gpu_fallback_skip" PROPERTIES
+    LABELS "gpu;app"
+    SKIP_REGULAR_EXPRESSION "transient_gpu_fallback_skip: SKIPPED-NO-GPU"
+    ENVIRONMENT "CRYO_HOST_MEMORY_BYTES=805306368")
+  add_test(NAME "gpu::transient_gpu_fallback_dumpfail"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-e9-transient-gpu.design.json"
+                   "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/transient_gpu_fallback_dumpfail"
+                   -DMODE=dumpfail
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/transient_gpu_fallback_skip.cmake")
+  set_tests_properties("gpu::transient_gpu_fallback_dumpfail" PROPERTIES
+    LABELS "gpu;app"
+    SKIP_REGULAR_EXPRESSION "transient_gpu_fallback_skip: SKIPPED-NO-GPU"
+    ENVIRONMENT "CRYO_HOST_MEMORY_BYTES=805306368")
 
   # The same refusal through the transient entry point (its own copy of the branch). The
   # "transient:" prefix in the pass pattern also proves the transient runner, not plate-e2e, ran.
@@ -1073,6 +1680,20 @@ if(CRYO_BUILD_TESTS)
       LABELS "app;coolprop"
       ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
+    # E18 spec 2E test 9: the headless cycle sweep, demo1's condenser inlet 288.15 to 308.15 K in
+    # 5 points; every row is checked against a plain --run-cycle of the hand-edited design
+    # (sweep_e2e.cmake, MODE=cycle).
+    add_test(NAME "cryostudio::sweep_cycle_demo1"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DMODE=cycle"
+                     "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/demo1-r290-chiller.json"
+                     "-DNODE=demo1-cond"
+                     "-DOUT_ROOT=${CMAKE_CURRENT_BINARY_DIR}/sweep_e2e_cycle"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/sweep_e2e.cmake")
+    set_tests_properties("cryostudio::sweep_cycle_demo1" PROPERTIES
+      LABELS "app;coolprop")
+
     # N8 workshop_route_cycle gate of record: demo1 auto-routed by the NATIVE workshop
     # (syncToGraph + routeSync + writeback), spec-gated against the WEB-generated golden case
     # (--check-route-spec, [F] tolerances) and result-gated against the web expected under
@@ -1100,6 +1721,42 @@ if(CRYO_BUILD_TESTS)
                      "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_ui_2.json"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_ui.cmake")
     set_tests_properties("cryostudio::plate_e2e_ui" PROPERTIES
+      LABELS "app;coolprop"
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+    add_test(NAME "cryostudio::plate_e2e_cycle_power"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/demo2-cascade.json"
+                     "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_cycle_power"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_cycle_power.cmake")
+    set_tests_properties("cryostudio::plate_e2e_cycle_power" PROPERTIES LABELS "app;coolprop")
+
+    # E17 1C.3 (spec 1C tests 10 and 11): the headless twin of File > Export. One driver
+    # (export_e2e.cmake, CMake commands only) for both; each test has its own output root because
+    # gates.sh runs ctest in parallel. The plate test also checks temperature_field.vtk (step 1C.4,
+    # [F] ruling 3): written in all three directories, byte-equal across the two e1 runs, line 4
+    # 'DATASET STRUCTURED_POINTS', and line 2 ending with the CSV input_hash and ' units=m,C'.
+    add_test(NAME "cryostudio::export_e2e_plate"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DMODE=plate"
+                     "-DFIXTURE_E1=${CRYO_VALIDATION_DIR}/designs/plate-e1-sample-r134a.design.json"
+                     "-DFIXTURE_E0=${CRYO_VALIDATION_DIR}/designs/plate-e0-sample-200w.design.json"
+                     "-DOUT_ROOT=${CMAKE_CURRENT_BINARY_DIR}/export_e2e_plate"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/export_e2e.cmake")
+    set_tests_properties("cryostudio::export_e2e_plate" PROPERTIES
+      LABELS "app;coolprop"
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+    add_test(NAME "cryostudio::export_e2e_cycle"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DMODE=cycle"
+                     "-DFIXTURE_CYCLE=${CRYO_VALIDATION_DIR}/designs/demo2-cascade.json"
+                     "-DOUT_ROOT=${CMAKE_CURRENT_BINARY_DIR}/export_e2e_cycle"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/export_e2e.cmake")
+    set_tests_properties("cryostudio::export_e2e_cycle" PROPERTIES
       LABELS "app;coolprop"
       ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
@@ -1141,6 +1798,50 @@ if(CRYO_BUILD_TESTS)
       set_tests_properties("cryostudio::plate_e2e_loop_series" PROPERTIES
         LABELS "app;coolprop"
         ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+      # E19 no-cap: a --run-plate --plate-backend gpu run that falls back (the same budget as
+      # gpu::plate_gpu_fallback_skip) and ends degraded (the flooded design at 20 kW: a Critical
+      # CHF warning) exits 1 with the degraded-solve FAIL, not 125: the FAIL gate outranks the
+      # SKIP (plate_gpu_fallback_skip.cmake, MODE=degraded).
+      add_test(NAME "gpu::plate_gpu_fallback_degraded"
+               COMMAND "${CMAKE_COMMAND}"
+                       "-DEXE=$<TARGET_FILE:cryostudio>"
+                       "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-flooded.design.json"
+                       "-DOUT=${CMAKE_CURRENT_BINARY_DIR}"
+                       "-DMODE=degraded"
+                       "-DPOWER=20000"
+                       -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_gpu_fallback_skip.cmake")
+      set_tests_properties("gpu::plate_gpu_fallback_degraded" PROPERTIES
+        LABELS "gpu;app;coolprop"
+        SKIP_REGULAR_EXPRESSION "plate_gpu_fallback_skip: SKIPPED-NO-GPU"
+        ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR};CRYO_HOST_MEMORY_BYTES=268435456")
+      # The same through --run-plate-loop: the 2x1 loop at 20 kW ends with a Critical warning.
+      add_test(NAME "gpu::plate_loop_gpu_fallback_degraded"
+               COMMAND "${CMAKE_COMMAND}"
+                       "-DEXE=$<TARGET_FILE:cryostudio>"
+                       "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e13-loop-2x1.design.json"
+                       "-DOUT=${CMAKE_CURRENT_BINARY_DIR}"
+                       "-DMODE=degraded-loop"
+                       "-DPOWER=20000"
+                       -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_gpu_fallback_skip.cmake")
+      set_tests_properties("gpu::plate_loop_gpu_fallback_degraded" PROPERTIES
+        LABELS "gpu;app;coolprop"
+        SKIP_REGULAR_EXPRESSION "plate_gpu_fallback_skip: SKIPPED-NO-GPU"
+        ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR};CRYO_HOST_MEMORY_BYTES=268435456")
+
+      # E19 no-cap (S9): the post-solve SKIP of --run-plate-loop --plate-backend gpu, as
+      # gpu::plate_gpu_fallback_skip does for --run-plate (the same script, MODE=loop).
+      add_test(NAME "gpu::plate_loop_gpu_fallback_skip"
+               COMMAND "${CMAKE_COMMAND}"
+                       "-DEXE=$<TARGET_FILE:cryostudio>"
+                       "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e13-loop-2x1.design.json"
+                       "-DOUT=${CMAKE_CURRENT_BINARY_DIR}"
+                       "-DMODE=loop"
+                       -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_gpu_fallback_skip.cmake")
+      set_tests_properties("gpu::plate_loop_gpu_fallback_skip" PROPERTIES
+        LABELS "gpu;app;coolprop"
+        SKIP_REGULAR_EXPRESSION "plate_gpu_fallback_skip: SKIPPED-NO-GPU"
+        ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR};CRYO_HOST_MEMORY_BYTES=268435456")
     endif()
 
     # E15/M1 (D-E15-16): the secondary-loop CLI gate — the MEG-30 % setpoint-sink fixture through
@@ -1163,6 +1864,10 @@ if(CRYO_BUILD_TESTS)
     # evaporator at -22 C through the store path, the closure's iteration count pinned `==`
     # (EXPECT_ITER, a realized value read on the gating box), thread byte-replay 1 vs 4, the
     # dump shape, and the UA → 0 refusal arm (plate_e2e_loop_secondary_ua.cmake).
+    # EXPECT_ITER=3 re-read by E18 2D.6 (2026-11-24, Linux aarch64) under the 2D single-phase model
+    # (e7-sp-native-1.0.0): still 3. The closure iterates the return enthalpy against the sink law,
+    # and the plate enters it only through its duty, which is the 200 W load either way; the plate's
+    # ΔP and h move the pressures and the wall, not the energy the loop carries.
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary_ua.cmake")
       add_test(NAME "cryostudio::plate_e2e_loop_secondary_ua"
                COMMAND "${CMAKE_COMMAND}"
@@ -1182,6 +1887,9 @@ if(CRYO_BUILD_TESTS)
     # iterate, the iteration count pinned `==` (EXPECT_ITER, a realized value read on the gating
     # box), thread byte-replay 1 vs 4, --apply-loop-to-evaporator + the energy-invariant seam
     # check, and the DX cold-plate refusal arm (plate_e2e_loop_secondary_cycle.cmake).
+    # EXPECT_ITER=6 re-read by E18 2D.6 (2026-11-24, Linux aarch64) under the 2D single-phase model
+    # (e7-sp-native-1.0.0): still 6, for the same reason as the UA pin: the cycle sink sees the
+    # plate only through its 200 W duty, so the coupled Picard and secant steps are unchanged.
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary_cycle.cmake")
       add_test(NAME "cryostudio::plate_e2e_loop_secondary_cycle"
                COMMAND "${CMAKE_COMMAND}"
@@ -1228,8 +1936,12 @@ if(CRYO_BUILD_TESTS)
     set_tests_properties("cryostudio::plate_e2e_coolant_meg30" PROPERTIES
       LABELS "app;coolprop"
       ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
-    # The 600 W twin of the same fixture: the wall crosses MEG's Tmax (373.15 K) and the prep-owned
+    # The 1200 W twin of the same fixture: the wall crosses MEG's Tmax (373.15 K) and the prep-owned
     # remap must raise exactly COOLANT_TABLE_CEILING (acceptance (vii), the positive half).
+    # E18 2D.6: the twin was 600 W at 0.02 kg/s; under the 2D model (e7-sp-native-1.0.0) that wall
+    # stays under 373.15 K (die 398.23 K, no ceiling), so power and flow both double: the peak wall
+    # is 426.39 K, and the bulk rise (8.24 K) stays inside the 10 K minimum table span, which
+    # box-only body power does not widen (a higher power alone at 0.02 kg/s raises SP_PROPS_RANGE).
     add_test(NAME "cryostudio::plate_e2e_coolant_ceiling"
              COMMAND "${CMAKE_COMMAND}"
                      "-DEXE=$<TARGET_FILE:cryostudio>"

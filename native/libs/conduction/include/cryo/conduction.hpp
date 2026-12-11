@@ -44,6 +44,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -255,7 +256,25 @@ class ConductionBackend {
   // Optional owned runtime executor for Adaptive's CSR operator. Keeping this
   // handle in a transient snapshot outlives worker preference/backend changes.
   virtual std::shared_ptr<adaptive::DiffusionExecutionBackend> adaptiveExecution() { return {}; }
+
+  /// E19 no-cap: the host memory the next Uniform solve may use beyond the CPU path's admitted
+  /// estimate (nullopt: no budget). Set by the caller of preparePlate before each solve; the GPU
+  /// backend checks its arena against it and falls back to the CPU on a miss. Default: ignored.
+  virtual void setHostHeadroom(std::optional<std::uint64_t> /*bytes*/) {}
+  /// Host bytes held from earlier solves (caches, workspace, arenas). Default: 0.
+  virtual std::uint64_t retainedHostBytes() const { return 0; }
+  /// Free the state retainedHostBytes() counts; the next solve rebuilds it. Default: nothing.
+  virtual void releaseRetained() {}
 };
+
+struct ConductionDevice {
+  std::string id;   ///< Physical device UUID, 32 lowercase hex digits.
+  std::string name; ///< Vulkan driver display name; two boards can share one name.
+};
+
+/// Eligible Vulkan compute devices in automatic-selection order. Only an instance is created;
+/// no shaders, logical device or graphics context are required. Empty on CPU-only builds.
+std::vector<ConductionDevice> listConductionDevices();
 
 /// Build a backend per `preference` (D-N6 degradation ladder):
 ///   Gpu → attempt the Vulkan context (loader-private dispatch, shaderFloat64 device,
@@ -269,8 +288,11 @@ class ConductionBackend {
 /// small pool of at most four workers with ceil(activeCells/32768) for wider pools. The wider
 /// budget rounds down to powers of two below the CPU cap; the full min(logical CPUs, 32) cap
 /// is retained when reached.
-/// This is an execution setting, independent of the physical problem and serialized design.
+/// Empty preferredDeviceId chooses automatically. A specific ID must match an eligible device;
+/// otherwise GPU preference returns CPU with a fallback reason identifying the requested ID.
+/// These are execution settings, independent of the physical problem and serialized design.
 std::unique_ptr<ConductionBackend> makeConductionBackend(BackendPreference preference,
-                                                       int cpuThreadCount = 0);
+                                                       int cpuThreadCount = 0,
+                                                       const std::string& preferredDeviceId = {});
 
 }  // namespace cryo::conduction

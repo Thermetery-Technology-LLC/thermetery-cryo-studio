@@ -1,0 +1,630 @@
+Test project C:/Users/Administrator.COPEGE/cryo-multicore-audit/release-evidence-20261127/native/build/dev-w64devkit-full
+        Start   1: spirv_current::smoke.comp
+  1/305 Test   #1: spirv_current::smoke.comp ..........................   Passed    0.01 sec
+        Start   2: spirv_current::cg_stencil.comp
+  2/305 Test   #2: spirv_current::cg_stencil.comp .....................   Passed    0.01 sec
+        Start   3: spirv_current::cg_init_residual.comp
+  3/305 Test   #3: spirv_current::cg_init_residual.comp ...............   Passed    0.01 sec
+        Start   4: spirv_current::cg_precond_dot1.comp
+  4/305 Test   #4: spirv_current::cg_precond_dot1.comp ................   Passed    0.01 sec
+        Start   5: spirv_current::cg_dot1_pq.comp
+  5/305 Test   #5: spirv_current::cg_dot1_pq.comp .....................   Passed    0.01 sec
+        Start   6: spirv_current::cg_dot2.comp
+  6/305 Test   #6: spirv_current::cg_dot2.comp ........................   Passed    0.01 sec
+        Start   7: spirv_current::cg_scalar.comp
+  7/305 Test   #7: spirv_current::cg_scalar.comp ......................   Passed    0.01 sec
+        Start   8: spirv_current::csr_matvec.comp
+  8/305 Test   #8: spirv_current::csr_matvec.comp .....................   Passed    0.01 sec
+        Start   9: spirv_current::csr_scalar.comp
+  9/305 Test   #9: spirv_current::csr_scalar.comp .....................   Passed    0.01 sec
+        Start  10: spirv_current::cg_update_xr.comp
+ 10/305 Test  #10: spirv_current::cg_update_xr.comp ...................   Passed    0.01 sec
+        Start  11: spirv_current::cg_update_p.comp
+ 11/305 Test  #11: spirv_current::cg_update_p.comp ....................   Passed    0.01 sec
+        Start  12: spirv_current::cg_true_residual.comp
+ 12/305 Test  #12: spirv_current::cg_true_residual.comp ...............   Passed    0.01 sec
+        Start  13: spirv_current::cg_stencil_gf.comp
+ 13/305 Test  #13: spirv_current::cg_stencil_gf.comp ..................   Passed    0.01 sec
+        Start  14: spirv_current::cg_init_residual_gf.comp
+ 14/305 Test  #14: spirv_current::cg_init_residual_gf.comp ............   Passed    0.01 sec
+        Start  15: spirv_current::cg_true_residual_gf.comp
+ 15/305 Test  #15: spirv_current::cg_true_residual_gf.comp ............   Passed    0.01 sec
+        Start  16: spirv_current::cg_cheb_init.comp
+ 16/305 Test  #16: spirv_current::cg_cheb_init.comp ...................   Passed    0.01 sec
+        Start  17: spirv_current::cg_cheb_step.comp
+ 17/305 Test  #17: spirv_current::cg_cheb_step.comp ...................   Passed    0.01 sec
+        Start  18: spirv_current::cg_cheb_dot1.comp
+ 18/305 Test  #18: spirv_current::cg_cheb_dot1.comp ...................   Passed    0.01 sec
+        Start  19: spirv_current::mg_residual0.comp
+ 19/305 Test  #19: spirv_current::mg_residual0.comp ...................   Passed    0.01 sec
+        Start  20: spirv_current::mg_cheb_step0.comp
+ 20/305 Test  #20: spirv_current::mg_cheb_step0.comp ..................   Passed    0.01 sec
+        Start  21: spirv_current::mg_cheb_init_w.comp
+ 21/305 Test  #21: spirv_current::mg_cheb_init_w.comp .................   Passed    0.01 sec
+        Start  22: spirv_current::mg_cheb_step_w.comp
+ 22/305 Test  #22: spirv_current::mg_cheb_step_w.comp .................   Passed    0.01 sec
+        Start  23: spirv_current::mg_residual_w.comp
+ 23/305 Test  #23: spirv_current::mg_residual_w.comp ..................   Passed    0.01 sec
+        Start  24: spirv_current::mg_restrict.comp
+ 24/305 Test  #24: spirv_current::mg_restrict.comp ....................   Passed    0.01 sec
+        Start  25: spirv_current::mg_prolong_add_w.comp
+ 25/305 Test  #25: spirv_current::mg_prolong_add_w.comp ...............   Passed    0.01 sec
+        Start  26: spirv_current::mg_prolong_add0.comp
+ 26/305 Test  #26: spirv_current::mg_prolong_add0.comp ................   Passed    0.01 sec
+        Start  27: spirv_current::mg_diag_restrict.comp
+ 27/305 Test  #27: spirv_current::mg_diag_restrict.comp ...............   Passed    0.01 sec
+        Start  28: spirv_current::workshop_lambert.vert
+ 28/305 Test  #28: spirv_current::workshop_lambert.vert ...............   Passed    0.01 sec
+        Start  29: spirv_current::workshop_lambert.frag
+ 29/305 Test  #29: spirv_current::workshop_lambert.frag ...............   Passed    0.01 sec
+        Start  30: canary::fp_contract
+ 30/305 Test  #30: canary::fp_contract ................................   Passed    0.00 sec
+        Start  31: cpu::design_roundtrip_test
+ 31/305 Test  #31: cpu::design_roundtrip_test .........................   Passed    0.02 sec
+        Start  32: cpu::golden_support_test
+ 32/305 Test  #32: cpu::golden_support_test ...........................   Passed    0.03 sec
+        Start  33: cpu::warnings_registry_test
+ 33/305 Test  #33: cpu::warnings_registry_test ........................   Passed    0.50 sec
+        Start  34: props::custom_table
+ 34/305 Test  #34: props::custom_table ................................   Passed    0.16 sec
+        Start  35: props::library_ipa
+ 35/305 Test  #35: props::library_ipa .................................   Passed    0.00 sec
+        Start  36: props::props_parity
+ 36/305 Test  #36: props::props_parity ................................   Passed    0.36 sec
+        Start  37: props::sat_interp
+ 37/305 Test  #37: props::sat_interp ..................................   Passed    0.00 sec
+        Start  38: props::inlet_quality
+ 38/305 Test  #38: props::inlet_quality ...............................   Passed    0.09 sec
+        Start  39: props::dome_smoke
+ 39/305 Test  #39: props::dome_smoke ..................................   Passed    0.19 sec
+        Start  40: props::incomp_table
+ 40/305 Test  #40: props::incomp_table ................................   Passed    0.09 sec
+        Start  41: cpu::adaptive_mesh
+ 41/305 Test  #41: cpu::adaptive_mesh .................................   Passed    0.02 sec
+        Start  42: cpu::adaptive_diffusion
+ 42/305 Test  #42: cpu::adaptive_diffusion ............................   Passed    0.02 sec
+        Start  43: cpu::adaptive_transient
+ 43/305 Test  #43: cpu::adaptive_transient ............................   Passed    0.12 sec
+        Start  44: cpu::adaptive_execution
+ 44/305 Test  #44: cpu::adaptive_execution ............................   Passed    0.01 sec
+        Start  45: cpu::conduction_anchor
+ 45/305 Test  #45: cpu::conduction_anchor .............................   Passed    0.01 sec
+        Start  46: cpu::conduction_perface
+ 46/305 Test  #46: cpu::conduction_perface ............................   Passed    0.17 sec
+        Start  47: cpu::thread_pool
+ 47/305 Test  #47: cpu::thread_pool ...................................   Passed    0.13 sec
+        Start  48: cpu::conduction_workspace
+ 48/305 Test  #48: cpu::conduction_workspace ..........................   Passed    0.09 sec
+        Start  49: cpu::thread_budget
+ 49/305 Test  #49: cpu::thread_budget .................................   Passed    0.01 sec
+        Start  50: cpu::thread_budget_environment
+ 50/305 Test  #50: cpu::thread_budget_environment .....................   Passed    0.00 sec
+        Start  51: cpu::conduction_determinism
+ 51/305 Test  #51: cpu::conduction_determinism ........................   Passed    2.45 sec
+        Start  52: cpu::conduction_assembly_cache
+ 52/305 Test  #52: cpu::conduction_assembly_cache .....................   Passed    0.03 sec
+        Start  53: cpu::conduction_floodfill
+ 53/305 Test  #53: cpu::conduction_floodfill ..........................   Passed    0.23 sec
+        Start  54: cpu::conduction_mg_hierarchy
+ 54/305 Test  #54: cpu::conduction_mg_hierarchy .......................   Passed    0.01 sec
+        Start  55: cpu::conduction_golden
+ 55/305 Test  #55: cpu::conduction_golden .............................   Passed    0.06 sec
+        Start  56: cpu::conduction_transient
+ 56/305 Test  #56: cpu::conduction_transient ..........................   Passed    0.02 sec
+        Start  57: cpu::conduction_grep_guard
+ 57/305 Test  #57: cpu::conduction_grep_guard .........................   Passed    0.02 sec
+        Start  58: gpu::adaptive_csr
+ 58/305 Test  #58: gpu::adaptive_csr ..................................   Passed    1.63 sec
+        Start  59: gpu::cg_parity
+ 59/305 Test  #59: gpu::cg_parity .....................................   Passed    1.01 sec
+        Start  60: gpu::cg_perface
+ 60/305 Test  #60: gpu::cg_perface ....................................   Passed    0.68 sec
+        Start  61: gpu::cg_determinism
+ 61/305 Test  #61: gpu::cg_determinism ................................   Passed    1.29 sec
+        Start  62: gpu::cg_cheb
+ 62/305 Test  #62: gpu::cg_cheb .......................................   Passed    0.77 sec
+        Start  63: gpu::cg_mg
+ 63/305 Test  #63: gpu::cg_mg .........................................   Passed    3.49 sec
+        Start  64: gpu::cg_chunk
+ 64/305 Test  #64: gpu::cg_chunk ......................................   Passed    2.31 sec
+        Start  65: gpu::cg_perf
+ 65/305 Test  #65: gpu::cg_perf .......................................   Passed    0.75 sec
+        Start  66: gpu::context_coexist
+ 66/305 Test  #66: gpu::context_coexist ...............................   Passed    1.06 sec
+        Start  67: cycle::cycle_solver_utils
+ 67/305 Test  #67: cycle::cycle_solver_utils ..........................   Passed    0.01 sec
+        Start  68: cycle::cycle_lineloss
+ 68/305 Test  #68: cycle::cycle_lineloss ..............................   Passed    0.00 sec
+        Start  69: cycle::cycle_components
+ 69/305 Test  #69: cycle::cycle_components ............................   Passed    0.00 sec
+        Start  70: cycle::cycle_result_analysis
+ 70/305 Test  #70: cycle::cycle_result_analysis .......................   Passed    0.00 sec
+        Start  71: cycle::cycle_wolf_pate_applicability
+ 71/305 Test  #71: cycle::cycle_wolf_pate_applicability ...............   Passed    0.00 sec
+        Start  72: cycle::props_spot_test
+ 72/305 Test  #72: cycle::props_spot_test .............................   Passed    0.05 sec
+        Start  73: cycle::cycle_golden_test
+ 73/305 Test  #73: cycle::cycle_golden_test ...........................   Passed    0.76 sec
+        Start  74: cycle::cycle_flooded_test
+ 74/305 Test  #74: cycle::cycle_flooded_test ..........................   Passed    2.97 sec
+        Start  75: cycle::cycle_seed_test
+ 75/305 Test  #75: cycle::cycle_seed_test .............................   Passed    0.50 sec
+        Start  76: cycle::cycle_slhx_sweep_test
+ 76/305 Test  #76: cycle::cycle_slhx_sweep_test .......................   Passed    3.10 sec
+        Start  77: plate::adaptive_publication
+ 77/305 Test  #77: plate::adaptive_publication ........................   Passed    0.01 sec
+        Start  78: plate::adaptive_rebind
+ 78/305 Test  #78: plate::adaptive_rebind .............................   Passed    0.01 sec
+        Start  79: plate::adaptive_pool
+ 79/305 Test  #79: plate::adaptive_pool ...............................   Passed    0.71 sec
+        Start  80: plate::adaptive_transient
+ 80/305 Test  #80: plate::adaptive_transient ..........................   Passed    0.03 sec
+        Start  81: plate::stl
+ 81/305 Test  #81: plate::stl .........................................   Passed    0.01 sec
+        Start  82: plate::voxelize
+ 82/305 Test  #82: plate::voxelize ....................................   Passed    0.18 sec
+        Start  83: plate::adaptive_geometry
+ 83/305 Test  #83: plate::adaptive_geometry ...........................   Passed    1.77 sec
+        Start  84: plate::adaptive_channels
+ 84/305 Test  #84: plate::adaptive_channels ...........................   Passed    1.83 sec
+        Start  85: plate::label
+ 85/305 Test  #85: plate::label .......................................   Passed    0.03 sec
+        Start  86: plate::geodesic
+ 86/305 Test  #86: plate::geodesic ....................................   Passed    0.01 sec
+        Start  87: plate::satTable
+ 87/305 Test  #87: plate::satTable ....................................   Passed    0.01 sec
+        Start  88: plate::correlations
+ 88/305 Test  #88: plate::correlations ................................   Passed    0.01 sec
+        Start  89: plate::jet_chf
+ 89/305 Test  #89: plate::jet_chf .....................................   Passed    0.01 sec
+        Start  90: plate::wallFlux
+ 90/305 Test  #90: plate::wallFlux ....................................   Passed    0.01 sec
+        Start  91: plate::march
+ 91/305 Test  #91: plate::march .......................................   Passed    0.01 sec
+        Start  92: plate::hField
+ 92/305 Test  #92: plate::hField ......................................   Passed    0.00 sec
+        Start  93: plate::flowSplit
+ 93/305 Test  #93: plate::flowSplit ...................................   Passed    0.01 sec
+        Start  94: plate::couple
+ 94/305 Test  #94: plate::couple ......................................   Passed    6.45 sec
+        Start  95: plate::couple_invariants
+ 95/305 Test  #95: plate::couple_invariants ...........................   Passed    2.73 sec
+        Start  96: plate::system
+ 96/305 Test  #96: plate::system ......................................   Passed   23.03 sec
+        Start  97: plate::viz
+ 97/305 Test  #97: plate::viz .........................................   Passed    0.01 sec
+        Start  98: plate::e2e_design
+ 98/305 Test  #98: plate::e2e_design ..................................   Passed    0.04 sec
+        Start  99: plate::design_lower_coolant
+ 99/305 Test  #99: plate::design_lower_coolant ........................   Passed    0.01 sec
+        Start 100: plate::presets
+100/305 Test #100: plate::presets .....................................   Passed    0.01 sec
+        Start 101: plate::robin
+101/305 Test #101: plate::robin .......................................   Passed    0.01 sec
+        Start 102: plate::flooded
+102/305 Test #102: plate::flooded .....................................   Passed    0.28 sec
+        Start 103: plate::flooded_golden
+103/305 Test #103: plate::flooded_golden ..............................   Passed    0.01 sec
+        Start 104: plate::level
+104/305 Test #104: plate::level .......................................   Passed    0.01 sec
+        Start 105: plate::jet_seam
+105/305 Test #105: plate::jet_seam ....................................   Passed    0.68 sec
+        Start 106: plate::singlephase_unit
+106/305 Test #106: plate::singlephase_unit ............................   Passed    2.25 sec
+        Start 107: plate::supercritical_unit
+107/305 Test #107: plate::supercritical_unit ..........................   Passed    0.35 sec
+        Start 108: plate::solvefor
+108/305 Test #108: plate::solvefor ....................................   Passed   28.94 sec
+        Start 109: plate::ihs
+109/305 Test #109: plate::ihs .........................................   Passed    0.02 sec
+        Start 110: plate::transient
+110/305 Test #110: plate::transient ...................................   Passed    1.73 sec
+        Start 111: plate::transient_helpers
+111/305 Test #111: plate::transient_helpers ...........................   Passed    0.01 sec
+        Start 112: plate::source_body
+112/305 Test #112: plate::source_body .................................   Passed    0.43 sec
+        Start 113: plate::component_body
+113/305 Test #113: plate::component_body ..............................   Passed    1.39 sec
+        Start 114: plate::discretization
+114/305 Test #114: plate::discretization ..............................   Passed    0.01 sec
+        Start 115: plate::adaptive_plate
+115/305 Test #115: plate::adaptive_plate ..............................   Passed    6.00 sec
+        Start 116: plate::heat_region
+116/305 Test #116: plate::heat_region .................................   Passed    0.55 sec
+        Start 117: plate::load_face
+117/305 Test #117: plate::load_face ...................................   Passed    5.60 sec
+        Start 118: plate::duct
+118/305 Test #118: plate::duct ........................................   Passed    0.03 sec
+        Start 119: plate::thin_features
+119/305 Test #119: plate::thin_features ...............................   Passed    0.97 sec
+        Start 120: plate::cold_plate_generator
+120/305 Test #120: plate::cold_plate_generator ........................   Passed    1.70 sec
+        Start 121: gpu::plate_component_body_parity
+121/305 Test #121: gpu::plate_component_body_parity ...................   Passed    0.77 sec
+        Start 122: gpu::plate_couple_parity
+122/305 Test #122: gpu::plate_couple_parity ...........................   Passed   17.09 sec
+        Start 123: gpu::plate_couple_cheb_parity
+123/305 Test #123: gpu::plate_couple_cheb_parity ......................   Passed   17.26 sec
+        Start 124: gpu::plate_load_face_parity
+124/305 Test #124: gpu::plate_load_face_parity ........................   Passed    1.15 sec
+        Start 125: plate::e1_coolprop
+125/305 Test #125: plate::e1_coolprop .................................   Passed    0.37 sec
+        Start 126: plate::flooded_coolprop
+126/305 Test #126: plate::flooded_coolprop ............................   Passed    0.87 sec
+        Start 127: plate::bath_golden_test
+127/305 Test #127: plate::bath_golden_test ............................   Passed    0.40 sec
+        Start 128: plate::singlephase_golden_test
+128/305 Test #128: plate::singlephase_golden_test .....................   Passed    0.13 sec
+        Start 129: plate::supercritical_golden_test
+129/305 Test #129: plate::supercritical_golden_test ...................   Passed    1.12 sec
+        Start 130: plate::bath_unit
+130/305 Test #130: plate::bath_unit ...................................   Passed    0.03 sec
+        Start 131: plate::tec_unit
+131/305 Test #131: plate::tec_unit ....................................   Passed    0.98 sec
+        Start 132: plate::tec_golden_test
+132/305 Test #132: plate::tec_golden_test .............................   Passed    0.05 sec
+        Start 133: plate::contact_materials
+133/305 Test #133: plate::contact_materials ...........................   Passed    0.01 sec
+        Start 134: plate::determinism_guard
+134/305 Test #134: plate::determinism_guard ...........................   Passed    0.06 sec
+        Start 135: coupled::adaptive_station
+135/305 Test #135: coupled::adaptive_station ..........................   Passed    0.12 sec
+        Start 136: coupled::adaptive
+136/305 Test #136: coupled::adaptive ..................................   Passed    1.83 sec
+        Start 137: coupled::coupled
+137/305 Test #137: coupled::coupled ...................................   Passed   51.12 sec
+        Start 138: coupled::coupled_golden
+138/305 Test #138: coupled::coupled_golden ............................   Passed   12.58 sec
+        Start 139: coupled::coupled_parallel
+139/305 Test #139: coupled::coupled_parallel ..........................   Passed   20.77 sec
+        Start 140: coupled::plate_loop
+140/305 Test #140: coupled::plate_loop ................................   Passed   10.53 sec
+        Start 141: coupled::secondary_loop
+141/305 Test #141: coupled::secondary_loop ............................   Passed    0.83 sec
+        Start 142: coupled::determinism_guard
+142/305 Test #142: coupled::determinism_guard .........................   Passed    0.02 sec
+        Start 143: coupled::stage1_cancel
+143/305 Test #143: coupled::stage1_cancel .............................   Passed    0.00 sec
+        Start 144: coupled::plate_loop_split
+144/305 Test #144: coupled::plate_loop_split ..........................   Passed    0.01 sec
+        Start 145: app::condenser_thermal
+145/305 Test #145: app::condenser_thermal .............................   Passed    0.00 sec
+        Start 146: app::units
+146/305 Test #146: app::units .........................................   Passed    0.01 sec
+        Start 147: app::csv_format
+147/305 Test #147: app::csv_format ....................................   Passed    0.00 sec
+        Start 148: app::demos
+148/305 Test #148: app::demos .........................................   Passed    0.00 sec
+        Start 149: app::compile
+149/305 Test #149: app::compile .......................................   Passed    0.00 sec
+        Start 150: app::graph_io
+150/305 Test #150: app::graph_io ......................................   Passed    0.01 sec
+        Start 151: app::engine_coordinator
+151/305 Test #151: app::engine_coordinator ............................   Passed    0.00 sec
+        Start 152: app::app_state
+152/305 Test #152: app::app_state .....................................   Passed    0.30 sec
+        Start 153: app::geometry_document
+153/305 Test #153: app::geometry_document .............................   Passed    0.08 sec
+        Start 154: app::document_revision
+154/305 Test #154: app::document_revision .............................   Passed    0.07 sec
+        Start 155: app::project_file_io
+155/305 Test #155: app::project_file_io ...............................   Passed    0.02 sec
+        Start 156: app::edit_history
+156/305 Test #156: app::edit_history ..................................   Passed    1.08 sec
+        Start 157: app::run_record
+157/305 Test #157: app::run_record ....................................   Passed    0.82 sec
+        Start 158: app::cold_plate_state
+158/305 Test #158: app::cold_plate_state ..............................   Passed    0.57 sec
+        Start 159: app::result_presentation
+159/305 Test #159: app::result_presentation ...........................   Passed    0.01 sec
+        Start 160: app::plate_channel_context
+160/305 Test #160: app::plate_channel_context .........................   Passed    0.00 sec
+        Start 161: app::ph_scale
+161/305 Test #161: app::ph_scale ......................................   Passed    0.00 sec
+        Start 162: app::builder_layout
+162/305 Test #162: app::builder_layout ................................   Passed    0.01 sec
+        Start 163: app::builder_interaction
+163/305 Test #163: app::builder_interaction ...........................   Passed    0.01 sec
+        Start 164: app::plate_material
+164/305 Test #164: app::plate_material ................................   Passed    0.01 sec
+        Start 165: app::plate_geometry
+165/305 Test #165: app::plate_geometry ................................   Passed    0.06 sec
+        Start 166: app::plate_field_view
+166/305 Test #166: app::plate_field_view ..............................   Passed    0.00 sec
+        Start 167: app::plate_backend_contract
+167/305 Test #167: app::plate_backend_contract ........................   Passed    0.00 sec
+        Start 168: app::loadmap
+168/305 Test #168: app::loadmap .......................................   Passed    0.01 sec
+        Start 169: app::voxel_advisor
+169/305 Test #169: app::voxel_advisor .................................   Passed    0.01 sec
+        Start 170: app::plate_loop_config
+170/305 Test #170: app::plate_loop_config .............................   Passed    0.01 sec
+        Start 171: app::body_material
+171/305 Test #171: app::body_material .................................   Passed    0.00 sec
+        Start 172: app::secondary_loop_config
+172/305 Test #172: app::secondary_loop_config .........................   Passed    0.02 sec
+        Start 173: app::vec_math
+173/305 Test #173: app::vec_math ......................................   Passed    0.01 sec
+        Start 174: app::workshop_state
+174/305 Test #174: app::workshop_state ................................   Passed    0.02 sec
+        Start 175: app::curves
+175/305 Test #175: app::curves ........................................   Passed    0.00 sec
+        Start 176: app::routeMath
+176/305 Test #176: app::routeMath .....................................   Passed    0.01 sec
+        Start 177: app::resolveRoute
+177/305 Test #177: app::resolveRoute ..................................   Passed    0.01 sec
+        Start 178: app::routeSync
+178/305 Test #178: app::routeSync .....................................   Passed    0.01 sec
+        Start 179: app::writeback
+179/305 Test #179: app::writeback .....................................   Passed    0.01 sec
+        Start 180: app::defaultRoute
+180/305 Test #180: app::defaultRoute ..................................   Passed    0.00 sec
+        Start 181: app::deckHeights
+181/305 Test #181: app::deckHeights ...................................   Passed    0.00 sec
+        Start 182: app::collision
+182/305 Test #182: app::collision .....................................   Passed    0.00 sec
+        Start 183: app::deleteTube
+183/305 Test #183: app::deleteTube ....................................   Passed    0.01 sec
+        Start 184: app::portPose
+184/305 Test #184: app::portPose ......................................   Passed    0.01 sec
+        Start 185: app::gauges
+185/305 Test #185: app::gauges ........................................   Passed    0.00 sec
+        Start 186: app::parts
+186/305 Test #186: app::parts .........................................   Passed    0.00 sec
+        Start 187: app::primitives
+187/305 Test #187: app::primitives ....................................   Passed    0.01 sec
+        Start 188: app::temp_scale
+188/305 Test #188: app::temp_scale ....................................   Passed    0.01 sec
+        Start 189: app::scene
+189/305 Test #189: app::scene .........................................   Passed    0.01 sec
+        Start 190: app::camera
+190/305 Test #190: app::camera ........................................   Passed    0.00 sec
+        Start 191: app::pick
+191/305 Test #191: app::pick ..........................................   Passed    0.01 sec
+        Start 192: app::interaction
+192/305 Test #192: app::interaction ...................................   Passed    0.01 sec
+        Start 193: app::gizmo_transform
+193/305 Test #193: app::gizmo_transform ...............................   Passed    0.00 sec
+        Start 194: app::hud_format
+194/305 Test #194: app::hud_format ....................................   Passed    0.00 sec
+        Start 195: app::workshop_live
+195/305 Test #195: app::workshop_live .................................   Passed    0.01 sec
+        Start 196: smoke::run
+196/305 Test #196: smoke::run .........................................   Passed    0.08 sec
+        Start 197: cryostudio::cli_options
+197/305 Test #197: cryostudio::cli_options ............................   Passed    0.01 sec
+        Start 198: cryostudio::headless_dispatch
+198/305 Test #198: cryostudio::headless_dispatch ......................   Passed    0.00 sec
+        Start 199: cryostudio::headless_dispatch_e2e
+199/305 Test #199: cryostudio::headless_dispatch_e2e ..................   Passed    0.03 sec
+        Start 200: cryostudio::headless_app_source
+200/305 Test #200: cryostudio::headless_app_source ....................   Passed    0.01 sec
+        Start 201: cryostudio::legacy_plate_cli
+201/305 Test #201: cryostudio::legacy_plate_cli .......................   Passed    0.43 sec
+        Start 202: cryostudio::plate_visualization
+202/305 Test #202: cryostudio::plate_visualization ....................   Passed    0.00 sec
+        Start 203: cryostudio::plate_viewport_model
+203/305 Test #203: cryostudio::plate_viewport_model ...................   Passed    0.01 sec
+        Start 204: cryostudio::viewport_image_draw
+204/305 Test #204: cryostudio::viewport_image_draw ....................   Passed    0.01 sec
+        Start 205: cryostudio::slice_heightfield
+205/305 Test #205: cryostudio::slice_heightfield ......................   Passed    0.01 sec
+        Start 206: cryostudio::streamlines
+206/305 Test #206: cryostudio::streamlines ............................   Passed    0.01 sec
+        Start 207: cryostudio::plate_surface_scene
+207/305 Test #207: cryostudio::plate_surface_scene ....................   Passed    0.01 sec
+        Start 208: gpu::plate_surface_renderer
+208/305 Test #208: gpu::plate_surface_renderer ........................   Passed    0.29 sec
+        Start 209: gpu::plate_preview_residency
+209/305 Test #209: gpu::plate_preview_residency .......................   Passed    1.33 sec
+        Start 210: cryostudio::slice_streamlines_parity
+210/305 Test #210: cryostudio::slice_streamlines_parity ...............   Passed    0.01 sec
+        Start 211: cryostudio::render3d
+211/305 Test #211: cryostudio::render3d ...............................   Passed    0.01 sec
+        Start 212: cryostudio::ruler_model
+212/305 Test #212: cryostudio::ruler_model ............................   Passed    0.00 sec
+        Start 213: cryostudio::viewport_edit_model
+213/305 Test #213: cryostudio::viewport_edit_model ....................   Passed    0.00 sec
+        Start 214: cryostudio::plate_import
+214/305 Test #214: cryostudio::plate_import ...........................   Passed    0.03 sec
+        Start 215: cryostudio::pick3d_model
+215/305 Test #215: cryostudio::pick3d_model ...........................   Passed    0.01 sec
+        Start 216: cryostudio::region_editor_model
+216/305 Test #216: cryostudio::region_editor_model ....................   Passed    0.11 sec
+        Start 217: cryostudio::port_placement_model
+217/305 Test #217: cryostudio::port_placement_model ...................   Passed    0.03 sec
+        Start 218: cryostudio::number_field_model
+218/305 Test #218: cryostudio::number_field_model .....................   Passed    0.01 sec
+        Start 219: cryostudio::plate_panel_model
+219/305 Test #219: cryostudio::plate_panel_model ......................   Passed    1.11 sec
+        Start 220: cryostudio::loop_panel_model
+220/305 Test #220: cryostudio::loop_panel_model .......................   Passed    0.02 sec
+        Start 221: cryostudio::coolant_fluid_editor_model
+221/305 Test #221: cryostudio::coolant_fluid_editor_model .............   Passed    0.02 sec
+        Start 222: cryostudio::results_panel_model
+222/305 Test #222: cryostudio::results_panel_model ....................   Passed    0.02 sec
+        Start 223: cryostudio::design_presets
+223/305 Test #223: cryostudio::design_presets .........................   Passed    0.07 sec
+        Start 224: cryostudio::plate_lab_view_model
+224/305 Test #224: cryostudio::plate_lab_view_model ...................   Passed    0.01 sec
+        Start 225: cryostudio::transient_view_model
+225/305 Test #225: cryostudio::transient_view_model ...................   Passed    0.04 sec
+        Start 226: cryostudio::transient_results_model
+226/305 Test #226: cryostudio::transient_results_model ................   Passed    0.01 sec
+        Start 227: cryostudio::tj_chart_model
+227/305 Test #227: cryostudio::tj_chart_model .........................   Passed    0.01 sec
+        Start 228: cryostudio::builder_view_model
+228/305 Test #228: cryostudio::builder_view_model .....................   Passed    0.01 sec
+        Start 229: cryostudio::workshop_view_state
+229/305 Test #229: cryostudio::workshop_view_state ....................   Passed    0.00 sec
+        Start 230: cryostudio::tube_inspector_model
+230/305 Test #230: cryostudio::tube_inspector_model ...................   Passed    0.01 sec
+        Start 231: cryostudio::window_run_policy
+231/305 Test #231: cryostudio::window_run_policy ......................   Passed    0.00 sec
+        Start 232: cryostudio::window_async_controller
+232/305 Test #232: cryostudio::window_async_controller ................   Passed    0.01 sec
+        Start 233: cryostudio::sweep_runner
+233/305 Test #233: cryostudio::sweep_runner ...........................   Passed    0.13 sec
+        Start 234: cryostudio::sweep_cli
+234/305 Test #234: cryostudio::sweep_cli ..............................   Passed    0.00 sec
+        Start 235: cryostudio::window_view_transition
+235/305 Test #235: cryostudio::window_view_transition .................   Passed    0.00 sec
+        Start 236: cryostudio::window_frame_renderer
+236/305 Test #236: cryostudio::window_frame_renderer ..................   Passed    0.00 sec
+        Start 237: cryostudio::window_startup
+237/305 Test #237: cryostudio::window_startup .........................   Passed    0.09 sec
+        Start 238: cryostudio::document_session
+238/305 Test #238: cryostudio::document_session .......................   Passed    3.98 sec
+        Start 239: cryostudio::run_history_session
+239/305 Test #239: cryostudio::run_history_session ....................   Passed    0.14 sec
+        Start 240: cryostudio::run_history_panel_model
+240/305 Test #240: cryostudio::run_history_panel_model ................   Passed    0.02 sec
+        Start 241: cryostudio::sweep_panel_model
+241/305 Test #241: cryostudio::sweep_panel_model ......................   Passed    0.02 sec
+        Start 242: cryostudio::window_staging
+242/305 Test #242: cryostudio::window_staging .........................   Passed    0.06 sec
+        Start 243: cryostudio::plate_cli_json
+243/305 Test #243: cryostudio::plate_cli_json .........................   Passed    0.45 sec
+        Start 244: cryostudio::export_stamp
+244/305 Test #244: cryostudio::export_stamp ...........................   Passed    0.14 sec
+        Start 245: cryostudio::help_docs
+245/305 Test #245: cryostudio::help_docs ..............................   Passed    0.14 sec
+        Start 246: cryostudio::controls_panel_wiring
+246/305 Test #246: cryostudio::controls_panel_wiring ..................   Passed    0.01 sec
+        Start 247: cryostudio::run_fingerprint
+247/305 Test #247: cryostudio::run_fingerprint ........................   Passed    0.01 sec
+        Start 248: cryostudio::export_tables
+248/305 Test #248: cryostudio::export_tables ..........................   Passed    0.01 sec
+        Start 249: cryostudio::export_field_vtk
+249/305 Test #249: cryostudio::export_field_vtk .......................   Passed    0.00 sec
+        Start 250: cryostudio::export_write
+250/305 Test #250: cryostudio::export_write ...........................   Passed    0.01 sec
+        Start 251: cryostudio::file_dialog
+251/305 Test #251: cryostudio::file_dialog ............................   Passed    0.01 sec
+        Start 252: cryostudio::png_write
+252/305 Test #252: cryostudio::png_write ..............................   Passed    0.00 sec
+        Start 253: cryostudio::design_lower_bath
+253/305 Test #253: cryostudio::design_lower_bath ......................   Passed    0.05 sec
+        Start 254: cryostudio::design_lower_jet
+254/305 Test #254: cryostudio::design_lower_jet .......................   Passed    0.08 sec
+        Start 255: cryostudio::determinism_guard
+255/305 Test #255: cryostudio::determinism_guard ......................   Passed    0.04 sec
+        Start 256: cryostudio::e16_defaults
+256/305 Test #256: cryostudio::e16_defaults ...........................   Passed  126.97 sec
+        Start 257: cryostudio::coolant_preview
+257/305 Test #257: cryostudio::coolant_preview ........................   Passed    1.17 sec
+        Start 258: cryostudio::solver_thread
+258/305 Test #258: cryostudio::solver_thread ..........................   Passed    6.76 sec
+        Start 259: cryostudio::credits
+259/305 Test #259: cryostudio::credits ................................   Passed    0.01 sec
+        Start 260: cryostudio::coolant_table_custom
+260/305 Test #260: cryostudio::coolant_table_custom ...................   Passed    0.01 sec
+        Start 261: cryostudio::coolant_table_ipa
+261/305 Test #261: cryostudio::coolant_table_ipa ......................   Passed    0.01 sec
+        Start 262: gpu::window_lifecycle
+262/305 Test #262: gpu::window_lifecycle ..............................   Passed    7.52 sec
+        Start 263: gpu::workshop_renderer
+263/305 Test #263: gpu::workshop_renderer .............................   Passed    0.29 sec
+        Start 264: cryostudio::save_roundtrip
+264/305 Test #264: cryostudio::save_roundtrip .........................   Passed    0.01 sec
+        Start 265: cryostudio::transient_cli
+265/305 Test #265: cryostudio::transient_cli ..........................   Passed    0.14 sec
+        Start 266: cryostudio::transient_cli_gpu
+266/305 Test #266: cryostudio::transient_cli_gpu ......................   Passed    0.90 sec
+        Start 267: cryostudio::transient_golden
+267/305 Test #267: cryostudio::transient_golden .......................   Passed    0.69 sec
+        Start 268: cryostudio::slhx_validation
+268/305 Test #268: cryostudio::slhx_validation ........................   Passed    0.03 sec
+        Start 269: cryostudio::layout_demo1
+269/305 Test #269: cryostudio::layout_demo1 ...........................   Passed    0.01 sec
+        Start 270: cryostudio::layout_demo2
+270/305 Test #270: cryostudio::layout_demo2 ...........................   Passed    0.01 sec
+        Start 271: cryostudio::workshop_demo1_default
+271/305 Test #271: cryostudio::workshop_demo1_default .................   Passed    0.03 sec
+        Start 272: cryostudio::workshop_demo1_top
+272/305 Test #272: cryostudio::workshop_demo1_top .....................   Passed    0.02 sec
+        Start 273: cryostudio::workshop_demo2_default
+273/305 Test #273: cryostudio::workshop_demo2_default .................   Passed    0.06 sec
+        Start 274: cryostudio::workshop_demo2_top
+274/305 Test #274: cryostudio::workshop_demo2_top .....................   Passed    0.05 sec
+        Start 275: cryostudio::workshop_e2e
+275/305 Test #275: cryostudio::workshop_e2e ...........................   Passed    0.09 sec
+        Start 276: gpu::workshop_bmp
+276/305 Test #276: gpu::workshop_bmp ..................................   Passed    0.31 sec
+        Start 277: cryostudio::plate_e2e_import
+277/305 Test #277: cryostudio::plate_e2e_import .......................   Passed    0.88 sec
+        Start 278: cryostudio::plate_e2e_thin
+278/305 Test #278: cryostudio::plate_e2e_thin .........................   Passed    0.08 sec
+        Start 279: cryostudio::plate_e2e_generator_mesh
+279/305 Test #279: cryostudio::plate_e2e_generator_mesh ...............   Passed    0.12 sec
+        Start 280: cryostudio::plate_e2e_generator
+280/305 Test #280: cryostudio::plate_e2e_generator ....................   Passed    2.93 sec
+        Start 281: cryostudio::sweep_plate_e0
+281/305 Test #281: cryostudio::sweep_plate_e0 .........................   Passed    3.15 sec
+        Start 282: cryostudio::component_authoring_input
+282/305 Test #282: cryostudio::component_authoring_input ..............   Passed    0.04 sec
+        Start 283: cryostudio::component_authoring_e2e
+283/305 Test #283: cryostudio::component_authoring_e2e ................   Passed    2.17 sec
+        Start 284: cryostudio::component_no_plate_refusal
+284/305 Test #284: cryostudio::component_no_plate_refusal .............   Passed    0.01 sec
+        Start 285: cryostudio::component_no_plate_refusal_transient
+285/305 Test #285: cryostudio::component_no_plate_refusal_transient ...   Passed    0.01 sec
+        Start 286: cryostudio::legacy_plate_cli_e1
+286/305 Test #286: cryostudio::legacy_plate_cli_e1 ....................   Passed    0.61 sec
+        Start 287: cryostudio::cycle_demo1
+287/305 Test #287: cryostudio::cycle_demo1 ............................   Passed    0.07 sec
+        Start 288: cryostudio::cycle_demo2
+288/305 Test #288: cryostudio::cycle_demo2 ............................   Passed    0.13 sec
+        Start 289: cryostudio::sweep_cycle_demo1
+289/305 Test #289: cryostudio::sweep_cycle_demo1 ......................   Passed    1.13 sec
+        Start 290: cryostudio::workshop_route_cycle
+290/305 Test #290: cryostudio::workshop_route_cycle ...................   Passed    0.69 sec
+        Start 291: cryostudio::plate_e2e_ui
+291/305 Test #291: cryostudio::plate_e2e_ui ...........................   Passed    1.02 sec
+        Start 292: cryostudio::export_e2e_plate
+292/305 Test #292: cryostudio::export_e2e_plate .......................   Passed    0.82 sec
+        Start 293: cryostudio::export_e2e_cycle
+293/305 Test #293: cryostudio::export_e2e_cycle .......................   Passed    0.16 sec
+        Start 294: cryostudio::plate_e2e_flooded
+294/305 Test #294: cryostudio::plate_e2e_flooded ......................   Passed    0.46 sec
+        Start 295: cryostudio::plate_e2e_loop_parallel
+295/305 Test #295: cryostudio::plate_e2e_loop_parallel ................   Passed    5.49 sec
+        Start 296: cryostudio::plate_e2e_loop_series
+296/305 Test #296: cryostudio::plate_e2e_loop_series ..................   Passed    0.21 sec
+        Start 297: cryostudio::plate_e2e_loop_secondary_setpoint
+297/305 Test #297: cryostudio::plate_e2e_loop_secondary_setpoint ......   Passed    0.25 sec
+        Start 298: cryostudio::plate_e2e_loop_secondary_ua
+298/305 Test #298: cryostudio::plate_e2e_loop_secondary_ua ............   Passed    0.35 sec
+        Start 299: cryostudio::plate_e2e_loop_secondary_cycle
+299/305 Test #299: cryostudio::plate_e2e_loop_secondary_cycle .........   Passed    0.97 sec
+        Start 300: cryostudio::plate_e2e_loop_secondary_curve
+300/305 Test #300: cryostudio::plate_e2e_loop_secondary_curve .........   Passed   12.66 sec
+        Start 301: cryostudio::plate_e2e_coolant_meg30
+301/305 Test #301: cryostudio::plate_e2e_coolant_meg30 ................   Passed    0.42 sec
+        Start 302: cryostudio::plate_e2e_coolant_ceiling
+302/305 Test #302: cryostudio::plate_e2e_coolant_ceiling ..............   Passed    0.51 sec
+        Start 303: cryostudio::coolant_table_meg30
+303/305 Test #303: cryostudio::coolant_table_meg30 ....................   Passed    0.01 sec
+        Start 304: gpu::plate_async_gpu
+304/305 Test #304: gpu::plate_async_gpu ...............................   Passed    0.79 sec
+        Start 305: cryoparity::smoke
+305/305 Test #305: cryoparity::smoke ..................................   Passed    1.91 sec
+
+100% tests passed, 0 tests failed out of 305
+
+Label Time Summary:
+adaptive       = 129.72 sec*proc (10 tests)
+app            = 193.02 sec*proc (157 tests)
+coolprop       = 269.15 sec*proc (46 tests)
+coupled        =  97.82 sec*proc (10 tests)
+cpu            = 354.90 sec*proc (216 tests)
+cycle          =   0.03 sec*proc (1 test)
+determinism    =   0.12 sec*proc (4 tests)
+golden         =  15.33 sec*proc (5 tests)
+gpu            =  60.71 sec*proc (20 tests)
+plate          = 131.98 sec*proc (62 tests)
+props          =   0.16 sec*proc (2 tests)
+shader         =   0.26 sec*proc (29 tests)
+smoke          =   0.08 sec*proc (1 test)
+
+Total Test time (real) = 447.28 sec

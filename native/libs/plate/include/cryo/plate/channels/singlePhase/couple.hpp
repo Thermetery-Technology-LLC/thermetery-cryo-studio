@@ -1,13 +1,14 @@
 // ============================================================================================
 // cryo/plate/channels/singlePhase/couple.hpp — single-phase (waterblock) orchestrator (N/E7β, [F]).
 //
-// 1:1 port of src/engine/plate/channels/singlePhase/couple.ts (e7-sp-0.2.0). Reuses the sealed-
-// port classification, geodesic binning, the conduction solve and the damped-Picard outer loop;
-// SWAPS the sensible-enthalpy march + single-phase liquid h-field for the two-phase closure. The
-// boiling closure is NEVER reached. The single-phase h is wall-independent, so the outer loop's
-// real fixed point is the duty (Q → split/march → Tf → Robin → conduction → extractDuty → Q); the
-// wall field is carried as the convergence gauge exactly as the two-phase loop does. LEDINEGG_RISK
-// is NOT emitted. SP_BOILING_ONSET when peak T_w > Tsat; SP_HIGH_EXIT_DT on a large exit ΔT.
+// 1:1 port of src/engine/plate/channels/singlePhase/couple.ts (version: E7_SP_ENGINE_VERSION_NATIVE
+// below). Reuses the sealed-port classification, geodesic binning, the conduction solve and the
+// damped-Picard outer loop; SWAPS the sensible-enthalpy march + single-phase liquid h-field for the
+// two-phase closure. The boiling closure is NEVER reached. The single-phase h is wall-independent,
+// so the outer loop's real fixed point is the duty (Q → split/march → Tf → Robin → conduction →
+// extractDuty → Q); the wall field is carried as the convergence gauge exactly as the two-phase
+// loop does. LEDINEGG_RISK is NOT emitted. SP_BOILING_ONSET when peak T_w > Tsat; SP_HIGH_EXIT_DT
+// on a large exit ΔT.
 //
 // The parallel-channel split is the specialized singlePhase/flowSplit (recorded deviation vs the
 // web generic — see that header). Conduction goes through the ConductionBackend, byte-identical
@@ -17,6 +18,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -28,8 +30,12 @@
 
 namespace cryo::plate {
 
-/// E7β single-phase engine semver (mirror of E7_SP_ENGINE_VERSION; stamped present-IFF-sp).
-inline constexpr const char* E7_SP_ENGINE_VERSION_NATIVE = "e7-sp-0.2.0";
+class TecFold;
+
+/// E7β single-phase engine semver, stamped present-IFF-sp. E18 2B.1: an ALIAS of
+/// cryo::E7_SP_ENGINE_VERSION (types.hpp) with no literal of its own, so each stamped version string
+/// has one definition and a types.hpp bump reaches the native single-phase stamp.
+inline constexpr const char* E7_SP_ENGINE_VERSION_NATIVE = cryo::E7_SP_ENGINE_VERSION;
 
 struct SinglePhaseCoupleArgs {
   cryo::PlateSimInput input;
@@ -56,6 +62,16 @@ struct SinglePhaseCoupleArgs {
   /// E14/M4: exclusive upper plate layer for the port seal and leak checks. Set whenever bodies
   /// are placed (== nz unless a component added rows above); absent without bodies.
   std::optional<int64_t> plateTopLayer{};
+
+  // New physical combinations require all three closures (water, solid, active modules)
+  // to converge. A step keeps the same previous solid field throughout the water iteration.
+  TecFold* tecFold{nullptr};
+  bool requireConvergence{false};
+  double rhoCp{0};
+  double dt{0};
+  std::shared_ptr<const std::vector<double>> prevT{};
+  std::shared_ptr<const std::vector<std::uint8_t>> solidMask{};
+  std::function<bool()> cancelled{};
 };
 
 struct SinglePhaseCoupleOutcome {
@@ -66,10 +82,15 @@ struct SinglePhaseCoupleOutcome {
   cryo::PlateChannelsResult channels;
   cryo::ResultProvenance provenance;
   std::vector<cryo::SimWarning> warnings;
+  std::vector<cryo::TecStageResult> tecStages{};
+  std::vector<double> depositedStageWatts{};  ///< In TEC track order, from the accepted solid RHS.
+  std::map<const cryo::HeatSourceRect*, double> coldByRect{};
+  double appliedPower{0};  ///< Ordinary loads plus the hot-side watts actually deposited.
 };
 
-/// Run the coupled single-phase solve. Fatal geometry/spec problems return ok=false; the caller
-/// degrades to the E0 uniform-h solve (warnings carry the reason).
+/// Fatal geometry/spec problems return ok=false with warnings. A caller requesting
+/// TEC or transient water must propagate that refusal. Legacy steady water alone
+/// can still take its uniform-convection fallback.
 SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& args);
 
 }  // namespace cryo::plate

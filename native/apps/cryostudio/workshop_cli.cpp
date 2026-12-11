@@ -48,6 +48,7 @@
 #include "cryo/app/workshop/parts.hpp"
 #include "cryo/app/workshop/scene.hpp"
 #include "cryo/app/workshop_state.hpp"
+#include "fnv1a64.hpp"
 #include "workshop_renderer.hpp"
 
 namespace cryostudio::workshop {
@@ -65,21 +66,8 @@ namespace tubes = cryo::app::tubes;
 constexpr int kDumpW = 1280;
 constexpr int kDumpH = 720;
 
-// --------------------------------------------------------------------------------------------
-// FNV-1a 64 over raw bytes → 16 lowercase hex digits (the mesh-buffer pin).
-// --------------------------------------------------------------------------------------------
-
-std::string fnv1a64Hex(const void* data, std::size_t bytes) {
-  const auto* p = static_cast<const unsigned char*>(data);
-  uint64_t h = 14695981039346656037ULL;
-  for (std::size_t i = 0; i < bytes; i++) {
-    h ^= static_cast<uint64_t>(p[i]);
-    h *= 1099511628211ULL;
-  }
-  char buf[17];
-  std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
-  return std::string(buf);
-}
+// FNV-1a 64 over raw bytes → 16 lowercase hex digits (the mesh-buffer pin): fnv1a64Hex from
+// fnv1a64.hpp, the app's single FNV-1a 64 (E17 1C.1 hoisted it from here; output unchanged).
 
 /// Rounds to the nearest 1e-5 (scene coordinates/normals are O(1) — meters or unit vectors),
 /// computed in double then narrowed, so the quantization step itself doesn't reintroduce

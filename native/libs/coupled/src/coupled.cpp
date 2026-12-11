@@ -89,11 +89,14 @@
 #include <vector>
 
 #include "coupled_internal.hpp"       // E9/β: the mirrored internals, factored (pure code motion)
+#include "cycle_htc.hpp"
+#include "cryo/coupled_htc_version.hpp"
 #include "cryo/cycle/cycle.hpp"       // solveSystem
 #include "props_cache.hpp"            // makeCachedProps (libs/props/src — internal header)
 #include "cryo/plate/channels/satTable.hpp"  // E12γ: SatInterp — rhoF(P_pool) for the jet resolution
 #include "cryo/plate/simulate.hpp"    // simulatePlate (forward E4 solve when solveFor is nullopt)
 #include "cryo/plate/solve_for.hpp"   // measureJunction / measureBurnout / withDesignatedPower (D-V5-1)
+#include "cryo/plate/thin_features.hpp"  // ThinFeatureMeasurementCache (2C.5b: one measurement per run)
 
 namespace cryo::coupled {
 
@@ -180,16 +183,16 @@ void mergeCuratedCycleWarnings(std::vector<cryo::SimWarning>& target, const cryo
 // D-V5-4: stamp the coupled engine version (present-IFF-coupled). Mirror of stampCoupledProvenance
 // (index.ts). ALWAYS set on the two-stage solve-for paths + the coupled-forward feasible path + the
 // forward refusal; the bad-source forward path returns UNSTAMPED (harmless, mirror of index.ts).
-void stampCoupledProvenance(cryo::PlateSimResult& result) {
+void stampCoupledProvenance(cryo::PlateSimResult& result, const char* version = cryo::COUPLED_ENGINE_VERSION) {
   if (!result.provenance.has_value()) {
     cryo::ResultProvenance prov;
     prov.backend = cryo::Backend::Native;
     prov.precisionF64 = true;
     prov.deterministicByte = true;
-    prov.engineVersion = cryo::COUPLED_ENGINE_VERSION;
+    prov.engineVersion = version;
     result.provenance = prov;
   }
-  result.provenance->coupledEngineVersion = cryo::COUPLED_ENGINE_VERSION;
+  result.provenance->coupledEngineVersion = version;
 }
 
 // Map a solved cold loop to a flooded pool spec — EXACTLY selectEffectiveFloodedSpec fromCycle.
@@ -539,7 +542,10 @@ class RunCache {
       const ProgressFn& progress={}) {
     cancellationCheckpoint(cancelled_);
     if(!candidate.discretization || candidate.discretization->mode!=cryo::DiscretizationMode::Adaptive) {
-      auto result=cryo::plate::simulatePlate(candidate,table,backend,progress,std::nullopt,std::nullopt,cancelled_);
+      // Step 2C.5b: every candidate solves the same plate mesh, so the run shares one
+      // thin-feature measurement (thinFeatures_); the warnings are the same bytes without it.
+      auto result=cryo::plate::simulatePlate(candidate,table,backend,progress,std::nullopt,std::nullopt,cancelled_,
+                                             &thinFeatures_);
       cancellationCheckpoint(cancelled_);return result;
     }
     const auto fail=[](const char* code,const std::string& message) {
@@ -632,6 +638,9 @@ class RunCache {
   std::function<bool()> cancelled_;
   std::map<std::string, std::optional<cryo::SatTable>> tables_;
   std::map<double, cryo::SystemResult> cycles_;  ///< R1/C1: exact-Qtotal cycle-solve memo.
+  /// Step 2C.5b: the thin-feature measurement of the run's one plate mesh, taken by the first
+  /// Uniform candidate and reused by the rest (spec 2C's risks table). Primary thread only.
+  cryo::plate::ThinFeatureMeasurementCache thinFeatures_;
 };
 
 // =================================================================================================
@@ -965,6 +974,15 @@ static cryo::PlateSimResult runCoupledPlateImpl(const CoupledPlateArgs& args, cr
                                      cc::ConductionBackend* backend, const ProgressFn& onProgress,
                                      cryo::PropsAPI* auxProps,const std::function<bool()>& cancelled) {
   if (auto refusal = cryo::plate::plateDiscretizationRefusal(args.input)) return std::move(*refusal);
+  // An explicit flooded seed selects the existing pool controller. The DX HTC request carries
+  // only the empirical film coefficient; its refrigerant state comes from the authored cycle.
+  if (args.input.solveFor && !args.input.flooded &&
+      (args.input.wettedMode == WettedMode::InternalChannels ||
+       args.input.wettedMode == WettedMode::AllExceptBase)) {
+    auto result = detail::solveCycleHtcPower(args, rawProps, backend, onProgress, cancelled);
+    stampCoupledProvenance(result, COUPLED_HTC_ENGINE_VERSION);
+    return result;
+  }
   if (args.input.discretization && args.input.discretization->mode == cryo::DiscretizationMode::Adaptive &&
       (args.input.wettedMode!=cryo::WettedMode::FloodedPool || args.input.channels || args.input.bath ||
        !args.input.sourceBodies.empty() || args.input.ihsBlock ||

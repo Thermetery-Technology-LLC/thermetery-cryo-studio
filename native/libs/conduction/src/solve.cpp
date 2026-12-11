@@ -17,6 +17,7 @@
 #include "assemble.hpp"
 #include "cg_cpu.hpp"
 #include "cpu_threads.hpp"
+#include "default_threads_backend.hpp"
 #include "cryo/conduction.hpp"
 #include "cryo/adaptive_diffusion.hpp"
 #include "thread_pool.hpp"
@@ -92,6 +93,19 @@ class CpuBackend final : public ConductionBackend {
     if(!adaptive_)adaptive_=std::make_shared<UnavailableAdaptiveExecution>(reason_);
     return adaptive_;
   }
+  // E19 no-cap: the PCG workspace and the assembly topology cache outlive a solve.
+  std::uint64_t retainedHostBytes() const override {
+    std::uint64_t total = asmCache_.retainedBytes();
+    std::lock_guard<std::mutex> lock(solveMutex_);
+    for (const std::vector<double>* v : {&workspace_.x, &workspace_.r, &workspace_.z, &workspace_.p, &workspace_.q})
+      total += static_cast<std::uint64_t>(v->capacity()) * sizeof(double);
+    return total;
+  }
+  void releaseRetained() override {
+    std::lock_guard<std::mutex> lock(solveMutex_);
+    workspace_ = CpuWorkspace{};
+    asmCache_.clear();
+  }
 
  private:
   std::string reason_;  ///< empty when CPU was the requested preference.
@@ -101,7 +115,7 @@ class CpuBackend final : public ConductionBackend {
   // requested width changes, while the mutex guarantees no worker observes a torn lifetime.
   std::unique_ptr<ThreadPool> pool_;
   CpuWorkspace workspace_;
-  std::mutex solveMutex_;
+  mutable std::mutex solveMutex_;
   AssemblyCache asmCache_;  ///< topology reuse across this backend's solves (byte-neutral).
   std::shared_ptr<adaptive::DiffusionExecutionBackend> adaptive_;
 };
@@ -120,6 +134,9 @@ class DefaultThreadsBackend final : public ConductionBackend {
   const std::string& fallbackReason() const override { return backend_->fallbackReason(); }
   std::shared_ptr<GpuFieldHandle> lastField() const override { return backend_->lastField(); }
   std::shared_ptr<adaptive::DiffusionExecutionBackend> adaptiveExecution() override { return backend_->adaptiveExecution(); }
+  void setHostHeadroom(std::optional<std::uint64_t> bytes) override { backend_->setHostHeadroom(bytes); }
+  std::uint64_t retainedHostBytes() const override { return backend_->retainedHostBytes(); }
+  void releaseRetained() override { backend_->releaseRetained(); }
 
  private:
   std::unique_ptr<ConductionBackend> backend_;
@@ -128,22 +145,35 @@ class DefaultThreadsBackend final : public ConductionBackend {
 
 }  // namespace
 
+std::unique_ptr<ConductionBackend> wrapWithDefaultThreads(std::unique_ptr<ConductionBackend> backend,
+                                                          int threads) {
+  return std::make_unique<DefaultThreadsBackend>(std::move(backend), threads);
+}
+
+std::vector<ConductionDevice> listConductionDevices() {
+#ifdef CRYO_HAS_VULKAN
+  return vk::CgContext::listDevices();
+#else
+  return {};
+#endif
+}
+
 std::unique_ptr<ConductionBackend> makeConductionBackend(BackendPreference preference,
-                                                       int cpuThreadCount) {
+                                                       int cpuThreadCount,
+                                                       const std::string& preferredDeviceId) {
   if (preference == BackendPreference::Cpu)
     return std::make_unique<CpuBackend>(std::string(), cpuThreadCount);
 #ifdef CRYO_HAS_VULKAN
   std::string reason;
-  if (std::unique_ptr<vk::GpuBackend> gpu = vk::makeGpuBackend(reason)) {
-    if (cpuThreadCount > 0)
-      return std::make_unique<DefaultThreadsBackend>(std::move(gpu), cpuThreadCount);
+  if (std::unique_ptr<vk::GpuBackend> gpu = vk::makeGpuBackend(reason, {}, preferredDeviceId)) {
+    if (cpuThreadCount > 0) return wrapWithDefaultThreads(std::move(gpu), cpuThreadCount);
     return gpu;
   }
-  return std::make_unique<CpuBackend>("gpu unavailable: " + reason, cpuThreadCount);
 #else
-  return std::make_unique<CpuBackend>(
-      "gpu unavailable: built without Vulkan (CRYO_BUILD_GPU=OFF)", cpuThreadCount);
+  const std::string reason = "built without Vulkan (CRYO_BUILD_GPU=OFF)";
 #endif
+  const std::string requested = preferredDeviceId.empty() ? "" : " (requested device " + preferredDeviceId + ")";
+  return std::make_unique<CpuBackend>("gpu unavailable" + requested + ": " + reason, cpuThreadCount);
 }
 
 }  // namespace cryo::conduction

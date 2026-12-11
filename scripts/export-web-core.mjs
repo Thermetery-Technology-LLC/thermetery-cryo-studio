@@ -43,11 +43,11 @@
  *   (native-scoped), scripts/calibrate-rp948-*.mjs + scripts/lib/rp948-*
  *   (licensed-data lane), scripts/audit-bath-fluids.mjs,
  *   scripts/capture-novec-sat-table.mjs, scripts/export-design-fixtures.mjs,
- *   scripts/advisor-smoke.sh, the three tests that verify cross-engine
+ *   scripts/advisor-smoke.sh, the two tests that verify cross-engine
  *   artifacts of the closed native product, and one version-constant module
- *   whose only consumer is one of those tests (shipping uncovered live code is
- *   worse than excluding it; remediation A6):
- *     src/engine/plate/transient/version.test.ts
+ *   whose only consumer was a third such test (deleted from the source tree by
+ *   E17 W2; shipping uncovered live code is worse than excluding it;
+ *   remediation A6):
  *     src/store/nativeWorkshopFixture.test.ts
  *     src/engine/validation/thirdPartyNotices.test.ts
  *     src/engine/plate/transient/version.ts
@@ -154,15 +154,14 @@ const ARCHIVE_ROOTS = [
 
 /** Files that arrive via an archive root but must NOT ship (deleted post-extract). */
 const POST_EXTRACT_DELETIONS = [
-  // Verifies native-generated transient golden dumps (validation/golden/expected/native-transient/).
-  'src/engine/plate/transient/version.test.ts',
   // Verifies the native-app-edited design fixture (validation/designs/native-workshop-edited.design.json).
   'src/store/nativeWorkshopFixture.test.ts',
   // Self-tests scripts/generate-third-party-notices.mjs (native release lane, not in this cut).
   'src/engine/validation/thirdPartyNotices.test.ts',
   // Version-only web home of the NATIVE-ONLY transient engine constant: zero web consumers, and
-  // its only test is version.test.ts above (already excluded). Shipping uncovered live code is
-  // worse than excluding it (remediation A6). The cut README's exclusion note lists it.
+  // its only test (version.test.ts, which read the native transient goldens) was deleted from the
+  // source tree by E17 W2 on 2026-11-24. Shipping uncovered live code is worse than excluding it
+  // (remediation A6). The cut README's exclusion note lists it.
   'src/engine/plate/transient/version.ts',
 ];
 

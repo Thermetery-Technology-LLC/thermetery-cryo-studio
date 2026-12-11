@@ -21,9 +21,7 @@ namespace cryostudio::ui {
 inline constexpr std::string_view kBathCondenserAssumed = "BATH_CONDENSER_ASSUMED";
 /// A configured TEC hit thermal runaway: no steady state (the degraded field is not an operating point).
 inline constexpr std::string_view kTecThermalRunaway = "TEC_THERMAL_RUNAWAY";
-/// A configured TEC ran on a deferred composition — E1 coupled / single-phase / supercritical
-/// channels or the E4 flooded pool — where it is not applied (no tecStages). Bath is the one
-/// fully-composed non-E0 mode (TecFold) and never emits this.
+/// A configured TEC was omitted on two-phase or supercritical channels or a flooded pool.
 inline constexpr std::string_view kTecUnsupportedMode = "TEC_UNSUPPORTED_MODE";
 /// E12β (review A3/UB-2): a jet credit was refused and the engine NAMED the reason. The jet-CHF
 /// readout's "not applied" tooltip may only send a reader to this warning when it is on the list —

@@ -31,6 +31,7 @@
 #include <vulkan/vulkan.h>
 
 #include <vk_mem_alloc.h>
+#include "cryo/conduction.hpp"
 
 #include <array>
 #include <cstdint>
@@ -140,7 +141,7 @@ struct VkFns {
   PFN_vkEnumeratePhysicalDevices vkEnumeratePhysicalDevices{nullptr};
   PFN_vkGetPhysicalDeviceFeatures vkGetPhysicalDeviceFeatures{nullptr};
   PFN_vkGetPhysicalDeviceQueueFamilyProperties vkGetPhysicalDeviceQueueFamilyProperties{nullptr};
-  PFN_vkGetPhysicalDeviceProperties vkGetPhysicalDeviceProperties{nullptr};
+  PFN_vkGetPhysicalDeviceProperties2 vkGetPhysicalDeviceProperties2{nullptr};
   PFN_vkCreateDevice vkCreateDevice{nullptr};
   PFN_vkGetDeviceProcAddr vkGetDeviceProcAddr{nullptr};
   // device-level
@@ -193,17 +194,45 @@ struct GpuBuffer {
   void* mapped{nullptr};
 };
 
+struct DeviceCandidate {
+  VkPhysicalDevice handle{VK_NULL_HANDLE};
+  VkPhysicalDeviceProperties props{};
+  std::string uuid;
+  uint32_t queueFamily{0};
+  bool timestamps{false};
+  bool int64{false};
+  uint32_t enumIndex{0};
+  /// VkPhysicalDeviceMaintenance3Properties::maxMemoryAllocationSize (chained into the
+  /// Properties2 query; core since Vulkan 1.1, and every eligible device is 1.2).
+  VkDeviceSize maxMemoryAllocationSize{0};
+};
+
+// The ordered candidates have already passed physical-device and queue eligibility checks.
+const DeviceCandidate* chooseConductionDevice(const std::vector<DeviceCandidate>& ordered,
+                                             const std::string& preferredDeviceId);
+
 class CgContext {
  public:
+  static std::vector<ConductionDevice> listDevices();
+
   // Create the full context. On any failure returns nullptr and sets `reason` to a
   // human-readable message (the factory surfaces it as the CPU-fallback provenance).
   // `spvDir` overrides the committed-SPIR-V directory; empty ⇒ $CRYO_SPV_DIR, else the
   // build-baked default (CRYO_SPV_DIR_DEFAULT).
-  static std::unique_ptr<CgContext> create(std::string& reason, const std::string& spvDir = {});
+  static std::unique_ptr<CgContext> create(std::string& reason, const std::string& spvDir = {},
+                                           const std::string& preferredDeviceId = {});
 
   // Builds the additional CSR pipelines; ordinary Uniform creation keeps its existing shader set.
-  static std::unique_ptr<CgContext> createCsr(std::string& reason,const std::string& spvDir = {});
+  static std::unique_ptr<CgContext> createCsr(std::string& reason, const std::string& spvDir = {},
+                                              const std::string& preferredDeviceId = {});
   VkDeviceSize maxStorageBufferRange() const { return maxStorageBufferRange_; }
+  /// E19 no-cap (the Uniform GPU buffer guard): the device's largest single allocation
+  /// (VkPhysicalDeviceMaintenance3Properties::maxMemoryAllocationSize).
+  VkDeviceSize maxMemoryAllocationSize() const { return maxMemoryAllocationSize_; }
+  /// Size of the largest VK_MEMORY_HEAP_DEVICE_LOCAL_BIT heap, from vmaGetMemoryProperties.
+  VkDeviceSize deviceLocalHeapBytes() const { return deviceLocalHeapBytes_; }
+  /// The device shares host memory: deviceType INTEGRATED_GPU (the GB10) or CPU (llvmpipe).
+  bool unifiedMemory() const { return unifiedMemory_; }
 
   ~CgContext();
   CgContext(const CgContext&) = delete;
@@ -211,6 +240,7 @@ class CgContext {
 
   // ---- device facts ------------------------------------------------------------------------
   const std::string& deviceName() const { return deviceName_; }
+  const std::string& deviceUuid() const { return deviceUuid_; }
   uint32_t vendorID() const { return vendorID_; }
   uint32_t deviceID() const { return deviceID_; }
   bool timestampsValid() const { return timestampsValid_; }
@@ -247,9 +277,14 @@ class CgContext {
 
  private:
   CgContext() = default;
-  static std::unique_ptr<CgContext> createImpl(std::string&,const std::string&,bool csr);
+  static std::unique_ptr<CgContext> createInstance(std::string& reason);
+  static std::unique_ptr<CgContext> createImpl(std::string& reason, const std::string& spvDir,
+                                               bool csr, const std::string& preferredDeviceId);
 
   VkDeviceSize maxStorageBufferRange_{0};
+  VkDeviceSize maxMemoryAllocationSize_{0};
+  VkDeviceSize deviceLocalHeapBytes_{0};
+  bool unifiedMemory_{false};
   VkFns fns_{};
   VkInstance instance_{VK_NULL_HANDLE};
   VkPhysicalDevice physical_{VK_NULL_HANDLE};
@@ -265,6 +300,7 @@ class CgContext {
   std::array<VkPipeline, kCgKernelCount> pipelines_{};
 
   std::string deviceName_;
+  std::string deviceUuid_;
   uint32_t vendorID_{0};
   uint32_t deviceID_{0};
   bool timestampsValid_{false};

@@ -37,8 +37,9 @@
 // formula evaluated on the device's rr. See cg_gpu.hpp for the documented chunk quantization.
 // ============================================================================================
 #include "cg_gpu.hpp"
-#include "cryo/adaptive_gpu.hpp"
+#include "csr_gpu.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cctype>   // isspace (mg grammar tokenizer)
 #include <cerrno>   // ERANGE (strtoll/strtod range check)
@@ -47,7 +48,10 @@
 #include <cstdlib>  // getenv (CRYO_GPU_PRECOND latch), strtoll/strtod
 #include <cstring>
 #include <limits>
+#include <optional>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "../cg_cpu.hpp"
 #include "../parallel.hpp"  // BlockedFor — the deterministic host-pass partition
@@ -93,6 +97,7 @@ static_assert(kMgSmootherBase + 2 * kMgMaxNu <= kMgCoarsestBase,
               "base-7 smoother run would overlap the base-16 coarsest run");
 constexpr VkDeviceSize kRrOffset = kSlotRr * sizeof(double);
 constexpr VkDeviceSize kPartBytes = 2 * 1024 * sizeof(double);
+
 
 // ---- Chebyshev–Jacobi preconditioner rationale (constants live in cg_gpu.hpp) ---------------
 // λmax = 2 is the EXACT Gershgorin bound on D⁻¹A (diag ≥ G·deg, all off-diagonals −G) for the
@@ -277,8 +282,24 @@ bool parseMgGrammar(const std::string& body, MgGrammar& g) {
 
 }  // namespace
 
-std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::string& spvDir) {
-  std::shared_ptr<CgContext> ctx = CgContext::create(reason, spvDir);
+// E19 no-cap: the bytes of ensureArena()'s one-shot multigrid topology upload staging (MG_NB,
+// MG_MULT, MG_CHILD, MG_INTM, MG_PARENT back to back, each start aligned to 8), for the guard.
+// Mirrors the offsets computed at the upload; saturating, so a huge plan cannot wrap.
+std::uint64_t mgTopoStagingBytes(std::uint64_t poolN, std::uint64_t parentN) {
+  namespace m = cryo::conduction::memory;
+  const auto align8 = [](std::uint64_t v) {
+    return v > std::numeric_limits<std::uint64_t>::max() - 7 ? v : (v + 7) & ~std::uint64_t{7};
+  };
+  std::uint64_t off = align8(m::saturatingMul(poolN, 6 * sizeof(int32_t)));   // MG_NB
+  off = align8(m::saturatingAdd(off, m::saturatingMul(poolN, 6 * sizeof(double))));  // MG_MULT
+  off = align8(m::saturatingAdd(off, m::saturatingMul(poolN, 8 * sizeof(int32_t))));  // MG_CHILD
+  off = align8(m::saturatingAdd(off, m::saturatingMul(poolN, sizeof(double))));       // MG_INTM
+  return align8(m::saturatingAdd(off, m::saturatingMul(parentN, sizeof(int32_t))));   // MG_PARENT
+}
+
+std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::string& spvDir,
+                                           const std::string& preferredDeviceId) {
+  std::shared_ptr<CgContext> ctx = CgContext::create(reason, spvDir, preferredDeviceId);
   if (!ctx) return nullptr;
 
   std::unique_ptr<GpuBackend> backend(new GpuBackend(std::move(ctx)));
@@ -511,18 +532,87 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
   return backend;
 }
 
-GpuBackend::GpuBackend(std::shared_ptr<CgContext> ctx) : ctx_(std::move(ctx)) {}
+GpuBackend::GpuBackend(std::shared_ptr<CgContext> ctx) : ctx_(std::move(ctx)) {
+  limits_ = realDeviceLimits();
+}
+
+memory::DeviceLimits GpuBackend::realDeviceLimits() const {
+  memory::DeviceLimits real;
+  real.maxStorageBufferRange = static_cast<std::uint64_t>(ctx_->maxStorageBufferRange());
+  real.maxMemoryAllocationSize = static_cast<std::uint64_t>(ctx_->maxMemoryAllocationSize());
+  real.deviceLocalHeapBytes = static_cast<std::uint64_t>(ctx_->deviceLocalHeapBytes());
+  real.unified = ctx_->unifiedMemory();
+  return real;
+}
+
+void GpuBackend::setDeviceLimitsForTesting(const memory::DeviceLimits& limits) {
+  const memory::DeviceLimits real = realDeviceLimits();
+  limits_.maxStorageBufferRange = std::min(real.maxStorageBufferRange, limits.maxStorageBufferRange);
+  limits_.maxMemoryAllocationSize =
+      std::min(real.maxMemoryAllocationSize, limits.maxMemoryAllocationSize);
+  limits_.deviceLocalHeapBytes = std::min(real.deviceLocalHeapBytes, limits.deviceLocalHeapBytes);
+  limits_.unified = real.unified && limits.unified;
+  destroyArena();
+}
+
+namespace {
+std::uint64_t vectorBytes(const auto& v) {
+  return static_cast<std::uint64_t>(v.capacity()) * sizeof(v[0]);
+}
+std::uint64_t hierarchyBytes(const MgHierarchy& h) {
+  std::uint64_t total = static_cast<std::uint64_t>(h.levels.capacity()) * sizeof(MgLevel);
+  for (const MgLevel& l : h.levels)
+    total += vectorBytes(l.nbTable) + vectorBytes(l.mult) + vectorBytes(l.childTable) +
+             vectorBytes(l.intMult) + vectorBytes(l.parent);
+  return total;
+}
+}  // namespace
+
+std::uint64_t GpuBackend::retainedHostBytes() const {
+  std::uint64_t total = asmCache_.retainedBytes();
+  if (mgHierarchyCache_) total += hierarchyBytes(*mgHierarchyCache_);
+  total += hierarchyBytes(arena_.mgHierarchy);
+  // Host-visible staging (host memory on every device).
+  for (const GpuBuffer* b : {&arena_.upStaging, &arena_.rrStaging, &arena_.xStaging})
+    if (b->buffer != VK_NULL_HANDLE) total += static_cast<std::uint64_t>(b->size);
+  if (limits_.unified) {
+    // Device memory IS host memory here: the arena's device buffers and the published field.
+    const GpuBuffer* device[] = {&arena_.X,      &arena_.R,       &arena_.Z,       &arena_.P,
+                                 &arena_.Q,      &arena_.DIAG,    &arena_.B,       &arena_.NB,
+                                 &arena_.PART,   &arena_.SCAL,    &arena_.CHEB,    &arena_.MG_R,
+                                 &arena_.MG_Z,   &arena_.MG_T,    &arena_.MG_S,    &arena_.MG_DIAG,
+                                 &arena_.MG_NB,  &arena_.MG_MULT, &arena_.MG_CHILD, &arena_.MG_PARENT,
+                                 &arena_.MG_INTM, &arena_.GF,     &arena_.DIAGT};
+    for (const GpuBuffer* b : device)
+      if (b->buffer != VK_NULL_HANDLE) total += static_cast<std::uint64_t>(b->size);
+    if (lastField_ && lastField_->x.buffer != VK_NULL_HANDLE)
+      total += static_cast<std::uint64_t>(lastField_->x.size);
+  }
+  return total;
+}
+
+void GpuBackend::releaseRetained() {
+  // Safe on a half-built arena (destroyArena skips null handles) — SolverThread calls this after
+  // a bad_alloc.
+  destroyArena();
+  mgHierarchyCache_.reset();
+  mgHierarchyTag_.reset();
+  mgHierarchyTagN_ = 0;
+  asmCache_.clear();
+  lastField_ = nullptr;
+}
 
 GpuBackend::~GpuBackend() { destroyArena(); }
 
 std::shared_ptr<adaptive::DiffusionExecutionBackend> GpuBackend::adaptiveExecution() {
   std::lock_guard<std::mutex> lock(adaptiveExecutionMutex_);
-  if(!adaptiveExecution_)adaptiveExecution_=adaptive::makeAdaptiveGpuExecutionBackend();
+  if (!adaptiveExecution_) adaptiveExecution_ = makeCsrGpuExecutionBackend(ctx_->deviceUuid());
   return adaptiveExecution_;
 }
 
 ConductionSolution GpuBackend::solve(const ConductionProblem& problem, int threadCount) {
   fallbackReason_.clear();  // describe()/fallbackReason() reflect the LAST solve only
+  guardMissed_ = false;
   AssembledSystem A = asmCache_.assemble(problem);
   if (A.earlyOut) return A.solution;
 
@@ -536,6 +626,13 @@ ConductionSolution GpuBackend::solve(const ConductionProblem& problem, int threa
   fallbackReason_ = "gpu solve fell back to cpu: " + reason;
   lastField_ = nullptr;
   destroyArena();
+  if (guardMissed_) {
+    // E19 no-cap: the guard found that this topology does not fit the device. destroyArena()
+    // keeps the hierarchy cache; free it too, since no GPU arena of this topology will use it.
+    mgHierarchyCache_.reset();
+    mgHierarchyTag_.reset();
+    mgHierarchyTagN_ = 0;
+  }
   return solveAssembled(A, problem, threadCount);
 }
 
@@ -558,7 +655,12 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
     reason = "assembled system is missing its topology arrays (active/nbTable)";
     return false;
   }
-  if (n <= 0 || n > 100000000) {  // uint32 push-constant + 6n int32 table sanity bound
+  // E19 no-cap: no upper bound on n here. ensureArena()'s guard checks NB (24n bytes) against
+  // maxStorageBufferRange, a uint32 limit, before anything is allocated, so n < 2^32 / 24 and
+  // the uint32 push constant and the shaders' 32-bit indices hold: `6u*i` (cg_stencil.comp:30)
+  // stays below 24n, and `8u*o` (mg_restrict.comp:46) below 32 poolN, the MG_CHILD bytes that
+  // the guard checks against the same range once the hierarchy is known.
+  if (n <= 0) {
     reason = "active unknown count out of GPU range (n=" + std::to_string(n) + ")";
     return false;
   }
@@ -814,23 +916,53 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
   const VkDeviceSize gfBytes = wantGf ? static_cast<VkDeviceSize>(n) * 6 * sizeof(double) : 0;
   const VkDeviceSize upBytes = 3 * vecBytes + nbBytes + kScalBytes + gfBytes + (wantGf ? vecBytes : 0);
 
+  // ---- E19 no-cap: the buffer guard, BEFORE the first allocation ------------------------------
+  // The planned arena (conduction_memory.hpp) with the multigrid pools at their pre-hierarchy
+  // guess (poolN = n/2, parentN = 3n/2): each storage buffer
+  // against maxStorageBufferRange, each allocation against maxMemoryAllocationSize, the device
+  // total against 90% of the device-local heap (discrete devices), and the GPU path's extra
+  // host memory (plus the device total on a unified device) against the headroom the caller
+  // left (setHostHeadroom). A miss falls back to the CPU for this solve (solve()).
+  {
+    const std::uint64_t un = static_cast<std::uint64_t>(n);
+    const std::uint64_t poolN = useMg_ ? un / 2 : 0;
+    const std::uint64_t parentN = useMg_ ? memory::saturatingAdd(un, un / 2) : 0;
+    const std::vector<memory::GpuBufferPlan> plan =
+        memory::uniformGpuBuffers(un, wantGf, poolN, parentN);
+    if (std::optional<std::string> miss = memory::checkUniformGpuPlan(
+            plan, limits_, hostHeadroom_, memory::gpuHostExtraBytes(un))) {
+      reason = *miss;
+      guardMissed_ = true;
+      destroyArena();
+      return false;
+    }
+  }
+  const auto dev = [&](VkDeviceSize size, GpuBuffer& out) {
+    ++arenaBufferCreates_;
+    return ctx.createDeviceBuffer(size, out, reason);
+  };
+  const auto host = [&](VkDeviceSize size, bool forReadback, GpuBuffer& out) {
+    ++arenaBufferCreates_;
+    return ctx.createHostBuffer(size, forReadback, out, reason);
+  };
+
   // ---- device + staging buffers ---------------------------------------------------------------
-  if ((wantGf && (!ctx.createDeviceBuffer(gfBytes, ar.GF, reason) ||
-                  !ctx.createDeviceBuffer(vecBytes, ar.DIAGT, reason))) ||
-      !ctx.createDeviceBuffer(vecBytes, ar.X, reason) ||
-      !ctx.createDeviceBuffer(vecBytes, ar.R, reason) ||
-      !ctx.createDeviceBuffer(vecBytes, ar.Z, reason) ||
-      !ctx.createDeviceBuffer(vecBytes, ar.P, reason) ||
-      !ctx.createDeviceBuffer(vecBytes, ar.Q, reason) ||
-      !ctx.createDeviceBuffer(vecBytes, ar.DIAG, reason) ||
-      !ctx.createDeviceBuffer(vecBytes, ar.B, reason) ||
-      !ctx.createDeviceBuffer(nbBytes, ar.NB, reason) ||
-      !ctx.createDeviceBuffer(kPartBytes, ar.PART, reason) ||
-      !ctx.createDeviceBuffer(kScalBytes, ar.SCAL, reason) ||
-      !ctx.createDeviceBuffer(vecBytes, ar.CHEB, reason) ||
-      !ctx.createHostBuffer(upBytes, /*forReadback=*/false, ar.upStaging, reason) ||
-      !ctx.createHostBuffer(sizeof(double), /*forReadback=*/true, ar.rrStaging, reason) ||
-      !ctx.createHostBuffer(vecBytes, /*forReadback=*/true, ar.xStaging, reason)) {
+  if ((wantGf && (!dev(gfBytes, ar.GF) ||
+                  !dev(vecBytes, ar.DIAGT))) ||
+      !dev(vecBytes, ar.X) ||
+      !dev(vecBytes, ar.R) ||
+      !dev(vecBytes, ar.Z) ||
+      !dev(vecBytes, ar.P) ||
+      !dev(vecBytes, ar.Q) ||
+      !dev(vecBytes, ar.DIAG) ||
+      !dev(vecBytes, ar.B) ||
+      !dev(nbBytes, ar.NB) ||
+      !dev(kPartBytes, ar.PART) ||
+      !dev(kScalBytes, ar.SCAL) ||
+      !dev(vecBytes, ar.CHEB) ||
+      !host(upBytes, /*forReadback=*/false, ar.upStaging) ||
+      !host(sizeof(double), /*forReadback=*/true, ar.rrStaging) ||
+      !host(vecBytes, /*forReadback=*/true, ar.xStaging)) {
     destroyArena();
     return false;
   }
@@ -928,21 +1060,43 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
       destroyArena();
       return false;
     }
+    // E19 no-cap: the guard again, now with the exact pool extents (a thin domain can coarsen
+    // less than the n/2 the first check guessed, a 3-D one more): the whole arena with the real
+    // pools, plus the topology upload staging (host only, sized only now), against every limit
+    // of the first check, before any pool or the staging is allocated.
+    {
+      std::vector<memory::GpuBufferPlan> exact =
+          memory::uniformGpuBuffers(static_cast<std::uint64_t>(n), wantGf,
+                                    static_cast<std::uint64_t>(poolN),
+                                    static_cast<std::uint64_t>(parentN));
+      exact.push_back({"MG_TOPO_STAGING",
+                       mgTopoStagingBytes(static_cast<std::uint64_t>(poolN),
+                                          static_cast<std::uint64_t>(parentN)),
+                       false, false});
+      if (std::optional<std::string> miss = memory::checkUniformGpuPlan(
+              exact, limits_, hostHeadroom_,
+              memory::gpuHostExtraBytes(static_cast<std::uint64_t>(n)))) {
+        reason = *miss;
+        guardMissed_ = true;
+        destroyArena();
+        return false;
+      }
+    }
     const VkDeviceSize poolD = static_cast<VkDeviceSize>(poolN) * sizeof(double);
     const VkDeviceSize nbD = static_cast<VkDeviceSize>(poolN) * 6 * sizeof(int32_t);
     const VkDeviceSize multD = static_cast<VkDeviceSize>(poolN) * 6 * sizeof(double);
     const VkDeviceSize childD = static_cast<VkDeviceSize>(poolN) * 8 * sizeof(int32_t);
     const VkDeviceSize parentD = static_cast<VkDeviceSize>(parentN) * sizeof(int32_t);
-    if (!ctx.createDeviceBuffer(poolD, ar.MG_R, reason) ||
-        !ctx.createDeviceBuffer(poolD, ar.MG_Z, reason) ||
-        !ctx.createDeviceBuffer(poolD, ar.MG_T, reason) ||
-        !ctx.createDeviceBuffer(static_cast<VkDeviceSize>(sN) * sizeof(double), ar.MG_S, reason) ||
-        !ctx.createDeviceBuffer(poolD, ar.MG_DIAG, reason) ||
-        !ctx.createDeviceBuffer(nbD, ar.MG_NB, reason) ||
-        !ctx.createDeviceBuffer(multD, ar.MG_MULT, reason) ||
-        !ctx.createDeviceBuffer(childD, ar.MG_CHILD, reason) ||
-        !ctx.createDeviceBuffer(parentD, ar.MG_PARENT, reason) ||
-        !ctx.createDeviceBuffer(poolD, ar.MG_INTM, reason)) {
+    if (!dev(poolD, ar.MG_R) ||
+        !dev(poolD, ar.MG_Z) ||
+        !dev(poolD, ar.MG_T) ||
+        !dev(static_cast<VkDeviceSize>(sN) * sizeof(double), ar.MG_S) ||
+        !dev(poolD, ar.MG_DIAG) ||
+        !dev(nbD, ar.MG_NB) ||
+        !dev(multD, ar.MG_MULT) ||
+        !dev(childD, ar.MG_CHILD) ||
+        !dev(parentD, ar.MG_PARENT) ||
+        !dev(poolD, ar.MG_INTM)) {
       destroyArena();
       return false;
     }
@@ -961,7 +1115,7 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
       const VkDeviceSize offParentB = align8(offIntm + poolD);
       const VkDeviceSize topoBytes = align8(offParentB + parentD);
       GpuBuffer stage{};
-      if (!ctx.createHostBuffer(topoBytes, /*forReadback=*/false, stage, reason)) {
+      if (!host(topoBytes, /*forReadback=*/false, stage)) {
         destroyArena();
         return false;
       }

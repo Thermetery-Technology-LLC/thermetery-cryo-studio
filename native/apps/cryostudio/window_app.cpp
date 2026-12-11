@@ -16,12 +16,26 @@
 // ============================================================================================
 #include "window_app.hpp"
 
+#include "build_info.hpp"  // E17 1C.6: releaseLine() opens the PNG footer
 #include "cli_options.hpp"
+#include "build_info.hpp"  // E17 1D.2: the About release line
 #include "credits.hpp"
+#include "export_field_vtk.hpp"  // E17 1C.5: File > Export > Temperature field (temperatureFieldVtk)
+#include "export_stamp.hpp"  // E17 1C.2: the transient CSV stamp
+#include "export_tables.hpp"  // E17 1C.2: kTableTransientMarch
+#include "export_write.hpp"  // E17 1C.7: every export write is atomic
+#include "document_session.hpp"  // E17 1A.2: deferred document actions, save prompt, lifecycle hooks
 #include "gpu_window.hpp"
+#include "run_history_session.hpp"  // E18 2E.3: run history and its .cryoruns sidecar
+#include "run_fingerprint.hpp"      // E18 2E.4: the history rows' current-state hashes
+#include "ui/run_history_panel.hpp"  // E18 2E.4: drawRunHistory in Plate Lab and Results
+#include "ui/sweep_panel.hpp"        // E18 2E.6: the Sweep window (Simulate > Sweep…)
 #include "field_texture.hpp"
+#include "png_write.hpp"  // E17 1C.6: File > Export PNG crop and encode
 #include "solver_thread.hpp"
 #include "transient_cli.hpp"  // E9/α: shared app→engine transient lowering (CLI + shell, one def)
+#include "ui/help_links.hpp"  // E17 1D.2: Help items, targets, the About release line
+#include "ui/export_menu_model.hpp"  // E17 1C.5: File > Export items, enable rules, stamps
 #include "ui/chrome_state.hpp"  // N5.2: ChromeState/ChromeActions + drawTopBar/drawStatusBar
 #include "ui/ui_scale.hpp"      // session UI scale (Windows display-scale mirror)
 #include "ui/results_view.hpp"  // N5.3: drawResultsView (Results window content)
@@ -32,9 +46,11 @@
 #include "ui/platelab/loadmap_editor.hpp"  // N7: drawLoadMapEditor
 #include "cryo/app/loadmap.hpp"
 #include "cryo/app/project_file_io.hpp"
+#include "cryo/app/host_memory.hpp"  // E19 no-cap: the per-run host memory budget
 #include "ui/platelab/loop_panel.hpp"      // E13/P2: the native-only Loop card + results section
 #include "ui/platelab/plate_panels.hpp"    // N7: PlateLabUiState + the four plate-lab cards
 #include "ui/platelab/plate_viewport.hpp"
+#include "ui/platelab/plate_model_tree.hpp"
 #include "ui/platelab/plate_panel_model.hpp"
 #include "cryo/plate/adaptive_plate_transient.hpp"
 #include "ui/transient/transient_panels.hpp"  // E9/α: native-only transient UI (own view-model)
@@ -60,16 +76,18 @@
 #include <imgui_internal.h>  // DockBuilder API (per-view initial dock layouts; N5.2)
 
 #include <algorithm>
+#include <cfloat>   // FLT_MAX (E17 1C.6 footer measure)
 #include <cmath>    // std::fabs/std::isfinite (E9/α peak-source attribution)
 #include <cstdint>  // int64_t (E9/α transient config lowering)
 #include <cstdio>
 #include <cstdlib>  // std::getenv (APPDATA lookup, _WIN32 boundary)
+#include <filesystem>  // E17 1C.5: export paths are built from UTF-8 (std::u8string)
 #include <limits>   // std::numeric_limits (E9/α peak-source attribution)
 #include <ctime>  // std::time/std::strftime — date-stamped default Save filename (UI boundary only)
 #include <fstream>
-#include <filesystem>
 #include <memory>
 #include <optional>
+#include <random>   // E18 2E.3: the run-history id nonce
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -84,6 +102,11 @@
 #include <direct.h>  // _mkdir
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>  // glfwGetWin32Window → HWND for the native file dialogs
+// <windows.h> pulls in winspool.h, whose DocumentEvent macro (DocumentEventA/W) would rename
+// cryostudio::DocumentEvent below. The printer API is not used here.
+#ifdef DocumentEvent
+#undef DocumentEvent
+#endif
 #endif
 
 namespace {
@@ -128,16 +151,71 @@ struct ShellState {
   cryostudio::ui::PlateViewportState plateViewport;
   cryostudio::ui::PlateViewportCache plateViewportCache;
   bool showCredits{false};                     // Help > About toggles the Credits window
+  // E17 1D.2: Help. A click touches no AppState field (no undo entry, no dirty flag).
+  std::string helpFallback;  // non-empty: the address no opener could open; the 'Open link' window shows it
+  std::string exeDir{cryostudio::executableDirectory()};  // where docs/ and RELEASE.json live
+  // The About line, cached at startup: build_info::releaseLine() plus the RELEASE.json name.
+  std::string releaseLine{cryostudio::ui::aboutReleaseLine(cryostudio::releaseLine(),
+                                                           cryostudio::ui::releaseName(exeDir))};
   void* hwnd{nullptr};                         // GLFW window HWND, for the native file dialogs
 
   // N5.2 chrome integration ------------------------------------------------------------------
   cryostudio::WindowDocumentSession document;
-  bool saveDesignRequested{false};
+  // Ctrl+S / Ctrl+Shift+S are deferred one frame (ClearActiveID, then act) like every
+  // PendingAction, so an active numeric/text draft commits before serialization.
+  enum class SaveRequest { None, Save, SaveAs };
+  SaveRequest saveRequest{SaveRequest::None};
+  // E17 1B.8: the frame's document transaction is open, from buildUi's beginDocumentEdit to its
+  // frame-end commit (the pairs in between close and reopen it). A save or a Run that commits the
+  // transient draft reads it, so the draft's step leaves the transaction as it found it.
+  bool documentEditOpen = false;
+
+  // E17 1A.2 document session (spec 1A "Shell control flow") ---------------------------------
+  // Replace and close requests queue here and resolve on a later frame through the save prompt.
+  // The lifecycle hook lists are registered once in runWindowSession (registerShellDocumentHooks).
+  cryostudio::DocumentSession session;
+  cryostudio::RecentFiles recentFiles;
+  // E17 1A.4: autosave, the session lock and the recovery candidates (spec 1A "Autosave and
+  // recovery"). Declared before `app`, so it is destroyed after it; its destructor leaves every
+  // file in place (an unclean exit stays recoverable), and only a clean exit calls finish().
+  cryostudio::AutosaveSession autosave;
+  /// meta.originalPath of a recovered design while it stays Untitled: the title shows
+  /// '<file> (recovered)*' and Save As offers this path (D-E17-1). Cleared by a save or another
+  /// replace.
+  std::optional<std::string> recoveredFrom;
+  bool autosaveFailureShown{false};  ///< the one banner for a failed autosave write
+  /// E17 1A.9: the state folder (empty: none, and the crash recovery item is disabled) and the
+  /// crash recovery option as the user chose it (crash-recovery.txt; the File menu's check mark).
+  std::filesystem::path stateDirectory;
+  bool crashRecovery{true};
+  bool closeRequested{false};  ///< the window asked to close this iteration (X, Alt+F4, simulated)
+  bool closeApproved{false};   ///< Close ran (clean, saved or Don't Save): leave the main loop
+  /// The modified marker shown in the title and top bar, re-evaluated at most every 250 ms
+  /// (documentKey cost on large designs) and at once after a replace or save. Prompts and saves
+  /// always evaluate the exact state (documentModified).
+  bool modifiedDisplay{false};
+  double modifiedEvaluatedAt{0.0};
+  bool modifiedRefreshDue{true};
   cryo::app::AppState app{cryo::app::PlateCreationPolicy::NativeQualifiedDefaults};
   // Native interactive creation opts in; authoritative file loading retains saved/absent modes.
   // Declared after AppState so its destructor stops/joins the worker before AppState is destroyed.
   cryostudio::SolverThread solver;  // N3.3 raw plate + N5.1 cycle + N7 auto-plate
   cryostudio::WindowAsyncController asyncController;
+  // E18 2E.3: the run history of the active design, persisted to '<design>.cryoruns'. It follows
+  // the document through 1A's lifecycle hooks (registerRunHistoryHooks) and is adopted directly
+  // after startup staging. A run never marks the design modified (D-E18-7).
+  cryostudio::RunHistorySession runHistory;
+  // E18 2E.4: what the two history sections draw from. The cache keeps the current-state plate
+  // and cycle hashes by revision pair, so an open section hashes only after an edit.
+  cryostudio::RunFingerprintCache runFingerprints;
+  cryostudio::ui::RunHistoryPanelState plateHistoryPanel;
+  cryostudio::ui::RunHistoryPanelState cycleHistoryPanel;
+  // E18 2E.6: the Sweep window (Simulate > Sweep…). The sweep itself lives in asyncController;
+  // the shell keeps when each point settled (its CSV created_utc) and how many sweeps it began
+  // (the CSV's sweep_id).
+  cryostudio::ui::SweepWindowState sweepWindow;
+  std::vector<std::string> sweepPointUtc;
+  std::size_t sweepsBegun{0};
   cryostudio::ui::ChromeState chrome;  // transient load-error banner
 
   // N6 Builder view --------------------------------------------------------------------------
@@ -153,6 +231,11 @@ struct ShellState {
   // own field viewport preferences (transient.viewport) + this cache.
   cryostudio::ui::TransientUiState transient;
   cryostudio::ui::PlateViewportCache transientViewportCache;
+  /// E17 1A.2 draft-pending check: the config the editable spec draft lowered to at its last
+  /// seed (design load or replace, window open, undo, Run, Save). The draft is pending, and the
+  /// design reads modified, while transientConfigFromDraft(normalizeSpecDraft(draft)) differs
+  /// from it by transientConfigsEquivalent.
+  cryo::app::PlateTransientConfig transientDraftSeed;
   /// Integration seam 2d: the transient window's scrubbed-field viewport gets its OWN
   /// FieldTexture — the plate-lab viewport owns fieldTex, and sharing one texture would thrash
   /// re-uploads every frame while both windows are visible (each viewport's render key differs).
@@ -233,14 +316,52 @@ struct ShellState {
   /// byte-identical results with the web engine; GPU results are deterministic per device but
   /// differ from CPU in low-order bits (the D-N6 tolerance contract).
   bool plateGpuEngine{false};
+  std::string computeGpuId;  // selected Vulkan device UUID; empty uses automatic selection
+  std::optional<std::vector<cryo::conduction::ConductionDevice>> computeDevices;
   /// CPU solver width for this session (0 = auto), including GPU fallback.
   int cpuThreads{0};
+
+  /// E17 1C.6: File > Export PNG. A click arms `requested`; the capture runs only then. One
+  /// settle frame lets the File menu close, so the next frame is the capture frame: buildUi
+  /// draws the footer over the captured area, the frame renderer copies the presented image,
+  /// and the main loop crops, encodes and saves it. Window facts are refreshed by the loop
+  /// before every buildUi.
+  struct PngCapture {
+    std::optional<cryostudio::ui::ExportMenuItem> requested;
+    int settleFrames{0};
+    bool captureFrame{false};  ///< this frame is the capture frame
+    // Window facts (GpuWindow), set by the main loop each frame.
+    bool swapchainTransferSrc{false};
+    bool captureSupported{false};
+    bool framebufferVisible{false};
+    // Recorded while building each frame: the main menu bar's bottom edge, and the plate
+    // viewport child's visible rectangle and the result it draws (the Plate Lab view only).
+    float menuBarBottom{0.0f};
+    bool viewportDrawnThisFrame{false};
+    bool viewportShown{false};  ///< drawn in the last completed frame (the menu reads this)
+    ImVec2 viewportMin{0.0f, 0.0f};
+    ImVec2 viewportMax{0.0f, 0.0f};
+    std::shared_ptr<const cryo::PlateSimResult> viewportResult;
+    // The capture frame's area in ImGui coordinates, and its stamp.
+    ImVec2 rectMin{0.0f, 0.0f};
+    ImVec2 rectMax{0.0f, 0.0f};
+    cryostudio::ExportStamp stamp;
+  } png;
 };
 
 // Workshop route edits are debounced before they update edge.line. Any action that consumes or
 // replaces the graph must first publish the visible route state; flushAll is idempotent.
 void flushWorkshopWrites(ShellState& st) {
   if (st.workshopUi.writeback) st.workshopUi.writeback->flushAll();
+}
+
+// E17 1B.5: every commit the shell makes goes through here, except the restore lambda's own. A
+// marked step is flushed first, so the gesture's debounced line writes join the same step and
+// each pushed entry's edge lines match its routes. An unmarked commit does not flush: its writes
+// arrive later and are absorbed into the present state.
+bool commitDocumentEditFlushed(ShellState& st) {
+  if (st.app.hasPendingUserEdit()) flushWorkshopWrites(st);
+  return st.app.commitDocumentEdit();
 }
 
 // E9/α F-3: transient lifecycle across design loads (defined beside the transient seam below;
@@ -283,16 +404,35 @@ struct ShellSessionLifetime {
   }
 };
 
-// Apply the session UI scale: rebuild the style from its defaults at the chosen scale (the
-// app's only style setup is StyleColorsDark — ScaleAllSizes on a fresh style stays
-// deterministic and non-cumulative), let ImGui 1.92's dynamic-font path rasterize crisply via
-// style.FontScaleDpi (no atlas rebuild), and publish the scale for the absolute-px widgets
-// (cryostudio::ui::uiScale — field widths, the viewport legend). Call ONLY between frames.
+// Rebuild from the unscaled style when the monitor changes so sizes never compound.
 void applyUiScale(ShellState& st) {
   const float s = st.scaleWithWindows ? st.systemScale : 1.0f;
   ImGuiStyle& style = ImGui::GetStyle();
   style = ImGuiStyle();
   ImGui::StyleColorsDark();
+  style.FrameRounding = 3.0f;
+  style.PopupRounding = 4.0f;
+  style.ScrollbarSize = 12.0f;
+  style.GrabRounding = 3.0f;
+  const ImVec4 surface = ImColor(20, 28, 36);
+  const ImVec4 field = ImColor(35, 48, 59);
+  const ImVec4 hover = ImColor(44, 68, 81);
+  const ImVec4 selected = ImColor(38, 84, 99);
+  const ImVec4 accent = ImColor(83, 215, 240);
+  auto& colors = style.Colors;
+  colors[ImGuiCol_Text] = ImColor(224, 234, 242);
+  colors[ImGuiCol_TextDisabled] = ImColor(154, 173, 187);
+  colors[ImGuiCol_WindowBg] = surface;
+  colors[ImGuiCol_MenuBarBg] = colors[ImGuiCol_TitleBg] = ImColor(15, 22, 29);
+  colors[ImGuiCol_PopupBg] = ImColor(26, 37, 47);
+  colors[ImGuiCol_Border] = colors[ImGuiCol_Separator] = ImColor(53, 69, 82);
+  colors[ImGuiCol_FrameBg] = colors[ImGuiCol_Button] = colors[ImGuiCol_Header] = field;
+  colors[ImGuiCol_FrameBgHovered] = colors[ImGuiCol_ButtonHovered] = colors[ImGuiCol_HeaderHovered] = hover;
+  colors[ImGuiCol_FrameBgActive] = colors[ImGuiCol_ButtonActive] = colors[ImGuiCol_HeaderActive] = selected;
+  colors[ImGuiCol_TitleBgActive] = colors[ImGuiCol_TabSelected] = field;
+  colors[ImGuiCol_Tab] = surface;
+  colors[ImGuiCol_TabHovered] = hover;
+  colors[ImGuiCol_CheckMark] = colors[ImGuiCol_SliderGrab] = colors[ImGuiCol_NavCursor] = accent;
   style.ScaleAllSizes(s);
   style.FontScaleDpi = s;
   cryostudio::ui::setUiScale(s);
@@ -335,6 +475,13 @@ void showFileError(ShellState& st, std::string error) {
   st.chrome.loadErrorUntil = ImGui::GetTime() + 6.0;
 }
 
+void recordRecentFile(ShellState& st, const std::optional<std::string>& path) {
+  std::string error;
+  if (path && !st.recentFiles.record(*path, error)) {
+    showFileError(st, "Open Recent: cannot save recent.json: " + error);
+  }
+}
+
 // Start a cycle run with the caller's navigation policy. The worker carries the generation token;
 // the shell retains `stay` beside that token so a tab switch while solving cannot rewrite intent.
 bool startCycleRun(ShellState& st, bool stay) {
@@ -353,7 +500,7 @@ bool startCycleRun(ShellState& st, bool stay) {
 void applyConductionEnginePreference(ShellState& st) {
   st.solver.setBackendPreference(st.plateGpuEngine
                                      ? cryo::conduction::BackendPreference::Gpu
-                                     : cryo::conduction::BackendPreference::Cpu);
+                                     : cryo::conduction::BackendPreference::Cpu, st.computeGpuId);
   st.solver.setCpuThreadCount(st.cpuThreads);
 }
 
@@ -401,7 +548,7 @@ cryostudio::WindowAsyncEvents takeWindowAsyncEvents(ShellState& st) {
   if (auto done = st.solver.takePlateAutoResult()) {
     if (done->token.has_value()) {
       events.plate = cryostudio::WindowPlateCompletion{
-          std::move(done->result), *done->token};
+          std::move(done->result), *done->token, std::move(done->backend)};
     } else {
       events.plateCompletionTokenMissing = true;
     }
@@ -411,7 +558,8 @@ cryostudio::WindowAsyncEvents takeWindowAsyncEvents(ShellState& st) {
   // exclusive per run (the store routes to exactly one), so draining both here cannot double-finish.
   if (auto done = st.solver.takeCoupledResult()) {
     if (done->token.has_value()) {
-      events.plate = cryostudio::WindowPlateCompletion{std::move(done->result), *done->token};
+      events.plate = cryostudio::WindowPlateCompletion{
+          std::move(done->result), *done->token, std::move(done->backend)};
     } else {
       events.plateCompletionTokenMissing = true;
     }
@@ -447,73 +595,461 @@ cryostudio::WindowAsyncEvents takeWindowAsyncEvents(ShellState& st) {
   return events;
 }
 
+// E18 2F.5 (spec 2F, "Custom editor and property preview"): the Loop card's property preview,
+// polled once per frame beside the loop mailbox. The UI thread never calls CoolProp and never
+// waits: CoolProp and INCOMP previews go to the worker's coalescing preview mailbox (a newer
+// request replaces a waiting one) and come back here by ticket; library and custom fluids are
+// built here, CoolProp-free. A completion is shown only for the request the card still waits
+// for (acceptCoolantPreview: its ticket AND its fluid, pressure and anchor), so an answer that
+// arrives after its draft changed or after a document replace is dropped. Nothing here touches
+// the engine coordinator, the run history, the document history or a revision: a preview is not
+// a run and not an edit. Outside the Plate Lab no request is made.
+void pollCoolantPreview(ShellState& st) {
+  cryostudio::ui::CoolantPreviewState& preview = st.platelab.coolantPreview;
+  if (std::optional<cryostudio::SolverThread::CoolantPreviewDone> done =
+          st.solver.takeCoolantPreview()) {
+    (void)cryostudio::ui::acceptCoolantPreview(preview, done->ticket, std::move(done->preview));
+  }
+  preview.workerBusy = st.solver.busy();
+  const std::optional<cryostudio::ui::CoolantPreviewRequest> request =
+      st.app.view == cryo::app::AppView::Platelab ? cryostudio::ui::coolantPreviewRequest(st.app)
+                                                  : std::nullopt;
+  switch (cryostudio::ui::stepCoolantPreview(preview, request)) {
+    case cryostudio::ui::CoolantPreviewStep::SubmitToWorker:
+      cryostudio::ui::coolantPreviewSubmitted(
+          preview, st.solver.submitCoolantPreview(request->fluid, request->pressure,
+                                                  request->anchorK));
+      break;
+    case cryostudio::ui::CoolantPreviewStep::ComputeHere:
+      if (std::optional<cryostudio::ui::CoolantPreview> local = cryostudio::previewCoolantWithoutProps(
+              request->fluid, request->pressure, request->anchorK)) {
+        (void)cryostudio::ui::acceptLocalCoolantPreview(preview, std::move(*local));
+      }
+      break;
+    case cryostudio::ui::CoolantPreviewStep::None:
+      break;
+  }
+}
+
+// ---- E17 1A.2: document state, deferred actions and lifecycle hooks -------------------------
+
+// The transient spec draft reaches plate.transient only on Run (or Save). It is pending while it
+// lowers to a different config than at its last seed, compared by value like the staleness check.
+void captureTransientDraftSeed(ShellState& st) {
+  st.transientDraftSeed = cryostudio::ui::transientConfigFromDraft(
+      cryostudio::ui::normalizeSpecDraft(st.transient.spec));
+}
+
+bool transientDraftPending(const ShellState& st) {
+  const cryo::app::PlateTransientConfig current = cryostudio::ui::transientConfigFromDraft(
+      cryostudio::ui::normalizeSpecDraft(st.transient.spec));
+  return !cryostudio::ui::transientConfigsEquivalent(current, st.transientDraftSeed);
+}
+
+// Persist the draft exactly as Run does (normalize, write plate.transient, advance the plate
+// input revision), then take it as the new seed. Run and Save both call this, only through
+// commitTransientDraftAsStep.
+void commitTransientDraft(ShellState& st) {
+  st.transient.spec = cryostudio::ui::normalizeSpecDraft(st.transient.spec);
+  st.app.plate.transient = cryostudio::ui::transientConfigFromDraft(st.transient.spec);
+  st.app.markPlateInputChanged();
+  captureTransientDraftSeed(st);
+}
+
+// E17 1B.8 ([F] ruling 49): the draft's commit is its own "Edit transient settings" undo step on
+// every path, a Run and every save, whether or not the frame's transaction is still open.
+void commitTransientDraftAsStep(ShellState& st) {
+  cryostudio::TransientDraftStep step;
+  step.transactionOpen = st.documentEditOpen;
+  step.flushBeforeMarkedCommit = [&st]() { flushWorkshopWrites(st); };
+  step.writeDraft = [&st]() { commitTransientDraft(st); };
+  cryostudio::commitTransientDraftStep(st.app, step);
+}
+
+// The exact modified state the prompt and every save use: the value-based document key, or a
+// transient draft that has not yet been committed.
+bool documentModified(const ShellState& st) {
+  return st.app.documentDirty() || transientDraftPending(st);
+}
+
+// The title/top-bar marker: re-evaluated at most every 250 ms, or at once after a replace/save.
+void refreshModifiedDisplay(ShellState& st) {
+  const double now = ImGui::GetTime();
+  if (!st.modifiedRefreshDue && now - st.modifiedEvaluatedAt < 0.25) return;
+  st.modifiedDisplay = documentModified(st);
+  st.modifiedEvaluatedAt = now;
+  st.modifiedRefreshDue = false;
+}
+
+// Queue a replace or close (the Ctrl+S deferral: ClearActiveID now, act on a later frame). A
+// request while another is pending or the prompt is open is ignored.
+void requestDocumentAction(ShellState& st, cryostudio::PendingAction action,
+                           std::string argument = {}) {
+  if (st.session.request(action, std::move(argument))) ImGui::ClearActiveID();
+}
+
+// E17 1A.4, the Recover replace (spec 1A "Autosave and recovery", D-E17-1). The candidate's bytes
+// are an ordinary v5 design: loadDesign, then markDocumentUnsaved, with an empty path, so the
+// design opens as an unsaved Untitled one whose title names the original file. The candidate's
+// autosave then becomes this session's (adoptCandidate), so a second crash before the next edit
+// still has it. A failed load leaves the current design, and the candidate held, in place.
+// E17 1A.8: the replace is cryostudio::recoverWindowAutosave (document_session.cpp, tested with
+// a real AppState); this keeps only its two log lines.
+bool recoverAutosave(ShellState& st, const std::string& sessionId, std::string& error) {
+  std::string adoptError;
+  if (!cryostudio::recoverWindowAutosave(st.autosave, st.app, st.document, st.recoveredFrom,
+                                         sessionId, error, adoptError)) {
+    return false;
+  }
+  if (!adoptError.empty()) std::fprintf(stderr, "recovery: %s\n", adoptError.c_str());
+  std::printf("recovery: recovered session %s\n", sessionId.c_str());
+  return true;
+}
+
+// The shell's effects for document_session. Every replace path is here, and nowhere else.
+cryostudio::DocumentPorts makeDocumentPorts(ShellState& st) {
+  cryostudio::DocumentPorts ports;
+  ports.currentPath = [&st]() { return st.document.activeDocumentPath; };
+  // Publish pending Workshop route writes first (debounced 300 ms), so the exact check sees an
+  // edit made just before the request. Publishing early is safe even if the prompt is cancelled.
+  ports.modified = [&st]() {
+    flushWorkshopWrites(st);
+    return documentModified(st);
+  };
+  // Save on Untitled and Save As: the native save dialog, defaulting to the current file name, the
+  // original path of a recovered design (E17 1A.4, D-E17-1), or a date-stamped name (web
+  // handleSave()).
+  ports.chooseSavePath = [&st](cryostudio::SaveMode) {
+    const std::string defaultName =
+        st.document.activeDocumentPath.has_value()
+            ? cryostudio::documentDisplayName(st.document.activeDocumentPath)
+            : (st.recoveredFrom.has_value() ? *st.recoveredFrom : dateStampedSaveName());
+    return cryostudio::saveDesignDialog(st.hwnd, defaultName);
+  };
+  // Publish pending Workshop route writes and commit a pending transient draft (as Run does, its
+  // own undo step, E17 1B.8), then write through the document-preserving atomic writer, which
+  // marks the document saved: the save point is the state with the draft committed.
+  ports.writeDesign = [&st](const std::string& path, std::string& error) {
+    flushWorkshopWrites(st);
+    if (transientDraftPending(st)) commitTransientDraftAsStep(st);
+    if (!cryostudio::saveWindowDesign(st.app, st.document, path, error)) return false;
+    st.chrome.loadError.clear();
+    // E17 1A.4: the saved file now holds this design, so its autosave goes (the queued write is
+    // dropped, the in-flight one waited for, then autosave and meta are deleted).
+    st.autosave.discardOwnAutosave();
+    st.recoveredFrom.reset();
+    return true;
+  };
+  ports.chooseOpenPath = [&st]() { return cryostudio::openDesignDialog(st.hwnd); };
+  ports.replaceDocument = [&st](const cryostudio::PendingRequest& request,
+                                const std::optional<std::string>& path, std::string& error) {
+    bool replaced = false;
+    switch (request.action) {
+      case cryostudio::PendingAction::Open:
+      case cryostudio::PendingAction::OpenRecent:
+        if (!path.has_value()) return false;
+        replaced = cryostudio::openWindowDesign(st.app, st.document, *path, error);
+        if (!replaced && request.action == cryostudio::PendingAction::OpenRecent) {
+          std::string recentError;
+          if (!st.recentFiles.removeMissing(*path, recentError)) {
+            error += "\nOpen Recent: cannot save recent.json: " + recentError;
+          }
+        }
+        break;
+      case cryostudio::PendingAction::New:
+        st.app.newDesign(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+        st.document.activeDocumentPath.reset();
+        error.clear();
+        replaced = true;
+        break;
+      case cryostudio::PendingAction::LoadDemo:
+        replaced = cryostudio::openWindowDemo(st.app, st.document, request.argument, error);
+        break;
+      case cryostudio::PendingAction::Recover:
+        return recoverAutosave(st, request.argument, error);
+      case cryostudio::PendingAction::Close: break;
+    }
+    // E17 1A.4: the replaced design's autosave goes with it. A failed replace keeps the current
+    // design, and its autosave with it.
+    if (replaced) st.autosave.discardOwnAutosave();
+    return replaced;
+  };
+  ports.approveClose = [&st]() { st.closeApproved = true; };
+  ports.reportError = [&st](const std::string& error) { showFileError(st, error); };
+  return ports;
+}
+
+// A restored design may reuse a body name or an object index. Cancel captured gestures and
+// edits before its objects can become pointer targets. Keep camera and pane preferences.
+void restorePlateWorkspace(ShellState& st, bool newDocument) {
+  using Page = cryostudio::ui::PlateWorkspacePage;
+  const auto page = st.platelab.workspace.page;
+  cryostudio::ui::plateLabViewUnmounted(st.platelab);
+  if (!newDocument && page != Page::Selection && page != Page::Component && page != Page::Port)
+    st.platelab.workspace.page = page;
+  auto& viewport = st.plateViewport;
+  viewport.directEdit = {};
+  viewport.editor = {};
+  viewport.selectedBodyId.reset();
+  viewport.selectedPort.reset();
+  viewport.bodyDraftRevision.reset();
+  viewport.contextRevision.reset();
+  viewport.contextBodyDraft = {};
+  viewport.pointerNavigation = {};
+  viewport.placementScreenStart = {};
+  viewport.diagnosticLocation.reset();
+  viewport.diagnosticNeedsFrame = false;
+  viewport.showPreparedMesh = false;
+  if (newDocument || st.plateViewportCache.rulerGeometry.lock() != st.app.plate.mesh)
+    cryostudio::ui::clearRuler(viewport.ruler);
+  else
+    cryostudio::ui::endRulerDrag(viewport.ruler, true);
+  st.plateViewportCache.lastRenderKey.reset();
+}
+
+// The shell's own lifecycle hooks, registered once before the first frame and before any other
+// spec's. beforeDocumentReplace: flushWorkshopWrites first, so the outgoing design's debounced
+// routes are published (replacing the inline calls Open and demo made). afterDocumentReplaced:
+// what Open and plate undo did inline — the shell's transient state, the Plate Lab viewport
+// edits and render key, the banner — then the Builder view.
+void registerShellDocumentHooks(ShellState& st) {
+  st.session.beforeDocumentReplace.push_back(
+      [&st](const cryostudio::DocumentEvent&) { flushWorkshopWrites(st); });
+  st.session.afterDocumentReplaced.push_back([&st](const cryostudio::DocumentEvent& event) {
+    st.chrome.loadError.clear();
+    st.chrome.undoNotice.clear();  // E17 1B.5: a notice about the old design does not outlive it
+    // F-3 (review MAJOR): the store is load-authoritative but the SHELL retains transient
+    // run/scrub/draft state — clear it and invalidate in-flight completions so design A's march
+    // can never present, scrub, or persist inside design B's session.
+    resetTransientForDesignLoad(st);
+    // E18 2F.5: design A's Loop card state (sink stash, card message, custom-fluid draft,
+    // property preview; 2F.6: the Evaporator Apply status and an undrained Apply request) never
+    // reaches design B, and a waiting preview request is dropped from the worker; a preview
+    // already running answers with an old ticket, which the card drops. Named apart from the
+    // unmount below so it holds even if the Plate Lab stays mounted across a replace.
+    cryostudio::ui::resetLoopUiOnDocumentReplace(st.platelab);
+    st.solver.discardCoolantPreview();
+    restorePlateWorkspace(st, true);
+    st.app.setView(cryo::app::AppView::Builder);
+    st.modifiedRefreshDue = true;
+    // E17 1A.4: only a Recover leaves a recovered original path behind.
+    if (event.kind != cryostudio::DocumentEventKind::Recover) st.recoveredFrom.reset();
+    if (event.kind == cryostudio::DocumentEventKind::Open ||
+        event.kind == cryostudio::DocumentEventKind::OpenRecent) {
+      recordRecentFile(st, event.newPath);
+    }
+  });
+  st.session.afterDocumentSaved.push_back([&st](const cryostudio::DocumentEvent& event) {
+    st.modifiedRefreshDue = true;
+    recordRecentFile(st, event.newPath);
+  });
+}
+
+// Act on a queued request once no widget is active. Close prints its outcome, which the
+// gpu::window_lifecycle e2e reads under --simulate-close-at.
+void resolveDocumentRequest(ShellState& st) {
+  if (!st.session.pending().has_value() || st.session.promptOpen()) return;
+  const cryostudio::PendingAction action = st.session.pending()->action;
+  const cryostudio::ActionOutcome outcome = st.session.resolve(makeDocumentPorts(st));
+  if (action != cryostudio::PendingAction::Close) return;
+  if (outcome == cryostudio::ActionOutcome::Prompted) {
+    std::printf("close: unsaved prompt\n");
+  } else if (outcome == cryostudio::ActionOutcome::Completed) {
+    std::printf("close: clean exit\n");
+  }
+}
+
+// A window close request while the framebuffer is zero-size (minimised): buildUi does not run,
+// so the request cannot wait for a frame. Queue and resolve Close here. A clean design exits at
+// once (taskbar close, logoff); a modified one, or a request already pending, restores the window
+// so the frames that show the prompt or act on the pending request can run.
+void resolveCloseWhileMinimized(ShellState& st, GLFWwindow* window) {
+  st.closeRequested = false;
+  if (st.session.request(cryostudio::PendingAction::Close)) resolveDocumentRequest(st);
+  if (st.session.busy()) glfwRestoreWindow(window);
+}
+
+const char* promptVerb(cryostudio::PendingAction action) {
+  switch (action) {
+    case cryostudio::PendingAction::Close: return "closing";
+    case cryostudio::PendingAction::Open: return "opening another design";
+    case cryostudio::PendingAction::OpenRecent: return "opening another design";
+    case cryostudio::PendingAction::New: return "starting a new design";
+    case cryostudio::PendingAction::LoadDemo: return "loading the demo";
+    case cryostudio::PendingAction::Recover: return "recovering the autosave";
+  }
+  return "continuing";
+}
+
+// E17 1D.2: open a Help item. The local guide when it sits beside the exe, else its URL; a local
+// file the system cannot open (no .md association) is retried as its URL, but on Windows Notepad
+// comes first (E17 1D.13, inside openExternal: a .md or .txt file with no program is opened as
+// plain text, so a tester without access to the repository can still read the guide); if nothing
+// opens, the address goes to the 'Open link' window so the user can copy it.
+void openHelpLink(ShellState& st, const cryostudio::ui::HelpLink& link) {
+  const std::string target = cryostudio::ui::resolveHelpTarget(link, st.exeDir, cryostudio::fileExists);
+  if (cryostudio::openExternal(target)) return;
+  if (target != link.url && cryostudio::openExternal(link.url)) return;
+  st.helpFallback = link.url;
+}
+
+// The 'Save changes?' modal: Save, Don't Save, Cancel (Escape cancels). Cancel leaves the
+// design, path and view unchanged.
+void drawSavePrompt(ShellState& st) {
+  constexpr const char* kPromptId = "Save changes?";
+  if (!st.session.promptOpen() || !st.session.pending().has_value()) return;
+  const cryostudio::PendingAction action = st.session.pending()->action;
+  if (!ImGui::IsPopupOpen(kPromptId)) ImGui::OpenPopup(kPromptId);
+  const ImGuiViewport* vp = ImGui::GetMainViewport();
+  ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+  std::optional<cryostudio::PromptChoice> choice;
+  if (ImGui::BeginPopupModal(kPromptId, nullptr,
+                             ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+    const std::string name = cryostudio::documentDisplayName(st.document.activeDocumentPath);
+    ImGui::Text("Save changes to %s before %s?", name.c_str(), promptVerb(action));
+    ImGui::Spacing();
+    if (ImGui::Button("Save")) choice = cryostudio::PromptChoice::Save;
+    ImGui::SameLine();
+    if (ImGui::Button("Don't Save")) choice = cryostudio::PromptChoice::DontSave;
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+      choice = cryostudio::PromptChoice::Cancel;
+    if (choice.has_value()) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+  }
+  if (!choice.has_value()) return;
+  const cryostudio::ActionOutcome outcome = st.session.answer(*choice, makeDocumentPorts(st));
+  st.modifiedRefreshDue = true;
+  if (action == cryostudio::PendingAction::Close &&
+      outcome == cryostudio::ActionOutcome::Completed) {
+    std::printf("close: exit after prompt\n");
+  }
+}
+
+// E17 1A.4: the startup recovery modal, 'Recover, Discard or Later' for the newest candidate the
+// scan holds. Hidden while a document request or the save prompt is pending, and shown again if a
+// Recover is cancelled at the prompt or fails, since the candidate is still held. Recover is a
+// replace (the save prompt first when the open design is modified); Discard deletes the
+// candidate's files and shows the next one; Later releases every candidate's lock and leaves the
+// files for a later launch.
+void drawRecoveryPrompt(ShellState& st) {
+  constexpr const char* kRecoveryId = "Recover unsaved work?";
+  if (st.autosave.candidates().empty() || st.session.busy()) return;
+  if (!ImGui::IsPopupOpen(kRecoveryId)) ImGui::OpenPopup(kRecoveryId);
+  const ImGuiViewport* vp = ImGui::GetMainViewport();
+  ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+  if (!ImGui::BeginPopupModal(kRecoveryId, nullptr,
+                              ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+    return;
+  }
+  // A copy: Discard and Later change the list.
+  const cryostudio::RecoveryCandidate candidate = st.autosave.candidates().front();
+  const std::string name = cryostudio::documentDisplayName(candidate.originalPath);
+  ImGui::TextUnformatted("Cryo Studio did not close normally. An autosave was found:");
+  ImGui::Spacing();
+  ImGui::Text("Design: %s", name.c_str());
+  if (candidate.originalPath.has_value()) ImGui::TextDisabled("%s", candidate.originalPath->c_str());
+  ImGui::Text("Saved: %s", candidate.savedAt.empty() ? "unknown" : candidate.savedAt.c_str());
+  const std::size_t others = st.autosave.candidates().size() - 1;
+  if (others > 0) {
+    ImGui::TextDisabled("%d more autosave(s) after this one.", static_cast<int>(others));
+  }
+  ImGui::Spacing();
+  bool close = false;
+  if (ImGui::Button("Recover")) {
+    requestDocumentAction(st, cryostudio::PendingAction::Recover, candidate.sessionId);
+    close = true;
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Discard")) {
+    st.autosave.discardCandidate(candidate.sessionId);
+    std::printf("recovery: discarded session %s\n", candidate.sessionId.c_str());
+    close = true;
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Later") || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    st.autosave.releaseAllCandidates();
+    close = true;
+  }
+  if (close) ImGui::CloseCurrentPopup();
+  ImGui::EndPopup();
+}
+
+// E17 1A.4: one autosave tick per frame (spec 1A "Autosave and recovery"), after the frame's
+// document edit is committed. It serializes on this thread with serializeDesignCopy and never
+// marks the document or fires a hook. Each finished write logs one line (bytes and ms); the first
+// failed write also shows a banner, later ones only log.
+void autosaveTick(ShellState& st) {
+  for (const cryostudio::AutosaveWriteReport& report : st.autosave.takeReports()) {
+    if (report.ok) {
+      std::printf("autosave: %zu bytes, serialize %.1f ms, write %.1f ms, next in %.0f s\n",
+                  report.bytes, report.serializeMs, report.writeMs, report.intervalSeconds);
+      continue;
+    }
+    std::fprintf(stderr, "autosave: failed: %s\n", report.error.c_str());
+    if (!st.autosaveFailureShown) {
+      st.autosaveFailureShown = true;
+      showFileError(st, "Autosave failed: " + report.error);
+    }
+  }
+  // E17 1A.8: the inputs and the tick are cryostudio::tickWindowAutosave (document_session.cpp,
+  // tested with a real AppState). Nothing happens here after it: an autosave marks nothing and
+  // fires no hook. A gesture whose document edit is still open (a drag on the canvas) holds an
+  // autosave back as an active item does. E17 1A.9: the tick runs with autosave off too, where it
+  // only retries a delete that failed at switching crash recovery off; it computes nothing else.
+  (void)cryostudio::tickWindowAutosave(st.autosave, st.app, st.document, st.recoveredFrom,
+                                       ImGui::GetTime(), ImGui::IsAnyItemActive(),
+                                       st.documentEditOpen);
+}
+
 // Build the ChromeActions surface the TopBar invokes. Constructed fresh each frame (cheap —
 // std::function over lambdas capturing &st; no per-frame allocation of note): keeps the wiring
 // beside the shell state it mutates and avoids any lifetime coupling to a persistent object.
-cryostudio::ui::ChromeActions makeChromeActions(ShellState& st) {
+cryostudio::ui::ChromeActions makeChromeActions(
+    ShellState& st, std::optional<cryostudio::ui::WorkspaceRunRequest>& pendingRun) {
   cryostudio::ui::ChromeActions actions;
 
-  // TopBar runCycle() uses the default navigation policy: completion opens Results. Workshop's
-  // HUD supplies stay=true separately in drawWorkshopWindow.
-  actions.onRun = [&st]() {
-    (void)startCycleRun(st, /*stay=*/false);
+  // Read newly blurred fields after every workspace has submitted its widgets for this frame.
+  actions.onRunCycle = [&st, &pendingRun]() { pendingRun = {cryo::app::EngineJobKind::Cycle, st.app.view}; };
+  actions.onRunPlate = [&st, &pendingRun]() { pendingRun = {cryo::app::EngineJobKind::Plate, st.app.view}; };
+  actions.onCancelPlate = [&st]() {
+    const auto token = st.app.engineCoordinator.active;
+    if (st.app.plate.running && token && token->kind == cryo::app::EngineJobKind::Plate) {
+      (void)st.solver.requestPlateCancel(*token);
+      (void)st.app.cancelRunPlate(*token);
+    }
   };
+  actions.documentName = cryostudio::documentDisplayName(st.document.activeDocumentPath);
+  if (!st.document.activeDocumentPath && st.recoveredFrom)
+    actions.documentName = cryostudio::documentDisplayName(st.recoveredFrom) + " (recovered)";
+  actions.documentBusy = st.session.busy();
+  actions.solverBusy = st.solver.busy();
 
-  // onSaveDesign — web handleSave(): native save dialog (date-stamped default) → write the store's
-  // serialized design bytes to the chosen path (binary, byte-exact — serializeDesign is document-
-  // preserving). The File menu and top bar share this AppState document flow.
+  // E17 1A.2: every save and replace goes through document_session, so the save prompt and the
+  // lifecycle hooks see each one. Save writes to the current path (the dialog only on
+  // Untitled); Save As always asks. Both commit a pending transient draft and flush Workshop
+  // route writes before writing (makeDocumentPorts).
   actions.onSaveDesign = [&st]() {
-    std::optional<std::string> path = st.document.activeDocumentPath;
-    if(!path)path = cryostudio::saveDesignDialog(st.hwnd, dateStampedSaveName());
-    if (!path.has_value()) return;
-    flushWorkshopWrites(st);
-    std::string error;
-    if (!cryostudio::saveWindowDesign(st.app, st.document, *path, error)) {
-      showFileError(st, error);
-      return;
-    }
-    st.chrome.loadError.clear();
+    (void)st.session.save(cryostudio::SaveMode::Save, makeDocumentPorts(st));
   };
-
-  // onLoadDesign — web handleFileChosen(): native open dialog → read bytes → AppState::loadDesign.
-  // On failure raise the transient TopBar banner (chrome.loadError + a 6 s ImGui::GetTime deadline,
-  // matching the web setTimeout(…, 6000)); on success clear the banner and switch to Builder
-  // (TopBar.tsx: setView('builder')).
-  actions.onLoadDesign = [&st]() {
-    std::optional<std::string> path = cryostudio::openDesignDialog(st.hwnd);
-    if (!path.has_value()) return;
-    // Flush old route writes before adopting the new authoritative document.
-    flushWorkshopWrites(st);
-    std::string error;
-    const bool loaded=cryostudio::openWindowDesign(st.app,st.document,*path,error);
-    if (!loaded) {
-      showFileError(st, error);
-    } else {
-      st.chrome.loadError.clear();
-      // F-3 (review MAJOR): the store is load-authoritative (plate.transient/transientProfiles
-      // re-read, steady result cleared) but the SHELL retains transient run/scrub/draft state —
-      // clear it and invalidate in-flight completions so design A's march can never present,
-      // scrub, or persist inside design B's session.
-      resetTransientForDesignLoad(st);
-      st.app.setView(cryo::app::AppView::Builder);
+  actions.onSaveDesignAs = [&st]() {
+    (void)st.session.save(cryostudio::SaveMode::SaveAs, makeDocumentPorts(st));
+  };
+  // Open, New, Open Recent and a demo are deferred replaces: the prompt first when modified,
+  // then (Open) the native open dialog, then beforeDocumentReplace, the replace, and
+  // afterDocumentReplaced. A demo is a clean Untitled design (openWindowDemo), not a carry-over.
+  actions.onLoadDesign = [&st]() { requestDocumentAction(st, cryostudio::PendingAction::Open); };
+  actions.onNewDesign = [&st]() { requestDocumentAction(st, cryostudio::PendingAction::New); };
+  actions.onOpenRecent = [&st](const std::string& path) {
+    // A stale entry is reported and dropped here, before the prompt and the before hooks.
+    if (st.session.requestOpenRecent(path, st.recentFiles, makeDocumentPorts(st))) {
+      ImGui::ClearActiveID();
     }
   };
-
-  // onLoadDemo — web loadDemo(): findDemo(id) → setGraph(copies of the demo nodes/edges) → Builder.
-  // The demo objects are canonical singletons (demos()); pass COPIES so a reload never aliases them
-  // (the web deep-clones via structuredClone). setGraph takes its vectors BY VALUE, so handing it
-  // fresh copies of demo->nodes/edges gives it independent storage to move from.
   actions.onLoadDemo = [&st](const std::string& demoId) {
-    const cryo::app::DemoDesign* demo = cryo::app::findDemo(demoId);
-    if (demo == nullptr) return;
-    flushWorkshopWrites(st);
-    st.document.activeDocumentPath.reset();
-    st.app.setGraph(demo->nodes, demo->edges);  // copies (setGraph is by-value + moves internally)
-    // F-3: a demo load replaces the working design the same way a file load does — the shell's
-    // transient state must not survive it either.
-    resetTransientForDesignLoad(st);
-    st.app.setView(cryo::app::AppView::Builder);
+    requestDocumentAction(st, cryostudio::PendingAction::LoadDemo, demoId);
   };
+  actions.modified = st.modifiedDisplay;
 
   return actions;
 }
@@ -587,6 +1123,29 @@ ImGuiID drawViewDockspace(cryo::app::AppView view) {
 cryostudio::ui::PlateViewportDeps makePlateViewportDeps(ShellState& st) {
   cryostudio::ui::PlateViewportDeps deps;
   deps.surfaceUnavailableReason = st.plateSurfaceError;
+  deps.selectComponent = [&st](std::optional<std::size_t> index) {
+    using Page = cryostudio::ui::PlateWorkspacePage;
+    auto& workspace = st.platelab.workspace;
+    if (index && st.app.plate.rawImport && *index < st.app.plate.bodies.size()) {
+      workspace.page = Page::Component;
+      workspace.component = *index;
+      workspace.componentSource = st.app.plate.rawImport;
+      workspace.revealSelectionInTree = true;
+    } else {
+      if (workspace.page == Page::Component) workspace.page = Page::Geometry;
+      workspace.componentSource.reset();
+    }
+  };
+  // E18 2E.4: the retained result's stale cause follows the history rows' fingerprint rule.
+  deps.retainedResultFacts = [&st](const std::shared_ptr<const cryo::PlateSimResult>& result) {
+    cryostudio::ui::RetainedResultFacts facts;
+    if (!result) return facts;
+    facts.resultFingerprint =
+        st.asyncController.publishedFingerprint(std::shared_ptr<const void>(result));
+    facts.currentFingerprint = st.runFingerprints.plate(st.app);
+    facts.engineStamp = cryostudio::engineStamp(*result);
+    return facts;
+  };
   if (st.plateSurfaceRenderer) {
     deps.renderSurface = [&st](std::shared_ptr<const cryostudio::SurfaceScene> scene,
         const cryostudio::OrbitCamera& camera, int width, int height) {
@@ -635,6 +1194,14 @@ cryostudio::ui::PlateViewportDeps makePlateViewportDeps(ShellState& st) {
     regions.push_back(std::move(region));
     cryo::app::applyHeatRegions(st.app, bodyIndex, std::move(regions));
   };
+  // E18 2B: Place inlet / Place outlet, offered only with channels on in InternalChannels. A user
+  // mutator: applyPortPlacement marks the frame's document transaction (markUserEdit, E17 1B), so
+  // one pick is one undo step; a refused pick never reaches it.
+  if (cryostudio::ui::portToolsOffered(st.app.plate.channels.enabled, st.app.plate.wettedMode)) {
+    deps.placePort = [&st](cryostudio::ui::PortEnd end, cryo::PortBox box) {
+      cryostudio::ui::applyPortPlacement(st.app, end, box);
+    };
+  }
   deps.updateLoad = [&st](std::size_t index, cryo::HeatSourceRect load) {
     auto sources = st.app.plate.load.sources;
     if (index >= sources.size()) return;
@@ -721,6 +1288,9 @@ cryostudio::ui::PlateViewportGeometry makePlateViewportGeometry(ShellState& st) 
                             st.app.plate.meshImport.center ? 1 : 0};
   geometry.bodies = &st.app.plate.bodies;
   geometry.hiddenBodies = &st.app.plate.meshImport.hiddenBodies;
+  const auto& workspace = st.platelab.workspace;
+  if (st.app.plate.rawImport && workspace.componentSource.lock() == st.app.plate.rawImport)
+    geometry.selectedComponent = workspace.component;
   // E13/P2 (D-E13-18, WP-C): the authored 3-D source bodies, drawn as tinted boxes hung under
   // the plate in the pre-solve CAD preview. Borrowed, valid for the frame like every other
   // reference here; an empty list is byte-identical to the pre-E13 plan.
@@ -737,10 +1307,29 @@ cryostudio::ui::PlateViewportGeometry makePlateViewportGeometry(ShellState& st) 
   geometry.resultInputRevision = st.app.plate.result && st.app.plate.result->ok ?
       st.app.plate.resultInputRevision : st.app.plate.lastCompletedInputRevision;
   if (st.app.plate.loopResult) geometry.station = std::to_string(st.app.plate.loopStationSelected);
+  // E18 2B: the ports drawn as wireframes, while the port tools are offered.
+  if (cryostudio::ui::portToolsOffered(st.app.plate.channels.enabled, st.app.plate.wettedMode)) {
+    geometry.inlet = st.app.plate.channels.inlet;
+    geometry.outlet = st.app.plate.channels.outlet;
+  }
+  // Generator lock (spec 2B): while a 2A generator drives the plate it is the only port writer
+  // (E18 2A.4 passes plate.generator.has_value(); Detach gives the port tools back).
+  const bool generatorActive = st.app.plate.generator.has_value();
+  geometry.channelsAuthorable = !generatorActive;
   return geometry;
 }
 
+std::string utcNowText();
+
 void applyWindowAsyncEffects(ShellState& st, cryostudio::WindowAsyncEffects effects) {
+  // Completed results already carry the worker's actual backend, including a CPU fallback.
+  if (!effects.recordedRuns.empty()) {
+    st.runHistory.append(std::move(effects.recordedRuns), utcNowText());
+  }
+  // E18 2E.6: when each sweep point settled, for the Sweep window's CSV.
+  for (std::size_t k : effects.sweepPointsSettled) {
+    if (k < st.sweepPointUtc.size()) st.sweepPointUtc[k] = utcNowText();
+  }
   if (effects.plateResultAccepted && st.app.plate.result) {
     cryostudio::ui::plateViewportResultArrived(st.plateViewport, *st.app.plate.result, st.app.plateInputRevision);
     st.plateViewportCache.lastRenderKey.reset();
@@ -767,32 +1356,6 @@ void applyWindowAsyncEffects(ShellState& st, cryostudio::WindowAsyncEffects effe
     std::FILE* stream = cryostudio::windowAsyncNoticeIsError(notice) ? stderr : stdout;
     std::fprintf(stream, "%s\n", cryostudio::windowAsyncNoticeText(notice));
   }
-}
-
-// PlateLabActions wiring (the ChromeActions pattern — constructed fresh each frame): ONLY the
-// shell services the panels cannot own — the STL open dialog (hwnd) and the Run submission
-// (solver thread). Everything else the panels drive through the store directly.
-cryostudio::ui::PlateLabActions makePlateLabActions(ShellState& st) {
-  cryostudio::ui::PlateLabActions actions;
-  actions.openStlDialog = [&st]() {
-    return cryostudio::openFileDialog(
-        st.hwnd, {{"STL mesh (*.stl)", "*.stl"}, {"All files (*.*)", "*.*"}});
-  };
-  actions.runPlate = [&st]() {
-    // Authoritative run path (web runPlate): beginRunPlate() assembles the PlateSimInput from the
-    // store (nullopt = no mesh, the web early return) and flips plate.running; the solver worker
-    // builds the sat table + resolves inlet quality ("the worker owns props") and solves. The
-    // frame poll routes the result through finishRunPlate and forwards progress via
-    // setPlateProgress.
-    (void)startPlateRun(st);
-  };
-  // E13/P2 (D-E13-17): the Loop card's own Run — the same contract over the loop mailbox.
-  // drawPlateLabView replaces this with the frame-command form (like runPlate) so the run is
-  // queued until every column has submitted its fields.
-  actions.runPlateLoop = [&st]() {
-    (void)startPlateLoopRun(st);
-  };
-  return actions;
 }
 
 // E9/α: the persisted-config ⇄ spec-draft mapping (transientConfigFromDraft /
@@ -855,6 +1418,7 @@ void resetTransientForDesignLoad(ShellState& st) {
   // window-open transition does (the draft-holds-no-limit guard applies).
   (void)cryostudio::ui::seedJunctionLimitFromSolveFor(
       st.transient.spec, st.app.plate.solveFor.enabled, st.app.plate.solveFor.maxJunctionTemp);
+  captureTransientDraftSeed(st);  // E17 1A.2: a reseeded draft is not pending
 }
 
 // Adapt a full-grid f64 field (a keyframe or a scrub re-march) to a PlateSimResult the
@@ -870,6 +1434,424 @@ std::shared_ptr<const cryo::PlateSimResult> adaptScrubbedField(
   adapted->T.resize(field.size());
   for (std::size_t i = 0; i < field.size(); ++i) adapted->T[i] = static_cast<float>(field[i]);
   return adapted;
+}
+
+// ---- E17 1C.5: File > Export ---------------------------------------------------------------
+// The submenu's items, enable rules, tooltips, default names and the cycle and plate stamps come
+// from ui/export_menu_model (pure, ctest-pinned); the bytes come from export_tables' builders,
+// temperatureFieldVtk and the transient handler's transientMarchCsv, the same ones the headless
+// --export-dir path calls. Nothing here formats, quotes or converts a value. A handler re-checks
+// its item's enable rule, builds the bytes first, then opens the save dialog (Cancel writes
+// nothing) and writes them unchanged. No handler re-solves, submits a run or touches AppState:
+// an export makes no undo step and no dirty flag.
+
+/// The local date as YYYY-MM-DD, for the default file names. The _WIN32 branch is compile-checked
+/// only; localtime_s takes the tm pointer first.
+std::string localDateText() {
+  std::time_t now = std::time(nullptr);
+  std::tm tmv{};
+#ifdef _WIN32
+  localtime_s(&tmv, &now);
+#else
+  if (const std::tm* p = std::localtime(&now)) tmv = *p;
+#endif
+  char stamp[16] = {0};
+  std::strftime(stamp, sizeof(stamp), "%Y-%m-%d", &tmv);
+  return stamp;
+}
+
+/// The UTC wall clock as YYYY-MM-DDTHH:MM:SSZ, the stamp's exported_utc.
+std::string utcNowText() {
+  const std::time_t utcNow = std::time(nullptr);
+  std::tm utc{};
+#ifdef _WIN32
+  gmtime_s(&utc, &utcNow);
+#else
+  gmtime_r(&utcNow, &utc);
+#endif
+  char utcText[24] = {0};
+  std::strftime(utcText, sizeof(utcText), "%Y-%m-%dT%H:%M:%SZ", &utc);
+  return utcText;
+}
+
+/// Writes `bytes` unchanged to `path`, a UTF-8 path from the save dialog, through a temporary
+/// file in the same directory and a rename (E17 1C.7, export_write.hpp): a failed write leaves
+/// the earlier file and no partial or temporary file. Binary, because the CSV is LF-only and the
+/// VTK and PNG payloads hold every byte value. `what` prefixes the error ("CSV export", ...).
+void writeExportBytes(ShellState& st, const std::string& path, const std::string& bytes,
+                      const char* what) {
+  std::string error;
+  if (!cryostudio::writeExportFileAtomic(path, bytes, error)) {
+    showFileError(st, std::string(what) + ": cannot write " + path + " (" + error + ")");
+    return;
+  }
+  st.chrome.loadError.clear();
+}
+
+/// The save dialog with the item's default name and filter, then the write. Cancel (nullopt,
+/// also when zenity is missing on POSIX) writes nothing and shows no error.
+void saveExportFile(ShellState& st, cryostudio::ui::ExportMenuItem item, const std::string& bytes) {
+  using Item = cryostudio::ui::ExportMenuItem;
+  const bool vtk = item == Item::TemperatureField;
+  const bool png = item == Item::WindowImage || item == Item::PlateViewportImage;  // E17 1C.6
+  const std::string defaultName = cryostudio::ui::exportDefaultFileName(item, localDateText());
+  std::optional<std::string> path = cryostudio::saveFileDialog(
+      st.hwnd, defaultName,
+      {vtk   ? cryostudio::FileFilter{"VTK (legacy binary)", "*.vtk"}
+       : png ? cryostudio::FileFilter{"PNG image", "*.png"}
+             : cryostudio::FileFilter{"CSV (comma-separated)", "*.csv"},
+       {"All files (*.*)", "*.*"}},
+      vtk ? "vtk" : png ? "png" : "csv");
+  if (!path.has_value()) return;  // user cancelled
+  writeExportBytes(st, *path, bytes, vtk ? "VTK export" : png ? "PNG export" : "CSV export");
+}
+
+cryostudio::ui::ExportTransientFacts exportTransientFacts(const ShellState& st) {
+  cryostudio::ui::ExportTransientFacts facts;
+  facts.haveResult = st.transientRun.result != nullptr;
+  facts.resultOk = st.transientRun.result && st.transientRun.result->ok;
+  facts.hasSamples = !st.transientRun.timeS.empty();
+  return facts;
+}
+
+bool exportItemEnabled(const ShellState& st, cryostudio::ui::ExportMenuItem item) {
+  for (const cryostudio::ui::ExportMenuEntry& e :
+       cryostudio::ui::exportMenuEntries(st.app, exportTransientFacts(st)))
+    if (e.item == item) return e.enabled;
+  return false;
+}
+
+/// The stamp of a cycle or plate item. input_hash is the run ledger's admission fingerprint of
+/// the exported owner (cycleResult, or plate.result, which owner equivalence resolves to the loop
+/// run's entry for a loop station); a missing entry leaves "unavailable".
+cryostudio::ExportStamp exportStampOf(const ShellState& st, cryostudio::ui::ExportMenuItem item) {
+  using Item = cryostudio::ui::ExportMenuItem;
+  const bool cycle = item == Item::CycleStatePoints || item == Item::CycleSummary;
+  const std::shared_ptr<const void> owner =
+      cycle ? std::shared_ptr<const void>(st.app.cycleResult)
+            : std::shared_ptr<const void>(st.app.plate.result);
+  std::optional<std::string> fingerprint;
+  if (owner) fingerprint = st.asyncController.publishedFingerprint(owner);
+  return cryostudio::ui::exportStampFor(st.app, item, fingerprint, utcNowText());
+}
+
+/// Cycle state points and Cycle summary. Mirrors cycle_cli.cpp's --export-dir block.
+void exportCycleTable(ShellState& st, cryostudio::ui::ExportMenuItem item) {
+  using Item = cryostudio::ui::ExportMenuItem;
+  if (!exportItemEnabled(st, item) || !st.app.cycleResult) return;
+  const cryostudio::ExportStamp stamp = exportStampOf(st, item);
+  const cryo::SystemResult& result = *st.app.cycleResult;
+  saveExportFile(st, item,
+                 item == Item::CycleStatePoints ? cryostudio::cycleStatePointsCsv(result, stamp)
+                                                : cryostudio::cycleSummaryCsv(result, stamp));
+}
+
+/// Plate summary, Coolant channel march and Per-source results. Mirrors plate_e2e_cli.cpp's
+/// exportPlateTables, including the presentation provenance argument of the sources table.
+void exportPlateTable(ShellState& st, cryostudio::ui::ExportMenuItem item) {
+  using Item = cryostudio::ui::ExportMenuItem;
+  if (!exportItemEnabled(st, item) || !st.app.plate.result) return;
+  const cryostudio::ExportStamp stamp = exportStampOf(st, item);
+  const cryo::PlateSimResult& result = *st.app.plate.result;
+  std::string csv;
+  if (item == Item::PlateSummary) {
+    csv = cryostudio::plateSummaryCsv(result, stamp);
+  } else if (item == Item::PlateChannelMarch) {
+    csv = cryostudio::plateChannelMarchCsv(result, stamp);
+  } else {
+    const cryo::app::PlateResultPresentationProvenance* provenance =
+        st.app.plate.resultPresentationProvenance ? &*st.app.plate.resultPresentationProvenance
+                                                  : nullptr;
+    csv = cryostudio::plateSourcesCsv(result, provenance, stamp);
+  }
+  saveExportFile(st, item, csv);
+}
+
+/// Temperature field for ParaView (VTK). Mirrors exportPlateTables' temperatureFieldVtk call; no
+/// field to write is an error and no dialog.
+void exportFieldVtk(ShellState& st) {
+  const cryostudio::ui::ExportMenuItem item = cryostudio::ui::ExportMenuItem::TemperatureField;
+  if (!exportItemEnabled(st, item) || !st.app.plate.result) return;
+  const std::optional<std::string> vtk =
+      cryostudio::temperatureFieldVtk(*st.app.plate.result, exportStampOf(st, item));
+  if (!vtk.has_value()) {
+    showFileError(st, "VTK export: the result has no temperature field");
+    return;
+  }
+  saveExportFile(st, item, *vtk);
+}
+
+/// Transient march (CSV): the same handler as the transient window's "Export CSV..." button.
+void exportTransientCsv(ShellState& st) {
+  ShellState::TransientRunState& run = st.transientRun;
+  if (!run.result || !run.result->ok || run.timeS.empty()) return;  // UI gates this too
+  const cryo::plate::TransientResult& r = *run.result;
+  std::vector<cryostudio::ui::TransientCsvSeriesK> seriesK;
+  seriesK.reserve(run.series.size());
+  for (const cryostudio::ui::TjChartSeries& s : run.series)
+    seriesK.push_back({s.label, &s.valuesK});
+  const std::vector<cryostudio::ui::TransientCsvColumn> cols =
+      cryostudio::ui::transientCsvColumns(seriesK, &r);
+
+  // The stamp (E17 1C.2): identity from the build, engine_version from the transient's own
+  // provenance, input_hash and mesh "unavailable" (no canonical transient input yet), and
+  // inputs_current = NOT the [QW-3] stale expression of takeTransientLiveData, read from the
+  // same ShellState fields (a run the shell has a summary for, not running, with a snapshot).
+  cryostudio::ExportStamp exportStamp = cryostudio::buildIdentityStamp();
+  exportStamp.engineVersion = cryostudio::engineStamp(r);
+  bool stale = false;
+  if (!run.running && run.haveSubmittedSnapshot && (run.haveSummary || run.error.has_value())) {
+    const cryo::app::PlateTransientConfig current = cryostudio::ui::transientConfigFromDraft(
+        cryostudio::ui::normalizeSpecDraft(st.transient.spec));
+    stale = st.app.plateInputRevision != run.submittedPlateInputRevision ||
+            !cryostudio::ui::transientConfigsEquivalent(current, run.submittedConfig) ||
+            !cryostudio::ui::transientProfileStoresEquivalent(st.app.plate.transientProfiles,
+                                                              run.submittedProfiles);
+  }
+  exportStamp.inputsCurrent = !stale;
+  exportStamp.exportedUtc = utcNowText();
+  cryo::app::CsvStampLines lines = cryostudio::stampLines(exportStamp,
+                                                          cryostudio::kTableTransientMarch);
+  // E17 1C.7: a cancelled march says so, with the time reached and the duration asked for.
+  cryostudio::ui::appendTransientCancelledStamp(lines, r.cancelled, run.timeS.back(),
+                                                run.submittedConfig.durationS);
+  const std::string csv = cryostudio::ui::transientMarchCsv(run.timeS, cols, lines);
+  saveExportFile(st, cryostudio::ui::ExportMenuItem::TransientMarch, csv);
+}
+
+// ---- E18 2E.6: the Sweep window's actions -------------------------------------------------------
+
+/// Run: the controller's beginSweep (the window adds no second way to run points). A refusal
+/// (the runner's text, among them Run's void-check text for a generated plate) is shown under
+/// the form; a started sweep's first submission goes out through the usual seams.
+void runSweepFromWindow(ShellState& st, const cryostudio::SweepPlan& plan) {
+  cryostudio::WindowSweepBegin begin =
+      st.asyncController.beginSweep(st.app, plan, [&st]() { flushWorkshopWrites(st); });
+  const std::optional<cryostudio::SweepRunner>& sweep = st.asyncController.sweep();
+  // Started: no refusal, or the new sweep stopped at once (its stop reason is the refusal text,
+  // which the status line shows).
+  const bool started = begin.refusal.empty() ||
+                       (sweep.has_value() && sweep->state() == cryostudio::SweepState::Stopped &&
+                        sweep->stopReason() == begin.refusal);
+  st.sweepWindow.runRefusal = started ? std::string() : begin.refusal;
+  if (started && sweep.has_value()) {
+    ++st.sweepsBegun;
+    st.sweepPointUtc.assign(sweep->points().size(), std::string());
+  }
+  applyWindowAsyncEffects(st, std::move(begin.effects));
+}
+
+/// Cancel: release the running point at once (cancelSweep) and ask the worker to drop a plate
+/// point; a cycle point cannot stop, so the worker finishes it and its result is discarded.
+void cancelSweepFromWindow(ShellState& st) {
+  const std::optional<cryo::app::EngineJobToken> token = st.asyncController.cancelSweep(st.app);
+  if (token.has_value()) (void)st.solver.requestPlateCancel(*token);
+}
+
+/// Export CSV: the settled points in screen units (runRecordsCsv through 1C's csv_format), with
+/// 1C's stamp block (identity and exported_utc; runRecordsCsv writes table run_records, the
+/// per-row lines and mesh) and each row's status against the document now.
+void exportSweepCsvFromWindow(ShellState& st) {
+  const std::optional<cryostudio::SweepRunner>& sweep = st.asyncController.sweep();
+  if (!sweep.has_value() || sweep->active() || !cryostudio::ui::sweepCsvAvailable(*sweep)) return;
+  cryostudio::ExportStamp stamp = cryostudio::buildIdentityStamp();
+  stamp.exportedUtc = utcNowText();
+  cryostudio::ui::SweepCsvContext context;
+  context.sweepId = "sweep-" + std::to_string(st.sweepsBegun);
+  context.pointUtc = st.sweepPointUtc;
+  context.stampLines = cryostudio::stampLines(stamp, cryo::app::kRunRecordsTableId);
+  context.statusOf = [&st](const cryo::app::RunRecord& record) {
+    return cryostudio::currentRunStatus(record, st.app, st.runFingerprints);
+  };
+  const std::string csv = cryostudio::ui::sweepCsv(*sweep, context);
+  std::optional<std::string> path = cryostudio::saveFileDialog(
+      st.hwnd, cryostudio::ui::sweepCsvFileName(sweep->plan().field, localDateText()),
+      {cryostudio::FileFilter{"CSV (comma-separated)", "*.csv"}, {"All files (*.*)", "*.*"}},
+      "csv");
+  if (!path.has_value()) return;  // user cancelled
+  writeExportBytes(st, *path, csv, "Sweep CSV export");
+}
+
+/// A click on a File > Export item.
+void runExportItem(ShellState& st, cryostudio::ui::ExportMenuItem item) {
+  using Item = cryostudio::ui::ExportMenuItem;
+  switch (item) {
+    case Item::CycleStatePoints:
+    case Item::CycleSummary:
+      exportCycleTable(st, item);
+      break;
+    case Item::PlateSummary:
+    case Item::PlateChannelMarch:
+    case Item::PlateSources:
+      exportPlateTable(st, item);
+      break;
+    case Item::TemperatureField:
+      exportFieldVtk(st);
+      break;
+    case Item::TransientMarch:
+      exportTransientCsv(st);
+      break;
+    case Item::WindowImage:
+    case Item::PlateViewportImage:
+      break;  // the image group arms a capture instead (requestPngCapture)
+  }
+}
+
+// ---- E17 1C.6: File > Export PNG ------------------------------------------------------------
+
+cryostudio::ui::ExportImageFacts exportImageFacts(const ShellState& st) {
+  cryostudio::ui::ExportImageFacts facts;
+  facts.swapchainTransferSrc = st.png.swapchainTransferSrc;
+  facts.captureSupported = st.png.captureSupported;
+  facts.framebufferVisible = st.png.framebufferVisible;
+  facts.plateViewportShown = st.png.viewportShown;
+  facts.plateViewportResult = st.png.viewportResult;
+  return facts;
+}
+
+/// The reason a PNG item is disabled now, or nullopt when it is enabled.
+std::optional<std::string> imageItemRefusal(const ShellState& st,
+                                            const cryostudio::ui::ExportImageFacts& facts,
+                                            cryostudio::ui::ExportMenuItem item) {
+  for (const cryostudio::ui::ExportMenuEntry& e : cryostudio::ui::exportImageEntries(st.app, facts))
+    if (e.item == item) return e.enabled ? std::nullopt : std::optional<std::string>(e.tooltip);
+  return std::string("not a PNG item");
+}
+
+/// A click on a PNG item arms the capture; nothing is copied until the capture frame. The settle
+/// frame lets the File menu and its submenu close first, so they are never in the image.
+void requestPngCapture(ShellState& st, cryostudio::ui::ExportMenuItem item) {
+  if (imageItemRefusal(st, exportImageFacts(st), item)) return;
+  st.png.requested = item;
+  st.png.settleFrames = 1;
+}
+
+void cancelPngCapture(ShellState& st, const std::string& reason) {
+  st.png.requested.reset();
+  st.png.captureFrame = false;
+  showFileError(st, "PNG export: " + reason);
+}
+
+/// The footer at the bottom of [min, max), drawn on the foreground draw list (above every
+/// window) in the capture frame only. One line where it fits; the font shrinks, to at most 60 %
+/// of its size, to keep it on one line, and when even that is too wide the line wraps at its
+/// " | " separators, so no field is cut off in a narrow viewport.
+void drawCaptureFooter(const ImVec2& min, const ImVec2& max, const std::string& text) {
+  ImDrawList* draw = ImGui::GetForegroundDrawList();
+  ImFont* font = ImGui::GetFont();
+  const ImVec2 pad = ImGui::GetStyle().FramePadding;
+  const float base = ImGui::GetFontSize();
+  const float room = std::max(1.0f, (max.x - min.x) - 2.0f * pad.x);
+  const auto widthAt = [&](float size, const std::string& line) {
+    return font->CalcTextSizeA(size, FLT_MAX, 0.0f, line.c_str()).x;
+  };
+  const float full = widthAt(base, text);
+  const float size = full > room ? std::max(base * room / full, base * 0.6f) : base;
+  std::vector<std::string> lines;
+  if (widthAt(size, text) <= room) {
+    lines.push_back(text);
+  } else {
+    std::string line;
+    std::size_t from = 0;
+    while (from <= text.size()) {
+      const std::size_t sep = text.find(" | ", from);
+      const std::string field = text.substr(from, sep == std::string::npos ? std::string::npos : sep - from);
+      const std::string joined = line.empty() ? field : line + " | " + field;
+      if (!line.empty() && widthAt(size, joined) > room) {
+        lines.push_back(line);
+        line = field;
+      } else {
+        line = joined;
+      }
+      if (sep == std::string::npos) break;
+      from = sep + 3;
+    }
+    if (!line.empty()) lines.push_back(line);
+  }
+  const float height = static_cast<float>(lines.size()) * size + 2.0f * pad.y;
+  const ImVec2 top(min.x, std::max(min.y, max.y - height));
+  draw->AddRectFilled(top, max, IM_COL32(0, 0, 0, 235));
+  draw->PushClipRect(top, max, true);
+  for (std::size_t i = 0; i < lines.size(); ++i)
+    draw->AddText(font, size, ImVec2(top.x + pad.x, top.y + pad.y + static_cast<float>(i) * size),
+                  IM_COL32(255, 255, 255, 255), lines[i].c_str());
+  draw->PopClipRect();
+}
+
+/// The capture frame, at the end of buildUi (every window is laid out, so the areas are this
+/// frame's): settle the area and the stamp, then draw the footer. A request that can no longer be
+/// served (the viewport left the screen, the result went away) is dropped with the reason.
+void preparePngCaptureFrame(ShellState& st) {
+  using Item = cryostudio::ui::ExportMenuItem;
+  if (!st.png.captureFrame || !st.png.requested) return;
+  const Item item = *st.png.requested;
+  cryostudio::ui::ExportImageFacts facts = exportImageFacts(st);
+  facts.plateViewportShown = st.png.viewportDrawnThisFrame;  // this frame's, not the last
+  if (const std::optional<std::string> refusal = imageItemRefusal(st, facts, item)) {
+    cancelPngCapture(st, *refusal);
+    return;
+  }
+  if (item == Item::WindowImage) {
+    // The work area below the main menu bar: the menu itself is never captured.
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    st.png.rectMin = ImVec2(vp->Pos.x, std::max(vp->Pos.y, st.png.menuBarBottom));
+    st.png.rectMax = ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y);
+  } else {
+    st.png.rectMin = st.png.viewportMin;
+    st.png.rectMax = st.png.viewportMax;
+  }
+  if (st.png.rectMax.x <= st.png.rectMin.x || st.png.rectMax.y <= st.png.rectMin.y) {
+    cancelPngCapture(st, "the area to capture is empty");
+    return;
+  }
+  const cryostudio::ui::ExportImageSource source =
+      cryostudio::ui::exportImageSource(st.app, item, facts);
+  std::optional<std::string> fingerprint;
+  if (source.kind == cryostudio::ui::ExportImageResult::Cycle && source.cycle)
+    fingerprint = st.asyncController.publishedFingerprint(std::shared_ptr<const void>(source.cycle));
+  else if (source.kind == cryostudio::ui::ExportImageResult::Plate && source.plate)
+    fingerprint = st.asyncController.publishedFingerprint(std::shared_ptr<const void>(source.plate));
+  st.png.stamp = cryostudio::ui::exportImageStampFor(st.app, source, fingerprint, utcNowText());
+  drawCaptureFooter(st.png.rectMin, st.png.rectMax,
+                    cryostudio::ui::exportImageFooter(cryostudio::releaseLine(), st.png.stamp,
+                                                      source.kind));
+}
+
+/// After the capture frame is presented: crop the image to the frame's area (scaled by the
+/// framebuffer scale for HiDPI), encode it, then the save dialog and the write, as every export
+/// builds its bytes before the dialog. A frame that ended before its submit keeps the request
+/// armed, so the next frame captures instead.
+void finishPngCapture(ShellState& st, const cryostudio::FrameCapture& capture,
+                      const ImVec2& displayPos, const ImVec2& framebufferScale) {
+  if (!st.png.requested) return;
+  const cryostudio::ui::ExportMenuItem item = *st.png.requested;
+  if (!capture.captured) {
+    if (!capture.error.empty()) cancelPngCapture(st, capture.error);
+    return;  // no copy was submitted: the next frame is the capture frame again
+  }
+  st.png.requested.reset();
+  st.png.captureFrame = false;
+  const std::optional<cryostudio::CropRect> rect = cryostudio::cropRectFromUi(
+      st.png.rectMin.x - displayPos.x, st.png.rectMin.y - displayPos.y,
+      st.png.rectMax.x - displayPos.x, st.png.rectMax.y - displayPos.y, framebufferScale.x,
+      framebufferScale.y, capture.width, capture.height);
+  if (!rect) {
+    showFileError(st, "PNG export: the area to capture is outside the window");
+    return;
+  }
+  const std::optional<std::vector<std::uint8_t>> rgb = cryostudio::cropToRgb(
+      static_cast<VkFormat>(capture.format), capture.pixels.data(), capture.pixels.size(),
+      capture.width, capture.height, capture.rowBytes, *rect);
+  if (!rgb) {
+    showFileError(st, "PNG export: the captured image could not be cropped");
+    return;
+  }
+  const std::optional<std::string> png = cryostudio::encodePng(*rgb, rect->width, rect->height);
+  if (!png) {
+    showFileError(st, "PNG export: the image could not be encoded");
+    return;
+  }
+  saveExportFile(st, item, *png);
 }
 
 // E9/α transient controller seam (native-only) — WIRED at integration to Lane C's REAL
@@ -909,11 +1891,18 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
   // through the drain below (seam 2e), never a silent nothing.
   controller.submit = [&st]() {
     if (st.transientRun.running) return;
-    std::optional<cryo::PlateSimInput> input = st.app.plateInput();
+    // E18 2A.7: a generated plate that fails the void invariant is refused here, with the steady
+    // Run's text, before the draft is committed or anything is submitted. The refusal shows as
+    // the march's refusal ("March refused: ..."); the previous march's display is left as it is.
+    cryostudio::ui::TransientSubmitInput submitInput = cryostudio::ui::transientSubmitInput(st.app);
+    if (submitInput.refusal.has_value()) {
+      st.transientRun.error = std::move(submitInput.refusal);
+      return;
+    }
+    std::optional<cryo::PlateSimInput> input = std::move(submitInput.input);
     if (!input.has_value()) return;  // run gate already blocks; defensive
-    st.transient.spec = cryostudio::ui::normalizeSpecDraft(st.transient.spec);
-    st.app.plate.transient = cryostudio::ui::transientConfigFromDraft(st.transient.spec);
-    st.app.markPlateInputChanged();
+    // Normalize, persist to plate.transient, bump the input revision: its own undo step (1B.8).
+    commitTransientDraftAsStep(st);
     cryo::plate::TransientInput tin;
     tin.plate = std::move(*input);
     // E9 (D-E9-6) catalog resolution, TRANSIENT SEAM ONLY (the twin of transient_cli's line):
@@ -971,7 +1960,7 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
     applyConductionEnginePreference(st);
     st.solver.submitTransient(std::move(tin), std::move(spec),
                               cryostudio::ui::transientJobToken(run.submittedGeneration),
-                              std::move(cycleSpec));
+                              std::move(cycleSpec), st.app.plate.channels.fluid);
   };
   controller.cancel = [&st]() { st.solver.requestTransientCancel(); };
   controller.requestScrub = [&st](int step) {
@@ -1015,53 +2004,12 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
   };
   // [QW-5] CSV EXPORT of the adopted march's series — the transient counterpart of the
   // profile-import affordance (the export gap the audit flagged, T4). Columns: the chart
-  // series (T_max + per-source T_j + Pool T_sat, in K), the pool per-step state when the
-  // march ran dynamic, and the γ film fraction when enabled (its EXPERIMENTAL marker rides
-  // the column header). SI units, %.17g round-trip precision, built by the pure
-  // transientMarchCsv (ctest-pinned).
-  controller.exportCsv = [&st]() {
-    ShellState::TransientRunState& run = st.transientRun;
-    if (!run.result || !run.result->ok || run.timeS.empty()) return;  // UI gates this too
-    std::vector<cryostudio::ui::TransientCsvColumn> cols;
-    for (const cryostudio::ui::TjChartSeries& s : run.series)
-      cols.push_back({s.label + "_K", &s.valuesK});
-    const cryo::plate::TransientResult& r = *run.result;
-    if (!r.poolPressurePa.empty()) {
-      cols.push_back({"pool_pressure_Pa", &r.poolPressurePa});
-      cols.push_back({"pool_level_frac", &r.poolLevelFraction});
-      cols.push_back({"pool_Qevap_pumped_W", &r.poolQevapPumpedW});
-    }
-    if (!r.gammaFilmAreaFrac.empty())
-      cols.push_back({"gamma_film_area_frac_EXPERIMENTAL", &r.gammaFilmAreaFrac});
-    const std::string csv = cryostudio::ui::transientMarchCsv(run.timeS, cols);
-
-    std::time_t now = std::time(nullptr);
-    std::tm tmv{};
-#ifdef _WIN32
-    localtime_s(&tmv, &now);
-#else
-    if (const std::tm* p = std::localtime(&now)) tmv = *p;
-#endif
-    char stamp[16] = {0};
-    std::strftime(stamp, sizeof(stamp), "%Y-%m-%d", &tmv);
-    const std::string defaultName = std::string("transient-march-") + stamp + ".csv";
-    std::optional<std::string> path = cryostudio::saveFileDialog(
-        st.hwnd, defaultName,
-        {{"CSV (comma-separated)", "*.csv"}, {"All files (*.*)", "*.*"}}, "csv");
-    if (!path.has_value()) return;  // user cancelled
-    std::ofstream out(*path, std::ios::binary);
-    if (!out) {
-      showFileError(st, "CSV export: cannot create " + *path);
-      return;
-    }
-    out.write(csv.data(), static_cast<std::streamsize>(csv.size()));
-    out.close();
-    if (!out) {
-      showFileError(st, "CSV export: cannot write " + *path);
-      return;
-    }
-    st.chrome.loadError.clear();
-  };
+  // series (T_max + per-source T_j + Pool T_sat, in degrees C), the pool per-step state when
+  // the march ran dynamic (SI), and the γ film fraction when enabled (its EXPERIMENTAL marker
+  // rides the column header). %.17g round-trip precision and the E17 stamp block, built by the
+  // pure transientCsvColumns + transientMarchCsv (ctest-pinned). The handler is
+  // exportTransientCsv, which File > Export > Transient march (CSV) calls as well (E17 1C.5).
+  controller.exportCsv = [&st]() { exportTransientCsv(st); };
   return controller;
 }
 
@@ -1113,11 +2061,12 @@ void drainTransientMailboxes(ShellState& st) {
         sum.specEchoText = run.specEchoText;
         run.summary = std::move(sum);
         run.haveSummary = true;
-      } else if (!r->ok) {
+      } else if (!r->ok && (r->timeS.empty() || !r->lastStep.channels)) {
         // Honest refusal (TRANSIENT_UNSUPPORTED_MODE / MATERIAL_INCAPABLE / BAD_SPEC / …) —
         // surfaced by the results section (seam 2e).
         run.error = r->error.has_value() ? *r->error : std::string("transient march failed");
       } else {
+        if (!r->ok) run.error = r->error.value_or("Water-channel step failed.");
         // ---- chart series (row 0 = the t=0 seed) ----
         run.timeS = r->timeS;
         {
@@ -1199,6 +2148,12 @@ void drainTransientMailboxes(ShellState& st) {
         sum.energyInJ = eIn;
         sum.energyOutJ = eOut;
         sum.energyStoredJ = eStored;
+        if (r->lastStep.channels && !r->energyLedger.empty()) {
+          const auto& last = r->energyLedger.back();
+          sum.waterHeatW = last.waterEnthalpyGainW;
+          sum.tecElectricalW = last.tecElectricalW;
+          sum.waterOutletK = r->lastStep.channels->mixedExitTemperature;
+        }
         sum.steps = static_cast<int>(r->timeS.size()) - 1;  // row 0 = seed
         sum.dtMinS = dtMin;
         sum.dtMaxS = dtMax;
@@ -1254,7 +2209,7 @@ void drainTransientMailboxes(ShellState& st) {
     // F-3: a scrub response is adopted only for the CURRENT adopted result's generation — a
     // re-march of a previous design (or previous run) must never paint this session's viewport.
     if (cryostudio::ui::transientTokenCurrent(sd->token, run.resultGeneration) && run.result &&
-        run.result->ok && sd->stepIndex == st.transient.scrubber.selectedStep) {
+        !run.timeS.empty() && sd->stepIndex == st.transient.scrubber.selectedStep) {
       if (sd->adaptiveResult && sd->adaptiveResult->ok && sd->adaptiveResult->adaptive &&
           run.result->adaptiveRun && run.result->lastStep.adaptive &&
           sd->adaptiveResult->adaptive->meshFingerprint == run.result->lastStep.adaptive->meshFingerprint) {
@@ -1280,7 +2235,7 @@ void drainTransientMailboxes(ShellState& st) {
 
   // Same-frame keyframe resolution: a scrub target already in the ring never round-trips the
   // worker — adapt it here so the viewport updates immediately (the scrubber's contract).
-  if (run.result && run.result->ok) {
+  if (run.result && !run.timeS.empty()) {
     const int sel = st.transient.scrubber.selectedStep;
     if (run.result->lastStep.adaptive && sel != run.scrubbedStep) {
       // Adaptive frames require worker-owned fixed-mesh replay. Never replace a uniform vector.
@@ -1348,181 +2303,340 @@ cryostudio::ui::TransientLiveData takeTransientLiveData(ShellState& st) {
   return live;
 }
 
-// The plate-lab view (N7): ONE dockable "Plate Lab" window mirroring the web's three-column
-// grid — platelab.css `.platelab`: 300px | minmax(0,1fr) | 400px, gap/padding 10px, with the
-// ≤1200px breakpoint dropping the columns to 260/340 (applied here on the window's content
-// width — the closest native analogue of the page-width media query). Card content is owned
-// by ui/platelab/{plate_panels,loadmap_editor}.cpp per their [F] contracts; the centre column
-// is the native viewport above. Replaces the legacy five-window set (Plate & Channels /
-// Viewport / Plate Results / Warnings / Log): warnings render inside the Results card and the
-// status line lives in the N5.2 status bar, exactly like the web.
-void drawPlateLabView(ShellState& st) {
-  const float us = cryostudio::ui::uiScale();
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * us, 10.0f * us));
-  const bool open = ImGui::Begin(
-      cryostudio::ui::viewDescriptor(cryo::app::AppView::Platelab).windowTitle);
-  ImGui::PopStyleVar();
-  if (open) {
-    const bool narrow = ImGui::GetContentRegionAvail().x < 1200.0f * us;
-    const float kLeftW = (narrow ? 260.0f : 300.0f) * us;
-    const float kRightW = (narrow ? 340.0f : 400.0f) * us;
-    const float kGap = 10.0f * us;
-    bool prepareRequested=false;
-    cryostudio::ui::PlateLabFrameCommands commands;
-    cryostudio::ui::PlateLabActions actions = makePlateLabActions(st);
-    actions.runPlate = [&commands]() { cryostudio::ui::requestPlateRun(commands); };
-    actions.runPlateLoop = [&commands]() { cryostudio::ui::requestPlateLoopRun(commands); };
-    // Bug fix: this used to PushStyleVar(ItemSpacing, (kGap, 0)) around all three columns below
-    // and pop it only after every BeginChild/EndChild — style vars are a GLOBAL stack, not
-    // window/child-scoped, so EVERY widget drawn in all three columns (geometry/sim panels, the
-    // viewport, the heat-load-map + results) inherited ItemSpacing.y = 0 for as long as this
-    // block ran, packing every row (and its wrap-aware fields — plateRowWrapBefore et al.) far
-    // tighter than the theme intends. kGap is only actually needed as the horizontal gap between
-    // the three SameLine'd columns, so it is passed directly to SameLine below instead — no style
-    // push, and every column's internal ItemSpacing goes back to the theme default. Tighter-than-
-    // intended packing is what let the right column's content height sit within one scrollbar's
-    // width of its fit threshold in the first place — see the AlwaysVerticalScrollbar comment
-    // below for why that mattered.
-    if (ImGui::BeginChild("platelab-left", ImVec2(kLeftW, 0))) {
-      cryostudio::ui::drawGeometryPanel(st.app, st.platelab, actions, st.persistCamera);
-      cryostudio::ui::drawPlateSimPanel(st.app, st.platelab, actions, st.plateGpuEngine,
-                                        st.cpuThreads, st.solver.engineDescription());
-      if(st.app.plate.discretization && st.app.plate.discretization->mode==cryo::DiscretizationMode::Adaptive) {
-        ImGui::BeginDisabled(st.app.plate.running || st.solver.busy());
-        if(ImGui::Button("Prepare / check Adaptive")) prepareRequested=true;
-        ImGui::EndDisabled();
-        ImGui::TextWrapped("Checks geometry and assignments without solving temperatures.");
-      }
-      if(st.app.plate.preparationReport) {
-        const auto& report=*st.app.plate.preparationReport;
-        const bool current=st.app.plate.preparationInputRevision==st.app.plateInputRevision;
-        ImGui::TextWrapped(current ? "Preparation report (current inputs)" : "Preparation report (earlier inputs; prepare again)");
-        if(report.mesh) {
-          ImGui::Text("Leaves: %llu (%llu solid)",static_cast<unsigned long long>(report.mesh->cells),static_cast<unsigned long long>(report.mesh->solidCells));
-          if(report.mesh->estimatedDofs) ImGui::Text("Estimated unknowns: %llu",static_cast<unsigned long long>(*report.mesh->estimatedDofs));
-          if(report.mesh->minCellSize && report.mesh->maxCellSize) ImGui::Text("Actual cells: %.3g .. %.3g mm",*report.mesh->minCellSize*1000,*report.mesh->maxCellSize*1000);
-        }
-        ImGui::TextWrapped(report.completion==cryo::app::PlateSolveCompletion::Completed ?
-            "Geometry prepared. Thermal resolution and physical applicability have not been assessed." : "Preparation refused; review diagnostics.");
-        for(size_t n=0;n<report.diagnostics.size();++n) {
-          const auto& diagnostic=report.diagnostics[n]; ImGui::PushID(static_cast<int>(n));
-          ImGui::TextWrapped("%s: %s",diagnostic.code.c_str(),diagnostic.message.c_str());
-          if(diagnostic.entityId) ImGui::TextWrapped("Entity: %s",diagnostic.entityId->c_str());
-          if(diagnostic.patchId) ImGui::TextWrapped("Patch: %s",diagnostic.patchId->c_str());
-          ImGui::BeginDisabled(!current || st.app.plate.running);
-          for(const auto& action:diagnostic.actions) {
-            const char* label="Review assignment in CAD";
-            switch(action.kind) {
-              case cryo::app::PlateCorrectiveActionKind::ReviewBinding: break;
-              case cryo::app::PlateCorrectiveActionKind::RepairGeometry: label="Review geometry in CAD"; break;
-              case cryo::app::PlateCorrectiveActionKind::RefineRegion: label="Review global minimum cell size"; break;
-              case cryo::app::PlateCorrectiveActionKind::IncreaseCellBudget: label="Review cell budget controls"; break;
-              case cryo::app::PlateCorrectiveActionKind::SelectUniform: label="Select Uniform"; break;
-              case cryo::app::PlateCorrectiveActionKind::ReviewPhysicalModel: label="Review physics controls"; break;
-            }
-            if(ImGui::SmallButton(label)) {
-              (void)cryostudio::ui::focusPlatePreparationDiagnostic(st.plateViewport,diagnostic,makePlateViewportGeometry(st));
-              if(action.kind==cryo::app::PlateCorrectiveActionKind::RefineRegion ||
-                 action.kind==cryo::app::PlateCorrectiveActionKind::IncreaseCellBudget ||
-                 action.kind==cryo::app::PlateCorrectiveActionKind::ReviewPhysicalModel) st.platelab.focusResolutionControls=true;
-              if(action.kind==cryo::app::PlateCorrectiveActionKind::SelectUniform) {
-                st.app.beginPlateEdit();
-                if(cryostudio::ui::applyPlateDiscretizationMode(st.app.plate,cryo::DiscretizationMode::Uniform)) st.app.markPlateInputChanged();
-                (void)st.app.commitPlateEdit();
-              }
-            }
-          }
-          ImGui::EndDisabled(); ImGui::PopID();
-        }
-      }
-      // E13/P2 (D-E13-17): the Loop card sits under the Plate sim + Channels pair it reuses —
-      // native-only, so nothing in the web PlateLabView mirrors this position.
-      cryostudio::ui::drawLoopPanel(st.app, st.platelab, actions);
-    }
-    ImGui::EndChild();
+using PlatePage = cryostudio::ui::PlateWorkspacePage;
 
-    ImGui::SameLine(0.0f, kGap);
-    const float centreW = std::max(1.0f, ImGui::GetContentRegionAvail().x - kRightW - kGap);
-    // Bug fix (frame-to-frame "doubled/ghosted" temperature-gradient legend): a plain scrolling
-    // child's vertical-scrollbar visibility is decided from the PREVIOUS frame's tracked content
-    // height (Dear ImGui core, imgui.cpp ~8456-8461) — there is no anti-oscillation guard for
-    // ScrollbarY (unlike ScrollbarX, which self-stabilizes after a few detected toggles; see the
-    // comment at imgui.cpp ~8464-8469, which names this exact loop class and recommends
-    // AlwaysVerticalScrollbar as the fix). drawPlateViewport's field image is fit to
-    // GetContentRegionAvail() at a FIXED aspect ratio, so its own height shrinks whenever a
-    // scrollbar narrows that avail — meaning a borderline-tall render (content just past this
-    // child's height) could flip the scrollbar on/off every frame: shown (narrower avail) -> a
-    // shorter image -> content now fits -> hidden next frame (wider avail) -> a taller image ->
-    // overflow again -> shown again. That moves the image, and the legend pinned to its
-    // bottom-right corner, by the scrollbar's width every other frame — a flicker no single
-    // screenshot can catch (it only ever freezes on one side of the flip). Reserving the
-    // scrollbar's width UNCONDITIONALLY makes GetContentRegionAvail() here a stable input that
-    // does not depend on last frame's content size, closing the loop at its source (this pairs
-    // with the plate_viewport.cpp fix that removed the systematic one-text-line overflow which
-    // used to trip the scrollbar in the first place).
-    if (ImGui::BeginChild("platelab-center", ImVec2(centreW, 0), ImGuiChildFlags_None,
-                          ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
-      const cryostudio::ui::PlateViewportDeps viewportDeps = makePlateViewportDeps(st);
-      if (st.app.plate.running && st.app.engineCoordinator.active &&
-          st.app.engineCoordinator.active->kind == cryo::app::EngineJobKind::Plate) {
-        if (ImGui::Button("Cancel plate job")) {
-          const auto token=*st.app.engineCoordinator.active;
-          (void)st.solver.requestPlateCancel(token);
-          (void)st.app.cancelRunPlate(token);
+bool drawPlatePreparation(ShellState& st) {
+  bool prepareRequested = false;
+  ImGui::SeparatorText("Preparation");
+  if(st.app.plate.discretization && st.app.plate.discretization->mode==cryo::DiscretizationMode::Adaptive) {
+    const std::string geometryReason = st.app.emptyPlateImportReason();
+    ImGui::BeginDisabled(!st.app.plate.mesh || !geometryReason.empty() ||
+                         st.app.plate.running || st.solver.busy());
+    if(ImGui::Button("Prepare / check Adaptive")) prepareRequested=true;
+    ImGui::EndDisabled();
+    if ((!geometryReason.empty() || !st.app.plate.mesh) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+      ImGui::SetTooltip("%s", geometryReason.empty() ? "Import or create a cold plate in Geometry." : geometryReason.c_str());
+    ImGui::TextWrapped("Checks geometry and assignments without solving temperatures.");
+  } else {
+    ImGui::TextWrapped("Geometry preparation is available with the Adaptive mesh method.");
+    if (ImGui::Button("Open simulation setup")) st.platelab.workspace.page = PlatePage::Simulation;
+  }
+  if(st.app.plate.preparationReport) {
+    const auto& report=*st.app.plate.preparationReport;
+    const bool current=st.app.plate.preparationInputRevision==st.app.plateInputRevision;
+    ImGui::TextWrapped(current ? "Preparation report (current inputs)" : "Preparation report (earlier inputs; prepare again)");
+    if(report.mesh) {
+      ImGui::Text("Leaves: %llu (%llu solid)",static_cast<unsigned long long>(report.mesh->cells),static_cast<unsigned long long>(report.mesh->solidCells));
+      if(report.mesh->estimatedDofs) ImGui::Text("Estimated unknowns: %llu",static_cast<unsigned long long>(*report.mesh->estimatedDofs));
+      if(report.mesh->minCellSize && report.mesh->maxCellSize) ImGui::Text("Actual cells: %.3g .. %.3g mm",*report.mesh->minCellSize*1000,*report.mesh->maxCellSize*1000);
+    }
+    ImGui::TextWrapped(report.completion==cryo::app::PlateSolveCompletion::Completed ?
+        "Geometry prepared. Thermal resolution and physical applicability have not been assessed." : "Preparation refused; review diagnostics.");
+    for(size_t n=0;n<report.diagnostics.size();++n) {
+      const auto& diagnostic=report.diagnostics[n]; ImGui::PushID(static_cast<int>(n));
+      ImGui::TextWrapped("%s: %s",diagnostic.code.c_str(),diagnostic.message.c_str());
+      if(diagnostic.entityId) ImGui::TextWrapped("Entity: %s",diagnostic.entityId->c_str());
+      if(diagnostic.patchId) ImGui::TextWrapped("Patch: %s",diagnostic.patchId->c_str());
+      ImGui::BeginDisabled(!current || st.app.plate.running);
+      for(const auto& action:diagnostic.actions) {
+        const char* label="Review assignment in CAD";
+        switch(action.kind) {
+          case cryo::app::PlateCorrectiveActionKind::ReviewBinding: break;
+          case cryo::app::PlateCorrectiveActionKind::RepairGeometry: label="Review geometry in CAD"; break;
+          case cryo::app::PlateCorrectiveActionKind::RefineRegion: label="Review global minimum cell size"; break;
+          case cryo::app::PlateCorrectiveActionKind::IncreaseCellBudget: label="Review cell budget controls"; break;
+          case cryo::app::PlateCorrectiveActionKind::SelectUniform: label="Select Uniform"; break;
+          case cryo::app::PlateCorrectiveActionKind::ReviewPhysicalModel: label="Review physics controls"; break;
+        }
+        if(ImGui::SmallButton(label)) {
+          (void)cryostudio::ui::focusPlatePreparationDiagnostic(st.plateViewport,diagnostic,makePlateViewportGeometry(st));
+          if(action.kind==cryo::app::PlateCorrectiveActionKind::RefineRegion ||
+             action.kind==cryo::app::PlateCorrectiveActionKind::IncreaseCellBudget ||
+             action.kind==cryo::app::PlateCorrectiveActionKind::ReviewPhysicalModel) {
+              st.platelab.focusResolutionControls = true;
+              st.platelab.workspace.page = PlatePage::Simulation;
+            } else if (action.kind == cryo::app::PlateCorrectiveActionKind::RepairGeometry ||
+                       action.kind == cryo::app::PlateCorrectiveActionKind::ReviewBinding) {
+              st.platelab.workspace.compactInspector = false;
+            }
+          if(action.kind==cryo::app::PlateCorrectiveActionKind::SelectUniform) {
+            // E17 1B.5: a document commit (a plate change pushes on its own, "Plate edit"),
+            // then the rest of the frame is recorded as every other frame is.
+            if(cryostudio::ui::applyPlateDiscretizationMode(st.app.plate,cryo::DiscretizationMode::Uniform)) st.app.markPlateInputChanged();
+            (void)commitDocumentEditFlushed(st);
+            st.app.beginDocumentEdit();
+          }
         }
       }
-      const auto displayedResult=cryostudio::ui::retainedPlateViewportResult(
-          st.app.plate.result,st.app.plate.lastCompletedResult);
-      cryostudio::ui::drawPlateViewport(displayedResult, makePlateViewportGeometry(st),
-                                        st.plateViewport, st.plateViewportCache, viewportDeps,
-                                        st.app.plate.material.k);
+      ImGui::EndDisabled(); ImGui::PopID();
     }
-    ImGui::EndChild();
-    // E14/M6: the engine-built preview knows which component regions miss their outline; the
-    // load-map region advisory (drawn below) reads the counts for THIS revision only. They are
-    // refreshed here, not inside the viewport's 3-D authoring views, so the same region gets the
-    // same advisory in the 2-D section, the heightfield and the 3-D views alike.
+  }
+  return prepareRequested;
+}
+
+void refreshPlateInspectorAdvisories(ShellState& st) {
+  const auto page = st.platelab.workspace.page;
+  if (page == PlatePage::Loads) {
     cryostudio::ui::refreshPlateRegionCells(st.plateViewportCache, makePlateViewportGeometry(st),
                                             makePlateViewportDeps(st));
     st.platelab.previewRegionCells = cryostudio::ui::regionCellsForAdvisory(
         st.plateViewportCache.placement, st.app.plateInputRevision);
+  }
+  if (page != PlatePage::Channels && page != PlatePage::Port) return;
+  // E18 2B.5: the Uniform port check on the same engine-built preview, re-run only when the
+  // preview grid, the ports, the wetted mode, channels enabled or the method change. A derived
+  // reader: it writes no AppState, marks nothing and never claims the Engine Coordinator.
+  {
+    const auto& plate = st.app.plate;
+    const cryo::DiscretizationMode method =
+        plate.discretization ? plate.discretization->mode : cryo::DiscretizationMode::Uniform;
+    std::shared_ptr<const cryostudio::ui::PlacementPreview> portPreview;
+    if (plate.mesh && cryostudio::ui::uniformPortCheckWanted(plate.channels.enabled,
+            plate.wettedMode, method, plate.channels.inlet, plate.channels.outlet)) {
+      const auto* built = cryostudio::ui::ensurePlacementPreview(st.plateViewportCache.placement,
+          cryostudio::ui::makePlacementPreviewInputs(plate.mesh, plate.mesh.get(),
+              plate.voxelSize, plate.sourceBodies, &plate.bodies,
+              &plate.meshImport.hiddenBodies, plate.maxTotalCells, plate.maxSolidCells,
+              plate.ihsBlock));
+      if (built && built == st.plateViewportCache.placement.grid.get())
+        portPreview = st.plateViewportCache.placement.grid;
+    }
+    (void)cryostudio::ui::refreshPortCheck(st.platelab.portCheck, portPreview, plate.mesh.get(),
+        plate.channels.inlet, plate.channels.outlet, plate.wettedMode, plate.channels.enabled,
+        method);
+  }
 
-    ImGui::SameLine(0.0f, kGap);
-    // Same fix as "platelab-center" above, for the SAME reason applied to the heat-load-map
-    // canvas: drawLoadMapEditor derives its canvas height from GetContentRegionAvail().x at a
-    // FIXED aspect ratio (availH = availW·vbH/vbW, mirroring the web SVG intrinsic sizing), so
-    // this column has the identical width-coupled-to-height shape that lets ScrollbarY's
-    // previous-frame lag oscillate — moving every toScreen()-derived position (the source
-    // rects, their resize grips, and their centered "src N" labels — the reported "heat-load-map
-    // caption") by the scrollbar's width on alternating frames.
-    if (ImGui::BeginChild("platelab-right", ImVec2(kRightW, 0), ImGuiChildFlags_None,
+}
+
+void selectPlateModelTarget(ShellState& st, const cryostudio::ui::PlateModelTarget& target) {
+  auto& workspace = st.platelab.workspace;
+  workspace.page = target.page;
+  workspace.compactInspector = true;
+  workspace.showInspector = true;
+  if (target.page == PlatePage::Results) {
+    if (st.plateViewport.editor.tool != cryostudio::ui::PlacementTool::Orbit)
+      cryostudio::ui::selectPlateViewportTool(st.plateViewport, cryostudio::ui::PlacementTool::Orbit);
+    st.plateViewport.adaptiveAuthoring = false;
+    return;
+  }
+  workspace.componentSource.reset();
+  const auto geometry = makePlateViewportGeometry(st);
+  if (target.port)
+    cryostudio::ui::selectPlateCadPort(st.plateViewport, geometry, *target.port);
+  else
+    cryostudio::ui::selectPlateCadObject(st.plateViewport, geometry, target.object, target.body);
+  const auto& selected = st.plateViewport.directEdit.selected;
+  if (selected && !selected->region) {
+    st.platelab.loadmap.selected = {static_cast<int>(selected->index)};
+    st.platelab.loadFaceContext = selected->dir;
+  }
+  if (target.page == PlatePage::Component) {
+    workspace.component = target.component;
+    workspace.componentSource = st.app.plate.rawImport;
+    st.plateViewport.adaptiveAuthoring = true;
+  }
+}
+
+void drawPlateWorkspaceInspector(ShellState& st, const cryostudio::ui::PlateLabActions& actions,
+                                bool& prepareRequested, bool sourcesOnCanvas) {
+  auto& ui = st.platelab;
+  switch (ui.workspace.page) {
+    case PlatePage::Geometry:
+      if (sourcesOnCanvas) {
+        ImGui::SeparatorText("Geometry");
+        ImGui::TextWrapped("Import an STL, generate a plate from dimensions, or choose a design preset on the canvas.");
+      } else cryostudio::ui::drawGeometryPanel(st.app, ui, actions, st.persistCamera);
+      break;
+    case PlatePage::Component:
+      cryostudio::ui::drawPlateComponentInspector(st.app, ui);
+      break;
+    case PlatePage::Selection:
+      if (!cryostudio::ui::drawPlateCadInspector(makePlateViewportGeometry(st), st.plateViewport,
+              st.plateViewportCache, makePlateViewportDeps(st)))
+        ImGui::TextWrapped("Select a load, a source body or a heat region in the model or on the canvas.");
+      break;
+    case PlatePage::Loads:
+      if (ImGui::Button("Transient load…")) st.transient.open = true;
+      cryostudio::ui::drawLoadMapEditor(st.app, ui, &st.plateViewport);
+      break;
+    case PlatePage::Channels:
+      cryostudio::ui::drawPlateChannelsPanel(st.app, ui);
+      break;
+    case PlatePage::Port:
+      if (st.plateViewport.selectedPort) {
+        const auto port = *st.plateViewport.selectedPort;
+        if (cryostudio::ui::drawPlatePortPanel(st.app, ui, port)) {
+          cryostudio::ui::selectPlateViewportTool(st.plateViewport, port == cryostudio::ui::PortEnd::Inlet ?
+              cryostudio::ui::PlacementTool::Inlet : cryostudio::ui::PlacementTool::Outlet);
+          ui.workspace.compactInspector = false;
+        }
+      } else ImGui::TextWrapped("Select an inlet or outlet in the model or on the canvas.");
+      break;
+    case PlatePage::Loop:
+      cryostudio::ui::drawLoopPanel(st.app, ui, actions);
+      break;
+    case PlatePage::Simulation:
+      cryostudio::ui::drawPlateSimPanel(st.app, ui, st.plateGpuEngine,
+                                        st.computeGpuId, st.computeDevices,
+                                        st.cpuThreads, st.solver.engineDescription());
+      break;
+    case PlatePage::Preparation:
+      prepareRequested = drawPlatePreparation(st);
+      break;
+    case PlatePage::Results:
+      cryostudio::ui::drawPlateResultsPanel(st.app, ui);
+      cryostudio::ui::drawLoopResultsPanel(st.app, ui);
+      break;
+    case PlatePage::History:
+      cryostudio::ui::drawRunHistory(st.app, cryo::app::RunKind::Plate);
+      break;
+  }
+}
+
+void drawPlateLabView(ShellState& st) {
+  using namespace cryostudio::ui;
+  const float us = uiScale();
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * us, 8.0f * us));
+  const bool open = ImGui::Begin(viewDescriptor(cryo::app::AppView::Platelab).windowTitle);
+  ImGui::PopStyleVar();
+  if (!open) { ImGui::End(); return; }
+
+  auto& ui = st.platelab;
+  auto& workspace = ui.workspace;
+  auto& vp = st.plateViewport;
+  auto& plate = st.app.plate;
+  PlateLabActions actions;
+  actions.openStlDialog = [&st]() {
+    return cryostudio::openFileDialog(st.hwnd, {{"STL mesh (*.stl)", "*.stl"}, {"All files (*.*)", "*.*"}});
+  };
+  PlateLabFrameCommands commands;
+  bool prepareRequested = false;
+  actions.runPlateLoop = [&commands]() { requestPlateLoopRun(commands); };
+
+  const float width = ImGui::GetContentRegionAvail().x;
+  const auto layout = plateWorkspaceLayout(width, us, workspace);
+  const bool treeVisible = layout.modelWidth > 0;
+  const bool compact = layout.compact;
+  const bool showCanvas = layout.canvasWidth > 0;
+  const bool showInspector = layout.inspectorWidth > 0;
+  const bool newPlate = !plate.mesh && !plate.rawImport && !plate.expectedMeshName;
+  std::optional<PlateModelTarget> target;
+  bool toggleCompact = false;
+
+  if (!compact) {
+    if (ImGui::Button("Panes")) ImGui::OpenPopup("##plate-panes");
+    if (ImGui::BeginPopup("##plate-panes")) {
+      if (layout.modelFits) ImGui::MenuItem("Model", nullptr, &workspace.showModel);
+      ImGui::MenuItem("Inspector", nullptr, &workspace.showInspector);
+      ImGui::EndPopup();
+    }
+    if (!treeVisible) ImGui::SameLine();
+  }
+  if (!treeVisible) {
+    if (ImGui::Button("Model")) ImGui::OpenPopup("##plate-model");
+    ImGui::SetNextWindowSizeConstraints(ImVec2(200.0f * us, 0),
+        ImVec2(std::max(200.0f * us, width), std::max(ImGui::GetFrameHeight() * 3.0f,
+                                                      ImGui::GetContentRegionAvail().y * 0.9f)));
+    if (ImGui::BeginPopup("##plate-model")) {
+      target = drawPlateModelTree(plate, ui, vp);
+      if (target) ImGui::CloseCurrentPopup();
+      ImGui::EndPopup();
+    }
+    if (compact) {
+      ImGui::SameLine();
+      if (ImGui::RadioButton("Canvas", showCanvas)) toggleCompact = !showCanvas;
+      ImGui::SameLine();
+      if (ImGui::RadioButton("Inspector", showInspector)) toggleCompact = !showInspector;
+    }
+  }
+  // Result identity uses the same run fingerprint as history, so undoing to the solved
+  // inputs clears the stale notice. Keep it visible when the inspector fills a small window.
+  const auto displayedResult = retainedPlateViewportResult(plate.result, plate.lastCompletedResult);
+  if (plate.running) {
+    const auto pct = plate.progress ? plate.progress->pct : std::nullopt;
+    const std::string note = plate.progress ? plate.progress->note : (plate.preparing ? "Preparing geometry" : "Solving plate");
+    ImGui::ProgressBar(pct ? static_cast<float>(*pct / 100.0) : -static_cast<float>(ImGui::GetTime()),
+                       ImVec2(-1.0f, 0.0f), note.c_str());
+  } else if (plate.result && !plate.result->ok && workspace.page != PlatePage::Results) {
+    if (ImGui::SmallButton("Plate run failed — view results")) target.emplace(PlatePage::Results);
+  }
+  if (displayedResult && displayedResult->ok) {
+    const auto facts = makePlateViewportDeps(st).retainedResultFacts(displayedResult);
+    const auto note = retainedResultNote(facts);
+    if (!note.empty()) ImGui::TextWrapped("%s", note.c_str());
+  }
+  if (treeVisible) {
+    if (ImGui::BeginChild("plate-model", ImVec2(layout.modelWidth, 0), ImGuiChildFlags_Borders))
+      if (auto choice = drawPlateModelTree(plate, ui, vp)) target = std::move(choice);
+    ImGui::EndChild();
+    ImGui::SameLine(0, layout.gap);
+  }
+  const auto previousObject = vp.directEdit.selected;
+  const auto previousBody = vp.selectedBodyId;
+  const auto previousTool = vp.editor.tool;
+  const auto previousPort = vp.selectedPort;
+  if (showCanvas) {
+    // Stable scrollbar reservation avoids frame-to-frame oscillation of fitted raster/legend size.
+    if (ImGui::BeginChild("platelab-center", ImVec2(layout.canvasWidth, 0), ImGuiChildFlags_Borders,
                           ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
-      // [QW-10] transient-open affordance in the NATIVE view composition (this function), NOT
-      // in the mirrored panel files: the transient feature reads exactly the load map drawn
-      // below, so it becomes discoverable where its data lives (audit T1-F1/P1). The web twin
-      // has no transient feature by design (D-E9-2/12), so no mirror is owed.
-      if (ImGui::Button(st.transient.open ? "Transient load \xE2\x80\x94 window open"
-                                          : "Transient load\xE2\x80\xA6")) {
-        st.transient.open = true;
+      if (newPlate && !displayedResult) {
+        ImGui::SeparatorText("Start a plate");
+        drawPlateGeometrySources(st.app, ui, actions);
+        if (ui.geoError) ImGui::TextWrapped("%s", ui.geoError->c_str());
+      } else {
+        st.png.viewportDrawnThisFrame = true;
+        st.png.viewportMin = ImGui::GetWindowDrawList()->GetClipRectMin();
+        st.png.viewportMax = ImGui::GetWindowDrawList()->GetClipRectMax();
+        st.png.viewportResult = displayedResult;
+        drawPlateViewport(displayedResult, makePlateViewportGeometry(st), vp,
+                          st.plateViewportCache, makePlateViewportDeps(st), plate.material.k);
       }
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip(
-            "Open the Transient load window (also in the Simulate menu): per-source power "
-            "profiles over these load-map sources + a T_j(t) march of this rig.");
-      }
-      cryostudio::ui::drawLoadMapEditor(st.app, st.platelab, &st.plateViewport);
-      cryostudio::ui::drawPlateResultsPanel(st.app, st.platelab);
-      // E13/P2: the loop readout sits below the (station-scoped) Results card whose rows it
-      // qualifies — it renders itself only when a loop result is present.
-      cryostudio::ui::drawLoopResultsPanel(st.app, st.platelab);
     }
     ImGui::EndChild();
-
-    if(prepareRequested) if(auto request=st.app.beginPreparePlate())
-      st.solver.submitPlatePreparation(std::move(request->input),request->token,std::to_string(st.app.plateInputRevision));
-    if (cryostudio::ui::takePlateRunRequest(commands)) (void)startPlateRun(st);
-    if (cryostudio::ui::takePlateLoopRunRequest(commands)) (void)startPlateLoopRun(st);
+    if (showInspector) ImGui::SameLine(0, layout.gap);
   }
+  if (showInspector) {
+    refreshPlateInspectorAdvisories(st);
+    // Give each inspector page its own scroll position. Field and child IDs stay scoped to
+    // their model owner as the user moves between unrelated objects and settings.
+    ImGui::PushID(static_cast<int>(workspace.page));
+    if (workspace.page == PlatePage::Component) ImGui::PushID(static_cast<int>(workspace.component));
+    const bool componentPage = workspace.page == PlatePage::Component;
+    if (ImGui::BeginChild("plate-inspector", ImVec2(0, 0), ImGuiChildFlags_Borders,
+                          ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
+      drawPlateWorkspaceInspector(st, actions, prepareRequested, newPlate && showCanvas && !displayedResult);
+    }
+    ImGui::EndChild();
+    if (componentPage) ImGui::PopID();
+    ImGui::PopID();
+  }
+
+  if (target) {
+    selectPlateModelTarget(st, *target);
+  } else if (vp.selectedPort && vp.selectedPort != previousPort) {
+    workspace.componentSource.reset();
+    workspace.page = PlatePage::Port;
+    workspace.revealSelectionInTree = true;
+  } else if (vp.directEdit.selected != previousObject || vp.selectedBodyId != previousBody ||
+             vp.editor.tool != previousTool) {
+    if (vp.directEdit.selected || vp.selectedBodyId || vp.editor.tool != PlacementTool::Orbit) {
+      workspace.componentSource.reset();
+      workspace.page = PlatePage::Selection;
+      workspace.revealSelectionInTree = true;
+      if (vp.directEdit.selected && !vp.directEdit.selected->region) {
+        ui.loadmap.selected = {static_cast<int>(vp.directEdit.selected->index)};
+        ui.loadFaceContext = vp.directEdit.selected->dir;
+      }
+    }
+  }
+  if (toggleCompact) workspace.compactInspector = !workspace.compactInspector;
+  if (prepareRequested) {
+    if (auto request = st.app.beginPreparePlate())
+      st.solver.submitPlatePreparation(std::move(request->input), request->token,
+                                       std::to_string(st.app.plateInputRevision));
+  }
+  if (takePlateLoopRunRequest(commands)) (void)startPlateLoopRun(st);
+  if (takeEvaporatorApplyRequest(ui)) ui.evaporatorApplyStatus = st.app.applySecondaryLoopToEvaporator();
   ImGui::End();
 }
 
@@ -1608,63 +2722,218 @@ void drawBuilderWindow(ShellState& st) {
   ImGui::End();
 }
 
-// Build the per-frame ImGui UI: MainMenuBar → top chrome band → status band → the active view's
-// dockspace + its windows. N7 (plan of record) UNIFIES the document flow: the File menu Open/Save
-// now re-point to the SAME ChromeActions handlers as the TopBar (onLoadDesign/onSaveDesign) — one
-// AppState document flow (loadDesign / serializeDesign). The legacy plate-design menu path
-// (openDesignInteractive / saveDesignTo) is retired.
+// Reserve the menu, workspace header and status bar before laying out the active workspace.
 void buildUi(ShellState& st) {
+  // E17 1A.2: the throttled modified marker for the top bar and the title.
+  refreshModifiedDisplay(st);
+  // E17 1C.6: a PNG export armed by an earlier click becomes the capture frame after its settle
+  // frame. No request: no capture frame, no footer, no copy.
+  st.png.captureFrame = false;
+  if (st.png.requested) {
+    if (st.png.settleFrames > 0) --st.png.settleFrames;
+    else st.png.captureFrame = true;
+  }
   // Defer one frame so losing focus commits active numeric/text drafts before serialization.
-  const bool completeSaveRequest=st.saveDesignRequested;
-  if(ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S,false)) {
-    ImGui::ClearActiveID();st.saveDesignRequested=true;
+  // Replace and close requests (PendingAction) reuse the same deferral: whatever is queued at
+  // the start of this frame resolves at its end, so a request made this frame waits one frame.
+  const ShellState::SaveRequest completeSaveRequest = st.saveRequest;
+  const bool resolveQueuedRequest = st.session.busy() && !st.session.promptOpen();
+  if (st.closeRequested) {
+    st.closeRequested = false;
+    requestDocumentAction(st, cryostudio::PendingAction::Close);
   }
-  // One document edit per completed widget gesture or drag. The app snapshots authored inputs,
-  // sharing immutable CAD storage; render, selection and solver state never enter history.
-  st.app.beginPlateEdit();
-  auto restorePlateHistory = [&](bool redo) {
-    if (!(redo ? st.app.redoPlateEdit() : st.app.undoPlateEdit())) return;
+  // Ctrl+S saves and Ctrl+Shift+S is Save As (the old check ignored Shift); Ctrl+N and Ctrl+O
+  // queue New and Open. None of them act while a request or the prompt is pending.
+  if (ImGui::GetIO().KeyCtrl && !st.session.busy()) {
+    const bool shift = ImGui::GetIO().KeyShift;
+    if (ImGui::IsKeyPressed(ImGuiKey_S, false)) {
+      ImGui::ClearActiveID();
+      st.saveRequest = shift ? ShellState::SaveRequest::SaveAs : ShellState::SaveRequest::Save;
+    } else if (!shift && ImGui::IsKeyPressed(ImGuiKey_N, false)) {
+      requestDocumentAction(st, cryostudio::PendingAction::New);
+    } else if (!shift && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
+      requestDocumentAction(st, cryostudio::PendingAction::Open);
+    }
+  }
+  // One document edit per completed widget gesture or drag. The app snapshots the authored
+  // inputs of every view (graph, ambient, Workshop routes, plate), sharing immutable CAD storage;
+  // render, selection and solver state never enter history. E17 1B.5: the frame opens the
+  // document transaction here and commits it at the end of buildUi.
+  st.app.beginDocumentEdit();
+  st.documentEditOpen = true;
+  // One restore for the Edit menu and the shortcuts, undo and redo. Order matters: the flush
+  // publishes a pending Workshop line into the present state before the restore (undo within
+  // 300 ms of a tube edit), then the commit closes the frame's transaction, and only then does
+  // canUndo/canRedo tell the truth (an open transaction holding a revision bump with no change in
+  // value makes canUndo true with nothing to undo, ruling 32). Nothing to act on: change nothing.
+  auto restoreDocumentHistory = [&](bool redo) {
+    flushWorkshopWrites(st);
+    (void)st.app.commitDocumentEdit();
+    if (!(redo ? st.app.canRedo() : st.app.canUndo())) {
+      st.app.beginDocumentEdit();
+      return;
+    }
+    const cryo::app::RestoreReport report = redo ? st.app.redoEdit() : st.app.undoEdit();
     ImGui::ClearActiveID();
-    cryostudio::ui::plateLabViewUnmounted(st.platelab);
-    st.plateViewport.directEdit = {};
-    st.plateViewport.editor = {};
-    st.plateViewportCache.lastRenderKey.reset();
-    resetTransientForDesignLoad(st);
-    st.app.beginPlateEdit();
+    // Disposes the (already flushed) writeback and resets the gesture machine and drafts; the
+    // Workshop camera stays, and drawWorkshopView recreates the writeback on its next frame.
+    cryostudio::ui::workshopViewUnmounted(st.workshopUi);
+    cryostudio::ui::builderEditRestored(st.builder, st.app);  // keeps pan and zoom
+    if (report.plateChanged) {
+      restorePlateWorkspace(st, false);
+      resetTransientForDesignLoad(st);
+    }
+    // E17 1B.8 (U3): an Apply into the graph changes no plate, so the reset above can miss it;
+    // its "Applied ..." lines go after every restore, and nothing else of Plate Lab does.
+    cryostudio::ui::clearApplyStatusesAfterRestore(st.platelab);
+    // Undo never switches view. When the step was made in another view, say so (display timing
+    // only: ImGui::GetTime() never reaches AppState or the history).
+    if (report.view != st.app.view) {
+      st.chrome.undoNotice = std::string(redo ? "Redid " : "Undid ") + report.label + " in " +
+                             cryostudio::ui::viewDescriptor(report.view).tabLabel;
+      st.chrome.undoNoticeUntil = ImGui::GetTime() + 4.0;
+    } else {
+      // The latest restore acted in this view: a notice left by an earlier restore (still inside
+      // its 4 s) would describe the wrong step, so it goes ([F] read of 1B.5, review note 1).
+      st.chrome.undoNotice.clear();
+    }
+    st.app.beginDocumentEdit();
   };
-  const bool plateHistoryKeys = st.app.view == cryo::app::AppView::Platelab &&
-      !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() &&
-      !ImGui::IsMouseDown(ImGuiMouseButton_Left);
-  if (plateHistoryKeys && ImGui::GetIO().KeyCtrl) {
+  // Today's guard in every view: idle session, no focused text field (it keeps its own Ctrl+Z),
+  // no active item and no left button held (Ctrl+Z mid-drag is ignored).
+  const bool documentHistoryKeys = !st.session.busy() && !ImGui::GetIO().WantTextInput &&
+      !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left);
+  if (documentHistoryKeys && ImGui::GetIO().KeyCtrl) {
     if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
-      restorePlateHistory(ImGui::GetIO().KeyShift);
-    } else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) restorePlateHistory(true);
+      restoreDocumentHistory(ImGui::GetIO().KeyShift);
+    } else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) restoreDocumentHistory(true);
   }
-  // ChromeActions built first so the File menu and the TopBar dispatch the SAME handlers.
-  const cryostudio::ui::ChromeActions actions = makeChromeActions(st);
+  std::optional<cryostudio::ui::WorkspaceRunRequest> pendingRun;
+  const cryostudio::ui::ChromeActions actions = makeChromeActions(st, pendingRun);
 
-  // --- MainMenuBar: File (the unified AppState document flow) + Help/About. ---
+  // --- MainMenuBar: File, Edit, Simulate, View, Help (E17 1A.2 owns this order). ---
   if (ImGui::BeginMainMenuBar()) {
     if (ImGui::BeginMenu("File")) {
-      // Same handlers as the TopBar Load/Save (one document flow, N7): the handler opens the
-      // native dialog itself, so the menu item just dispatches.
-      if (ImGui::MenuItem("Open design...") && actions.onLoadDesign) actions.onLoadDesign();
-      if (ImGui::MenuItem("Save design...", "Ctrl+S") && actions.onSaveDesign) actions.onSaveDesign();
+      const bool idle = !st.session.busy();
+      if (ImGui::MenuItem("New", "Ctrl+N", false, idle) && actions.onNewDesign) actions.onNewDesign();
+      if (ImGui::MenuItem("Open...", "Ctrl+O", false, idle) && actions.onLoadDesign)
+        actions.onLoadDesign();
+      if (ImGui::BeginMenu("Open Recent", idle && !st.recentFiles.paths().empty())) {
+        int index = 0;
+        // Act after the loop: a stale entry is dropped from the list being iterated.
+        std::optional<std::string> chosen;
+        for (const auto& path : st.recentFiles.paths()) {
+          ImGui::PushID(index++);
+          // Render the path verbatim, including any hashes reserved by ImGui label syntax.
+          const ImVec2 textPosition = ImGui::GetCursorScreenPos();
+          const ImVec2 textSize = ImGui::CalcTextSize(path.c_str());
+          if (ImGui::Selectable("##recentPath", false, ImGuiSelectableFlags_SpanAvailWidth,
+                                 textSize) && actions.onOpenRecent && !chosen) {
+            chosen = path;
+          }
+          if (ImGui::IsItemVisible()) {
+            ImGui::GetWindowDrawList()->AddText(textPosition, ImGui::GetColorU32(ImGuiCol_Text),
+                                                path.c_str());
+          }
+          ImGui::PopID();
+        }
+        ImGui::EndMenu();
+        if (chosen) actions.onOpenRecent(*chosen);
+      }
+      if (ImGui::BeginMenu("Examples", idle && !cryo::app::demos().empty())) {
+        for (const auto& demo : cryo::app::demos()) {
+          if (ImGui::MenuItem(demo.name.c_str())) actions.onLoadDemo(demo.id);
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", demo.description.c_str());
+        }
+        ImGui::EndMenu();
+      }
+      ImGui::Separator();
+      if (ImGui::MenuItem("Save", "Ctrl+S", false, idle) && actions.onSaveDesign) actions.onSaveDesign();
+      if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S", false, idle) && actions.onSaveDesignAs)
+        actions.onSaveDesignAs();
+      // E17 1A.9: the crash recovery option, an app setting beside the save items. The menu
+      // action is cryostudio::switchWindowCrashRecovery (document_session.cpp, tested there).
+      if (ImGui::MenuItem("Autosave for crash recovery", nullptr, st.crashRecovery,
+                          !st.stateDirectory.empty())) {
+        st.crashRecovery = !st.crashRecovery;
+        const cryostudio::CrashRecoverySwitch result = cryostudio::switchWindowCrashRecovery(
+            st.autosave, st.stateDirectory, st.crashRecovery, ImGui::GetTime());
+        // No "recovery:" in these lines: the window test reads that marker as the startup scan.
+        // The line says so when the session could not follow the setting (the banner has why).
+        std::printf("crash recovery is now %s%s\n", st.crashRecovery ? "on" : "off",
+                    result.switched ? "" : " (this session could not switch)");
+        if (!result.banner.empty()) {
+          std::fprintf(stderr, "crash recovery switch: %s\n", result.banner.c_str());
+          showFileError(st, result.banner);
+        }
+      }
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("On: a copy of a modified design is written to Cryo Studio's state "
+                          "folder about once a minute and offered after a crash.\nOff: nothing of "
+                          "the open design is written there, and unsaved work is lost in a crash.");
+      }
+      ImGui::Separator();
+      // E17 1C.5: File > Export. The model decides the items, labels, enable rules and tooltips;
+      // a click runs its handler inline, as Save As does. Entries are computed only while the
+      // submenu is open. A disabled item's reason shows on hover (the flag lets a disabled item
+      // be hovered).
+      if (ImGui::BeginMenu("Export", idle)) {
+        for (const cryostudio::ui::ExportMenuEntry& entry :
+             cryostudio::ui::exportMenuEntries(st.app, exportTransientFacts(st))) {
+          if (entry.separatorBefore) ImGui::Separator();
+          if (ImGui::MenuItem(entry.label.c_str(), nullptr, false, entry.enabled))
+            runExportItem(st, entry.item);
+          if (!entry.enabled && !entry.tooltip.empty() &&
+              ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", entry.tooltip.c_str());
+        }
+        // E17 1C.6: the PNG group, last. A click arms the capture (requestPngCapture).
+        for (const cryostudio::ui::ExportMenuEntry& entry :
+             cryostudio::ui::exportImageEntries(st.app, exportImageFacts(st))) {
+          if (entry.separatorBefore) ImGui::Separator();
+          if (ImGui::MenuItem(entry.label.c_str(), nullptr, false, entry.enabled))
+            requestPngCapture(st, entry.item);
+          if (!entry.enabled && !entry.tooltip.empty() &&
+              ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", entry.tooltip.c_str());
+        }
+        ImGui::EndMenu();
+      }
+      ImGui::Separator();
+      if (ImGui::MenuItem("Exit", nullptr, false, idle))
+        requestDocumentAction(st, cryostudio::PendingAction::Close);
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Edit")) {
-      const bool available = st.app.view == cryo::app::AppView::Platelab;
-      if (ImGui::MenuItem("Undo plate edit", "Ctrl+Z", false,
-                           available && st.app.canUndoPlateEdit())) restorePlateHistory(false);
-      if (ImGui::MenuItem("Redo plate edit", "Ctrl+Y", false,
-                           available && st.app.canRedoPlateEdit())) restorePlateHistory(true);
+      // E17 1B.5: the labelled Undo and Redo, in every view. A menu item acts on mouse release,
+      // so in the frame where it can act (no button held, no text field) close the open
+      // transaction first: canUndo() is only exact when none is open (ruling 32). No "no active
+      // item" term here: a PressedOnRelease menu item is the active item in its release frame.
+      if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::GetIO().WantTextInput) {
+        (void)commitDocumentEditFlushed(st);
+        st.app.beginDocumentEdit();
+      }
+      const bool idle = !st.session.busy();
+      const bool canUndo = idle && st.app.canUndo();
+      const bool canRedo = idle && st.app.canRedo();
+      // The fixed "###" ids keep a click alive when the label changes between press and release.
+      const std::string undoItem = (canUndo ? "Undo " + st.app.undoLabel() : std::string("Undo")) + "###editUndo";
+      const std::string redoItem = (canRedo ? "Redo " + st.app.redoLabel() : std::string("Redo")) + "###editRedo";
+      if (ImGui::MenuItem(undoItem.c_str(), "Ctrl+Z", false, canUndo)) restoreDocumentHistory(false);
+      if (ImGui::MenuItem(redoItem.c_str(), "Ctrl+Y", false, canRedo)) restoreDocumentHistory(true);
       ImGui::EndMenu();
     }
     // [QW-1] v0.7.1: the transient window gets its own menu home — it is a simulation mode,
     // not a display preference (the audit's discoverability finding: the old View-menu item
     // "Transient march (E9α)" sat beside the UI-scale toggle under an internal epic tag).
     if (ImGui::BeginMenu("Simulate")) {
+      const bool canRunCycle = !actions.documentBusy && !actions.solverBusy &&
+                               st.app.workerStatus() == cryo::app::WorkerStatus::Ready;
+      if (ImGui::MenuItem("Run cycle", nullptr, false, canRunCycle)) actions.onRunCycle();
+      ImGui::Separator();
       ImGui::MenuItem("Transient load\xE2\x80\xA6", nullptr, &st.transient.open);
+      // E18 2E.6: the last of the fixed menu edits (1A.2, 1B.5, 1C.5, 1C.6, 1D.2, then 2E.6).
+      ImGui::MenuItem("Sweep\xE2\x80\xA6", nullptr, &st.sweepWindow.open);
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("View")) {
@@ -1679,16 +2948,25 @@ void buildUi(ShellState& st) {
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Help")) {
+      // E17 1D.2: guides and issue forms from the table, then About / Credits.
+      for (const cryostudio::ui::HelpLink& link : cryostudio::ui::helpLinks()) {
+        if (ImGui::MenuItem(link.label)) openHelpLink(st, link);
+      }
+      ImGui::Separator();
       ImGui::MenuItem("About / Credits", nullptr, &st.showCredits);
       ImGui::EndMenu();
     }
+    // E17 1C.6: the Window image starts below this bar.
+    st.png.menuBarBottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
     ImGui::EndMainMenuBar();
   }
+  // E17 1C.6: the views below record the plate viewport afresh each frame (the menu above read
+  // the last frame's).
+  st.png.viewportDrawnThisFrame = false;
+  st.png.viewportResult.reset();
 
-  // --- N5.2 chrome bands: top bar (brand/tabs/Demos/Save/Load/Run) then status bar (engine dot +
-  //     KPIs). Drawn BEFORE the dockspace so their viewport side bars shrink the work area first. ---
-  cryostudio::ui::drawTopBar(st.app, st.chrome, actions);
-  cryostudio::ui::drawStatusBar(st.app);
+  cryostudio::ui::drawTopBar(st.app, actions);
+  cryostudio::ui::drawStatusBar(st.app, st.chrome);
 
   // --- per-view dockspace over the remaining work area, then that view's windows ---
   const cryo::app::AppView view = st.app.view;
@@ -1706,9 +2984,17 @@ void buildUi(ShellState& st) {
         case cryostudio::WindowViewAction::UnmountBuilder:
           cryostudio::ui::builderViewUnmounted(st.builder);
           break;
-        case cryostudio::WindowViewAction::UnmountPlateLab:
+        case cryostudio::WindowViewAction::UnmountPlateLab: {
+          const auto workspace = st.platelab.workspace;
           cryostudio::ui::plateLabViewUnmounted(st.platelab);
+          st.platelab.workspace = workspace;
+          st.plateViewport.pointerNavigation = {};
+          cryostudio::ui::cancelViewportEditDrag(st.plateViewport.directEdit);
+          cryostudio::ui::endRulerDrag(st.plateViewport.ruler, true);
+          st.plateViewport.editor.dragStart.reset();
+          st.plateViewport.contextRevision.reset();
           break;
+        }
         case cryostudio::WindowViewAction::ResetPlateCamera:
           cryostudio::ui::resetPlateViewportCamera(st.plateViewport);
           break;
@@ -1752,10 +3038,12 @@ void buildUi(ShellState& st) {
       // the seeded value is visible + editable before any Run persists it.
       (void)cryostudio::ui::seedJunctionLimitFromSolveFor(
           st.transient.spec, st.app.plate.solveFor.enabled, st.app.plate.solveFor.maxJunctionTemp);
+      captureTransientDraftSeed(st);  // E17 1A.2: seeding is not an edit
     }
     cryostudio::ui::TransientController controller = makeTransientController(st);
     cryostudio::ui::TransientLiveData live = takeTransientLiveData(st);
     auto transientGeometry=makePlateViewportGeometry(st);
+    transientGeometry.selectedComponent.reset();
     transientGeometry.preparedGeometry.reset();transientGeometry.preparationRevision.reset();
     transientGeometry.resultInputRevision=st.transientRun.submittedPlateInputRevision;
     transientGeometry.runSequence=st.transientRun.resultGeneration;
@@ -1767,6 +3055,16 @@ void buildUi(ShellState& st) {
   }
   st.transientRun.windowWasOpen = transientFrame.windowWasOpenAfterFrame;
 
+  // E18 2E.6: the Sweep window (Simulate > Sweep…), view-independent like About / Credits.
+  if (st.sweepWindow.open) {
+    cryostudio::ui::SweepWindowActions sweepActions;
+    sweepActions.run = [&st](const cryostudio::SweepPlan& plan) { runSweepFromWindow(st, plan); };
+    sweepActions.cancel = [&st]() { cancelSweepFromWindow(st); };
+    sweepActions.exportCsv = [&st]() { exportSweepCsvFromWindow(st); };
+    cryostudio::ui::drawSweepWindow(st.app, st.asyncController.sweep(), st.sweepWindow,
+                                    sweepActions);
+  }
+
   // About / Credits — the embedded third-party manifest (opened from Help > About). License
   // information for bundled components. View-independent
   // (a floating modal-less window), so drawn after the per-view windows.
@@ -1774,6 +3072,10 @@ void buildUi(ShellState& st) {
     const float us = cryostudio::ui::uiScale();
     ImGui::SetNextWindowSize(ImVec2(560.0f * us, 420.0f * us), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("About / Credits", &st.showCredits)) {
+      // E17 1D.2: first line; the issue forms ask for it (ImGui text is not selectable, so a button).
+      ImGui::TextUnformatted(st.releaseLine.c_str());
+      ImGui::SameLine();
+      if (ImGui::Button("Copy release line")) ImGui::SetClipboardText(st.releaseLine.c_str());
       ImGui::TextUnformatted("Cryo Studio — a Thermetery engineering simulator.");
       ImGui::TextUnformatted("Bundled third-party components:");
       ImGui::Separator();
@@ -1797,12 +3099,51 @@ void buildUi(ShellState& st) {
     }
     ImGui::End();
   }
-  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive())
-    (void)st.app.commitPlateEdit();
-  if(completeSaveRequest && !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-    st.saveDesignRequested=false;
-    if(actions.onSaveDesign)actions.onSaveDesign();
+  // E17 1D.2: the address no opener could open, selectable, with a Copy link button.
+  if (!st.helpFallback.empty()) {
+    const float us = cryostudio::ui::uiScale();
+    bool open = true;
+    ImGui::SetNextWindowSize(ImVec2(520.0f * us, 0.0f), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("Open link", &open, ImGuiWindowFlags_NoCollapse)) {
+      ImGui::TextWrapped("Cryo Studio could not open this address. Copy it into a browser.");
+      std::string address = st.helpFallback;  // InputText wants a writable buffer; ReadOnly never writes
+      ImGui::SetNextItemWidth(-1.0f);
+      ImGui::InputText("##helpAddress", address.data(), address.size() + 1, ImGuiInputTextFlags_ReadOnly);
+      if (ImGui::Button("Copy link")) ImGui::SetClipboardText(st.helpFallback.c_str());
+    }
+    ImGui::End();
+    if (!open) st.helpFallback.clear();
   }
+  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive()) {
+    (void)commitDocumentEditFlushed(st);
+    st.documentEditOpen = false;
+  }
+  if (pendingRun && !st.session.busy() && !st.solver.busy() &&
+      st.app.workerStatus() == cryo::app::WorkerStatus::Ready) {
+    if (pendingRun->kind == cryo::app::EngineJobKind::Plate) {
+      (void)startPlateRun(st);
+    } else {
+      (void)startCycleRun(st, pendingRun->keepWorkspaceOnCycleCompletion());
+    }
+  }
+  // E17 1A.4: after the commit, before this frame's save or replace acts.
+  autosaveTick(st);
+  const bool settled = !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left);
+  if (completeSaveRequest != ShellState::SaveRequest::None && settled) {
+    st.saveRequest = ShellState::SaveRequest::None;
+    const std::function<void()>& save = completeSaveRequest == ShellState::SaveRequest::SaveAs
+                                            ? actions.onSaveDesignAs
+                                            : actions.onSaveDesign;
+    if (save && !st.session.busy()) save();
+  }
+  // E17 1A.2: act on the request queued before this frame (clean: run it; modified: open the
+  // prompt), then draw the prompt while it is open.
+  if (resolveQueuedRequest && settled) resolveDocumentRequest(st);
+  drawRecoveryPrompt(st);  // E17 1A.4: only while no request or prompt is pending
+  drawSavePrompt(st);
+  // E17 1C.6: last, so every area is laid out and the footer is drawn above everything.
+  st.png.viewportShown = st.png.viewportDrawnThisFrame;
+  preparePngCaptureFrame(st);
 }
 
 }  // namespace
@@ -1886,6 +3227,55 @@ int runWindowSession(const Options& opts) {
   ShellState app;
   ShellSessionLifetime shellLifetime{app, gpu->device()};
   app.cpuThreads = opts.cpuThreads;
+  // E19 no-cap: this machine's per-run host memory budget (CRYO_HOST_MEMORY_BYTES overrides it).
+  app.app.hostMemoryBudget = cryo::app::hostRunBudgetFromEnvironment();
+  const std::filesystem::path stateDirectory =
+      cryostudio::resolveStateDirectory(opts.stateDir, opts.frameLimited);
+  app.recentFiles.load(stateDirectory);
+  app.computeGpuId = opts.plateDevice.empty() ? cryostudio::loadComputeDeviceId(stateDirectory)
+                                              : opts.plateDevice;
+  std::string lastGpuSelection = app.computeGpuId;
+  // E17 1A.4: autosave and recovery live under the same state folder; an empty one (--frames
+  // without --state-dir) turns both off. A folder or lock that cannot be made turns them off for
+  // this session with one banner, and never stops the app from starting. The scan holds each
+  // candidate's lock until Recover, Discard or Later. E17 1A.9: crash-recovery.txt says whether
+  // this session writes; with it off nothing is created, and what crashed sessions left in an
+  // existing folder is still offered.
+  {
+    app.stateDirectory = stateDirectory;
+    app.crashRecovery = cryostudio::loadCrashRecoverySetting(stateDirectory);
+    // Not "recovery:": the window test reads that marker as the scan's line.
+    std::printf("crash recovery is %s\n", stateDirectory.empty() ? "off (no state folder)"
+                                           : app.crashRecovery    ? "on"
+                                                                  : "off");
+    std::string autosaveError;
+    if (!app.autosave.start(stateDirectory, ImGui::GetTime(), autosaveError, app.crashRecovery)) {
+      std::fprintf(stderr, "autosave: off for this session: %s\n", autosaveError.c_str());
+      showFileError(app, "Autosave and recovery are off for this session: " + autosaveError);
+    } else if (!app.autosave.directory().empty()) {
+      const std::size_t candidates = app.autosave.scan();
+      std::printf("recovery: %zu candidate%s\n", candidates, candidates == 1 ? "" : "s");
+    }
+  }
+  // E17 1A.2: the shell's lifecycle hooks go first in each list; later specs append theirs.
+  registerShellDocumentHooks(app);
+  // E18 2E.3: run history follows every replace and save; a replace cancels a running sweep
+  // first, so none of its points lands in the next design's history.
+  {
+    std::random_device entropy;
+    app.runHistory.setIdPrefix(cryostudio::runRecordIdPrefix(utcNowText(), entropy()));
+  }
+  cryostudio::registerRunHistoryHooks(app.session, app.runHistory, [&app]() {
+    const std::optional<cryo::app::EngineJobToken> token =
+        app.asyncController.cancelSweep(app.app);
+    if (token.has_value()) (void)app.solver.requestPlateCancel(*token);
+  });
+  // E18 2E.4: Plate Lab's results card and the Results view draw the history through this
+  // binding, for the window's life (their signatures do not carry the shell state).
+  cryostudio::ui::RunHistoryPanelContext runHistoryPanel{app.runHistory, app.runFingerprints,
+                                                         app.plateHistoryPanel,
+                                                         app.cycleHistoryPanel};
+  const cryostudio::ui::RunHistoryPanelBinding runHistoryPanelBinding(runHistoryPanel);
   // The interactive shell honors --plate-backend gpu (and the Plate Lab's session toggle):
   // the conduction Vulkan context now owns PER-CONTEXT dispatch (vk/context.hpp) — it loads
   // its entry points privately from the OS loader and never reads or writes the process-global
@@ -1951,8 +3341,15 @@ int runWindowSession(const Options& opts) {
     return 1;
   }
   app.document.activeDocumentPath=staged.activeDocumentPath;
+  recordRecentFile(app, staged.activeDocumentPath);
   app.asyncController.stageStartupRun(staged.startupRun);
+  // E18 2E.3: startup staging is not a hook path, so the --open design's sidecar is adopted here.
+  app.runHistory.adopt(staged.activeDocumentPath);
   for (const std::string& notice : staged.notices) std::printf("%s\n", notice.c_str());
+  // E17 1A.2: startup staging is not a hook path. The modified state at launch is whatever the
+  // source left (clean for none, --open, --load-demo and --demo-run; modified for --open --mesh,
+  // --plate-demo with a mesh and --import-stl), and the untouched transient draft is its own seed.
+  captureTransientDraftSeed(app);
 
   // --view3d <layers>: review staging — the viewport opens in 3D with the z-cutoff pre-set (the
   // on-arrival reupload renders through it once the staged solve lands).
@@ -1960,11 +3357,20 @@ int runWindowSession(const Options& opts) {
 
   // ---- main loop ---------------------------------------------------------------------------
   int rendered = 0;
+  bool simulatedClose = false;
   while (true) {
-    if (opts.frameLimited) {
-      if (rendered >= opts.frames) break;
-    } else if (gpu->shouldClose()) {
-      break;
+    // E17 1A.2: leave only once Close has run through the document session (clean, saved, or
+    // Don't Save). A window close request (X, Alt+F4, the taskbar) is withdrawn and queued as
+    // PendingAction::Close instead; a second one while the prompt is open is ignored.
+    if (app.closeApproved) break;
+    if (opts.frameLimited && rendered >= opts.frames) break;
+    if (opts.simulateCloseAt.has_value() && !simulatedClose && rendered >= *opts.simulateCloseAt) {
+      simulatedClose = true;
+      gpu->requestClose();  // hidden --simulate-close-at: the X click, under --frames
+    }
+    if (gpu->shouldClose()) {
+      gpu->cancelClose();
+      app.closeRequested = true;
     }
 
     glfwPollEvents();
@@ -1986,6 +3392,8 @@ int runWindowSession(const Options& opts) {
     // minimized (0-size framebuffer), sleep briefly and skip the frame.
     glfwGetFramebufferSize(gpu->glfwWindow(), &fbW, &fbH);
     if (fbW == 0 || fbH == 0) {
+      if (app.closeRequested) resolveCloseWhileMinimized(app, gpu->glfwWindow());
+      if (app.closeApproved) continue;  // the loop head leaves
       if (cryostudio::zeroExtentAction(opts.frameLimited) ==
           cryostudio::ZeroExtentAction::Wait) {
         glfwWaitEventsTimeout(0.05);
@@ -2009,11 +3417,26 @@ int runWindowSession(const Options& opts) {
     cryostudio::WindowAsyncEffects asyncEffects = app.asyncController.advance(
         app.app, std::move(asyncEvents), [&app]() { flushWorkshopWrites(app); });
     applyWindowAsyncEffects(app, std::move(asyncEffects));
+    pollCoolantPreview(app);  // E18 2F.5: display only, after the run completions
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
 
+    // E17 1C.6: the window facts the PNG items read.
+    app.png.swapchainTransferSrc = gpu->swapchainTransferSrc();
+    app.png.captureSupported = gpu->canCapture();
+    app.png.framebufferVisible = fbW > 0 && fbH > 0;
     buildUi(app);
+    if (app.computeGpuId != lastGpuSelection) {
+      lastGpuSelection = app.computeGpuId;
+      std::string error;
+      if (!cryostudio::saveComputeDeviceId(stateDirectory, lastGpuSelection, error))
+        showFileError(app, "Could not remember the compute GPU for the next session: " + error);
+    }
+    // E17 1A.2: '<file>*', 'Untitled*' (and 1A.4's '<file> (recovered)*'), then ' - Cryo Studio'.
+    // setTitle reaches GLFW only when the text changes.
+    gpu->setTitle(cryostudio::formatWindowTitle(app.document.activeDocumentPath,
+                                                app.modifiedDisplay, app.recoveredFrom));
 
     ImGui::Render();
     ImDrawData* drawData = ImGui::GetDrawData();
@@ -2027,15 +3450,25 @@ int runWindowSession(const Options& opts) {
       continue;
     }
 
+    // E17 1C.6: only the capture frame of a user's PNG export passes a FrameCapture.
+    cryostudio::FrameCapture capture;
+    const bool capturing = app.png.captureFrame && app.png.requested.has_value();
     const cryostudio::FrameRenderResult frame =
-        cryostudio::renderAndPresentFrame(*gpu, drawData);
+        cryostudio::renderAndPresentFrame(*gpu, drawData, capturing ? &capture : nullptr);
     if (frame.outcome == cryostudio::FrameOutcome::Fatal) {
       std::fprintf(stderr, "fatal: %s\n", frame.error.c_str());
       return 1;
     }
+    if (capturing) {
+      finishPngCapture(app, capture, drawData->DisplayPos, drawData->FramebufferScale);
+    }
     if (cryostudio::countsAsPresented(frame.outcome)) ++rendered;
   }
 
+  // E17 1A.4: a clean exit (Close ran, or --frames ended) deletes this session's autosave, meta
+  // and lock in that order, and leaves every candidate's files for a later launch. The fatal
+  // returns above skip this, so their autosave stays recoverable.
+  app.autosave.finish();
   std::printf("rendered %d frames\n", rendered);
   return 0;
 }

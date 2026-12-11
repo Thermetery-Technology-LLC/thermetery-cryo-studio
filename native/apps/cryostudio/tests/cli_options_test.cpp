@@ -3,6 +3,7 @@
 // ============================================================================================
 #include <cstdio>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -18,11 +19,21 @@ void check(bool condition, const char* message) {
   ++failures;
 }
 
-cryostudio::Options parse(std::initializer_list<std::string> args) {
+cryostudio::Options parse(std::initializer_list<std::string> args
+#ifdef _WIN32
+                          , std::initializer_list<const wchar_t*> wideArgs = {}
+#endif
+) {
   std::vector<std::string> storage(args);
   std::vector<char*> argv;
   argv.reserve(storage.size());
   for (std::string& arg : storage) argv.push_back(arg.data());
+#ifdef _WIN32
+  if (wideArgs.size()) {
+    return cryostudio::parseArgs(static_cast<int>(argv.size()), argv.data(),
+                                 static_cast<int>(wideArgs.size()), wideArgs.begin());
+  }
+#endif
   return cryostudio::parseArgs(static_cast<int>(argv.size()), argv.data());
 }
 
@@ -32,10 +43,36 @@ int main() {
   {
     const cryostudio::Options o = parse({"cryostudio"});
     check(!o.frameLimited && o.frames == 0, "default frame mode");
+    check(o.stateDir.empty(), "default state directory has no override");
     check(o.camAz == 35.0 && o.camEl == 33.0, "default camera");
-    check(o.plateBackend.empty() && o.view3d == 0, "default plate options");
+    check(o.plateBackend.empty() && o.plateDevice.empty() && !o.listPlateDevices && o.view3d == 0,
+          "default plate options");
     check(o.cpuThreads == 0 && o.parseError.empty(), "CPU solver width defaults to auto");
     check(o.ws.wsCamera == "default" && !o.ws.anyHeadless(), "default workshop options");
+  }
+  {
+    const auto target = parse({"cryostudio", "--run-plate", "--plate-solve-for", "module:die:85"});
+    check(target.plateSolveFor && target.plateSolveFor->label == "module:die" &&
+              target.plateSolveFor->junctionC == 85.0, "plain plate run accepts a labeled power target");
+    for (const char* bad : {"die", ":85", "die:", "die:85K", "die:nan", "die:-273.15"}) {
+      check(!parse({"cryostudio", "--plate-solve-for", bad}).parseError.empty(),
+            "invalid inverse temperature is refused");
+    }
+    check(!parse({"cryostudio", "--plate-solve-for"}).parseError.empty(), "missing power target refused");
+  }
+  {
+    const char* id = "ABCDEF00000000001234567890abcdef";
+    const auto selected = parse({"cryostudio", "--plate-device", id});
+    check(selected.parseError.empty() && selected.plateBackend == "gpu" &&
+              selected.plateDevice == "abcdef00000000001234567890abcdef",
+          "a device ID requests GPU and normalizes hex case");
+    check(!parse({"cryostudio", "--plate-backend", "cpu", "--plate-device", id}).parseError.empty() &&
+              !parse({"cryostudio", "--plate-device", id, "--plate-backend", "cpu"}).parseError.empty(),
+          "CPU and a specific GPU conflict in either order");
+    check(!parse({"cryostudio", "--plate-device"}).parseError.empty() &&
+              !parse({"cryostudio", "--plate-device", "wrong"}).parseError.empty(),
+          "a missing or malformed device ID is rejected");
+    check(parse({"cryostudio", "--list-plate-devices"}).listPlateDevices, "device listing parses");
   }
 
   {
@@ -149,6 +186,312 @@ int main() {
     const cryostudio::Options ignored =
         parse({"cryostudio", "--unknown", "value", "--open"});
     check(ignored.openPath.empty(), "unknown and missing-operand flags remain ignored");
+  }
+
+  {
+    // E17 1A.2: hidden --simulate-close-at N, which requires --frames (either order).
+    const cryostudio::Options none = parse({"cryostudio", "--frames", "8"});
+    check(!none.simulateCloseAt.has_value() && none.parseError.empty(),
+          "simulate-close-at is absent by default");
+    const cryostudio::Options after =
+        parse({"cryostudio", "--frames", "8", "--simulate-close-at", "2"});
+    check(after.parseError.empty() && after.simulateCloseAt == std::optional<int>{2} &&
+              after.frameLimited && after.frames == 8,
+          "--frames then --simulate-close-at parses");
+    const cryostudio::Options before =
+        parse({"cryostudio", "--simulate-close-at", "0", "--open", "d.json", "--frames", "8"});
+    check(before.parseError.empty() && before.simulateCloseAt == std::optional<int>{0} &&
+              before.openPath == "d.json",
+          "--simulate-close-at before --frames parses, and parsing continues");
+    const cryostudio::Options noFrames = parse({"cryostudio", "--simulate-close-at", "2"});
+    check(!noFrames.parseError.empty() &&
+              noFrames.parseError.find("requires --frames") != std::string::npos,
+          "--simulate-close-at without --frames is rejected");
+    check(!parse({"cryostudio", "--frames", "8", "--simulate-close-at"}).parseError.empty(),
+          "--simulate-close-at requires an operand");
+    for (const char* value : {"-1", "+2", "2.5", "2x", "", " 2", "999999999999999999999",
+                              "--frames"}) {
+      const cryostudio::Options o =
+          parse({"cryostudio", "--frames", "8", "--simulate-close-at", value});
+      check(!o.parseError.empty(), "--simulate-close-at rejects a malformed frame count");
+    }
+  }
+
+  {
+    const auto override = parse({"cryostudio", "--frames", "2", "--state-dir", "state folder"});
+    check(override.parseError.empty() && override.stateDir == "state folder" &&
+              override.frameLimited && override.frames == 2,
+          "state-dir preserves a quoted path and works with frame-limited mode");
+    check(!parse({"cryostudio", "--state-dir"}).parseError.empty() &&
+              !parse({"cryostudio", "--state-dir", ""}).parseError.empty() &&
+              !parse({"cryostudio", "--state-dir", "--frames", "2"}).parseError.empty(),
+          "state-dir requires a nonempty path argument");
+  }
+#ifdef _WIN32
+  {
+    const auto wide = parse({"cryostudio", "--state-dir", "? folder", "--open", "design.json"},
+                            {L"cryostudio", L"--state-dir", L"\u00c9 folder", L"--open", L"ignored"});
+    check(wide.parseError.empty() && wide.stateDir == "\xc3\x89 folder" &&
+              wide.openPath == "design.json",
+          "only the state-dir operand uses the aligned UTF-16 argument");
+    const auto bestFit = parse({"cryostudio", "--state-dir", "--recent"},
+                               {L"cryostudio", L"--state-dir", L"\uff0d\uff0drecent"});
+    check(bestFit.parseError.empty() && bestFit.stateDir == "\xef\xbc\x8d\xef\xbc\x8drecent",
+          "state-dir validates the original wide operand even when narrowing resembles an option");
+    const auto nextFlag = parse({"cryostudio", "--state-dir", "relative"},
+                                {L"cryostudio", L"--state-dir", L"--frames"});
+    check(!nextFlag.parseError.empty(), "state-dir rejects an actual wide option as its operand");
+    const auto mismatch = parse({"cryostudio", "--state-dir", "folder"},
+                                {L"cryostudio", L"--open", L"other"});
+    check(!mismatch.parseError.empty(), "state-dir rejects a mismatched wide flag");
+    const auto shortWide = parse({"cryostudio", "--state-dir", "folder"}, {L"cryostudio"});
+    check(!shortWide.parseError.empty(), "state-dir rejects a mismatched wide argument count");
+    const wchar_t unpairedSurrogate[] = {static_cast<wchar_t>(0xd800), L'\0'};
+    const auto invalid = parse({"cryostudio", "--state-dir", "folder"},
+                               {L"cryostudio", L"--state-dir", unpairedSurrogate});
+    check(!invalid.parseError.empty(), "state-dir rejects invalid UTF-16");
+  }
+  {
+    const auto options = cryostudio::parseWindowsCommandLine(
+        L"cryostudio --state-dir \"\uff0d\uff0dbegin \uff02end\uff3c\" --frames 2 --cpu-threads 4 "
+        L"--open \"legacy file.design.json\"");
+    check(options.parseError.empty() &&
+              options.stateDir == "\xef\xbc\x8d\xef\xbc\x8d" "begin \xef\xbc\x82" "end\xef\xbc\xbc" &&
+              options.frameLimited && options.frames == 2 && options.cpuThreads == 4 &&
+              options.openPath == "legacy file.design.json",
+          "Windows tokenizes before conversion so Unicode punctuation cannot change argument boundaries");
+  }
+#endif
+
+  {
+    // E17 1C.3: --export-dir and --export-time, strict, and tied to a run flag.
+    auto has = [](const cryostudio::Options& o, const char* what) {
+      return o.parseError.find(what) != std::string::npos;
+    };
+    const char* const kTime = "2026-01-01T00:00:00Z";
+    const cryostudio::Options none = parse({"cryostudio", "--run-plate"});
+    check(none.parseError.empty() && none.exportDir.empty() && none.exportTime.empty(),
+          "export flags are absent by default");
+    for (const char* run : {"--run-plate", "--run-plate-loop", "--run-cycle"}) {
+      const cryostudio::Options o =
+          parse({"cryostudio", run, "--export-dir", "out", "--export-time", kTime});
+      check(o.parseError.empty() && o.exportDir == "out" && o.exportTime == kTime,
+            "--export-dir and --export-time parse beside each run flag");
+    }
+    const cryostudio::Options dirOnly = parse({"cryostudio", "--run-cycle", "--export-dir", "d"});
+    check(dirOnly.parseError.empty() && dirOnly.exportDir == "d" && dirOnly.exportTime.empty(),
+          "--export-dir alone is accepted with a run flag (wall-clock time)");
+    const cryostudio::Options order =
+        parse({"cryostudio", "--export-dir", "d", "--export-time", kTime, "--run-cycle"});
+    check(order.parseError.empty() && order.exportDir == "d" && order.runCycle,
+          "export flags before the run flag parse (flag order does not matter)");
+
+    const cryostudio::Options noRun = parse({"cryostudio", "--export-dir", "d"});
+    check(has(noRun, "--run-plate"), "--export-dir without a run flag is rejected");
+    const cryostudio::Options noRunTime =
+        parse({"cryostudio", "--export-dir", "d", "--export-time", kTime});
+    check(has(noRunTime, "--run-plate"), "--export-time without a run flag is rejected");
+    const cryostudio::Options noDir = parse({"cryostudio", "--run-plate", "--export-time", kTime});
+    check(has(noDir, "--export-time requires --export-dir"),
+          "--export-time without --export-dir is rejected");
+
+    const cryostudio::Options noDirOperand = parse({"cryostudio", "--run-plate", "--export-dir"});
+    check(has(noDirOperand, "--export-dir: expected"), "--export-dir requires an operand");
+    const cryostudio::Options flagAsDir =
+        parse({"cryostudio", "--run-plate", "--export-dir", "--export-time", kTime});
+    check(has(flagAsDir, "--export-dir: expected"),
+          "--export-dir rejects an operand that starts with --");
+    const cryostudio::Options flagAsTime =
+        parse({"cryostudio", "--run-plate", "--export-dir", "d", "--export-time", "--run-cycle"});
+    check(has(flagAsTime, "--export-time: expected"),
+          "--export-time rejects an operand that starts with --");
+    const cryostudio::Options emptyDir = parse({"cryostudio", "--run-plate", "--export-dir", ""});
+    check(has(emptyDir, "--export-dir: expected"), "--export-dir rejects an empty operand");
+    const cryostudio::Options noTimeOperand =
+        parse({"cryostudio", "--run-plate", "--export-dir", "d", "--export-time"});
+    check(has(noTimeOperand, "--export-time: expected"), "--export-time requires an operand");
+    const cryostudio::Options emptyTime =
+        parse({"cryostudio", "--run-plate", "--export-dir", "d", "--export-time", ""});
+    check(has(emptyTime, "--export-time: expected"), "--export-time rejects an empty operand");
+
+    for (const char* bad :
+         {"2026-01-01", "2026-01-01T00:00:00", "2026-01-01 00:00:00Z", "2026-01-01T00:00:00z",
+          "2026-01-01T00:00:00+00:00", "2026-1-1T00:00:00Z", "2026-13-01T00:00:00Z",
+          "2026-00-01T00:00:00Z", "2026-01-00T00:00:00Z", "2026-01-32T00:00:00Z",
+          "2026-01-01T24:00:00Z", "2026-01-01T00:60:00Z", "2026-01-01T00:00:60Z",
+          "2026/01/01T00:00:00Z", "2026-01-01T00:00:00Zx", " 2026-01-01T00:00:00Z",
+          "+026-01-01T00:00:00Z", "2026-01-01T0a:00:00Z", "not-a-time"}) {
+      const cryostudio::Options o =
+          parse({"cryostudio", "--run-plate", "--export-dir", "d", "--export-time", bad});
+      check(has(o, "--export-time: expected") && !has(o, "--run-plate"),
+            "--export-time rejects a malformed time, naming the flag");
+    }
+    for (const char* good : {"1970-01-01T00:00:00Z", "2026-12-31T23:59:59Z",
+                             "2026-02-31T12:30:45Z"}) {  // no calendar check
+      const cryostudio::Options o =
+          parse({"cryostudio", "--run-cycle", "--export-dir", "d", "--export-time", good});
+      check(o.parseError.empty() && o.exportTime == good, "--export-time accepts the exact form");
+    }
+  }
+
+  {
+    // E18 2E.7: --sweep FIELD,FROM,TO,N, --sweep-node and --dump-sweep-csv, strict, and refused
+    // beside any flag that selects or extends another run. Every refusal names the flag.
+    auto has = [](const cryostudio::Options& o, const char* what) {
+      return o.parseError.find(what) != std::string::npos;
+    };
+    const cryostudio::Options none = parse({"cryostudio", "--open", "d.json"});
+    check(!none.sweep.has_value() && none.sweepNode.empty() && none.dumpSweepCsv.empty() &&
+              none.parseError.empty(),
+          "sweep flags are absent by default");
+
+    const cryostudio::Options plate = parse({"cryostudio", "--open", "d.json", "--sweep",
+                                             "heatLoad,100,300,5", "--dump-sweep-csv", "out.csv"});
+    check(plate.parseError.empty() && plate.sweep.has_value() && plate.sweep->field == "heatLoad" &&
+              plate.sweep->from == 100.0 && plate.sweep->to == 300.0 &&
+              plate.sweep->points == 5 && plate.dumpSweepCsv == "out.csv" &&
+              plate.sweepNode.empty(),
+          "--sweep heatLoad,100,300,5 --dump-sweep-csv parses");
+    check(!plate.runPlateHeadless && !plate.runCycle && plate.dumpPlateJson.empty(),
+          "--sweep sets no other family's flag");
+
+    const cryostudio::Options cyc = parse(
+        {"cryostudio", "--sweep", "condenserInletT,288.15,308.15,5", "--sweep-node", "demo1-cond",
+         "--dump-sweep-csv", "c.csv", "--open", "demo1.json", "--cpu-threads", "4"});
+    check(cyc.parseError.empty() && cyc.sweep.has_value() &&
+              cyc.sweep->field == "condenserInletT" && cyc.sweep->from == 288.15 &&
+              cyc.sweep->to == 308.15 && cyc.sweep->points == 5 &&
+              cyc.sweepNode == "demo1-cond" && cyc.openPath == "demo1.json" &&
+              cyc.cpuThreads == 4,
+          "a cycle sweep with --sweep-node parses (flag order does not matter)");
+
+    const cryostudio::Options reals = parse({"cryostudio", "--open", "d.json", "--sweep",
+                                             "coolantT,-1.5e2,2.5E+2,50", "--dump-sweep-csv", "o"});
+    check(reals.parseError.empty() && reals.sweep->from == -150.0 && reals.sweep->to == 250.0 &&
+              reals.sweep->points == 50,
+          "--sweep reads signed and exponent reals (the domain is the sweep command's)");
+    const cryostudio::Options unknownField = parse(
+        {"cryostudio", "--open", "d.json", "--sweep", "bogus,1,2,3", "--dump-sweep-csv", "o"});
+    check(unknownField.parseError.empty() && unknownField.sweep->field == "bogus",
+          "--sweep leaves the field name to the sweep command (shape only here)");
+
+    const cryostudio::Options modifiers = parse(
+        {"cryostudio", "--open", "d.json", "--plate-use-sample", "--import-stl", "cad.stl",
+         "--accept-legacy-bindings", "--plate-backend", "cpu", "--sweep", "heatLoad,1,2,2",
+         "--dump-sweep-csv", "o.csv", "--export-time", "2026-01-01T00:00:00Z"});
+    check(modifiers.parseError.empty() && modifiers.plateUseSample &&
+              modifiers.importStl == "cad.stl" && modifiers.exportTime == "2026-01-01T00:00:00Z",
+          "a sweep takes the plate-source modifiers and --export-time without --export-dir");
+
+    for (const char* bad : {"heatLoad,100,300", "heatLoad,100,300,5,6", ",100,300,5",
+                            "heatLoad,,300,5", "heatLoad,100,,5", "heatLoad,100,300,",
+                            "heatLoad,x,300,5", "heatLoad,100,300,2.5", "heatLoad,100,300,-5",
+                            "heatLoad,100,300,+5", "heatLoad,nan,300,5", "heatLoad,100,inf,5",
+                            "heatLoad,1e999,300,5", "heatLoad, 100,300,5", "heatLoad,100,300,5 ",
+                            "heatLoad;100;300;5"}) {
+      const cryostudio::Options o = parse(
+          {"cryostudio", "--open", "d.json", "--sweep", bad, "--dump-sweep-csv", "o.csv"});
+      check(has(o, "--sweep: expected FIELD,FROM,TO,N") && !o.sweep.has_value(),
+            "--sweep rejects a malformed operand, naming the flag");
+    }
+    check(has(parse({"cryostudio", "--sweep"}), "--sweep: expected"), "--sweep needs an operand");
+    check(has(parse({"cryostudio", "--sweep", "--open", "d.json"}), "--sweep: expected"),
+          "--sweep rejects an operand that starts with --");
+    check(has(parse({"cryostudio", "--sweep", ""}), "--sweep: expected"),
+          "--sweep rejects an empty operand");
+    check(has(parse({"cryostudio", "--sweep", "heatLoad,1,2,2", "--sweep-node"}),
+              "--sweep-node: expected"),
+          "--sweep-node needs an operand");
+    check(has(parse({"cryostudio", "--sweep", "heatLoad,1,2,2", "--dump-sweep-csv", "--open",
+                     "d.json"}),
+              "--dump-sweep-csv: expected"),
+          "--dump-sweep-csv rejects an operand that starts with --");
+
+    check(has(parse({"cryostudio", "--open", "d.json", "--sweep", "heatLoad,1,2,2"}),
+              "--sweep requires --dump-sweep-csv"),
+          "--sweep without --dump-sweep-csv is rejected");
+    check(has(parse({"cryostudio", "--sweep", "heatLoad,1,2,2", "--dump-sweep-csv", "o.csv"}),
+              "--sweep requires --open"),
+          "--sweep without --open is rejected");
+    check(has(parse({"cryostudio", "--open", "d.json", "--sweep-node", "n"}),
+              "--sweep-node requires --sweep"),
+          "--sweep-node without --sweep is rejected");
+    check(has(parse({"cryostudio", "--open", "d.json", "--dump-sweep-csv", "o.csv"}),
+              "--dump-sweep-csv requires --sweep"),
+          "--dump-sweep-csv without --sweep is rejected");
+
+    const std::vector<std::vector<std::string>> conflicts = {
+        {"--run-plate"}, {"--run-cycle"}, {"--run-plate-loop"}, {"--run-transient"},
+        {"--dump-plate-json", "p.json"}, {"--dump-plate-loop-json", "l.json"},
+        {"--dump-transient-json", "t.json"}, {"--dump-results-json", "r.json"},
+        {"--plate-async"}, {"--plate-coupled"}, {"--plate-solve-for", "die:85"},
+        {"--apply-loop-to-evaporator"}, {"--check-input-vs-lower"},
+        {"--check-plate-mesh", "1x1x1,0.1"}, {"--save-plate-project", "e.json"},
+        {"--check-golden", "g.json"}, {"--check-spec", "s.json"}, {"--load-demo", "demo"},
+        {"--export-dir", "out"}, {"--solve-async"}, {"--save-roundtrip", "a", "b"},
+        {"--dump-field", "f.bmp"}, {"--dump-3d", "s.bmp"}, {"--dump-graph-layout", "l.json"},
+        {"--check-transient-goldens"}, {"--check-slhx-validation"},
+        {"--check-coolant-table", "f.json", "t.json"}, {"--auto-route"},
+        {"--check-route-spec", "r.json"}, {"--ws-smoke"}, {"--surface-smoke"},
+        {"--plate-preview-benchmark"}, {"--credits"}};
+    for (const std::vector<std::string>& extra : conflicts) {
+      std::vector<std::string> args = {"cryostudio", "--open", "d.json", "--sweep",
+                                       "heatLoad,1,2,2", "--dump-sweep-csv", "o.csv"};
+      args.insert(args.end(), extra.begin(), extra.end());
+      std::vector<char*> argv;
+      for (std::string& a : args) argv.push_back(a.data());
+      const cryostudio::Options o =
+          cryostudio::parseArgs(static_cast<int>(argv.size()), argv.data());
+      const std::string want = "--sweep cannot be combined with " + extra.front();
+      if (o.parseError.find(want) == std::string::npos) {
+        std::fprintf(stderr, "FAIL: %s beside --sweep: got '%s'\n", extra.front().c_str(),
+                     o.parseError.c_str());
+        ++failures;
+      }
+    }
+    for (const char* ws : {"--dump-workshop", "--ws-image", "--ws-e2e-dump"}) {
+      const cryostudio::Options o =
+          parse({"cryostudio", "--open", "d.json", "--sweep", "heatLoad,1,2,2",
+                 "--dump-sweep-csv", "o.csv", ws, "x"});
+      check(has(o, "--sweep cannot be combined with --dump-workshop, --ws-image or --ws-e2e-dump"),
+            "--sweep refuses a headless Workshop flag");
+    }
+    // [F] ruling 38(e): the window and legacy flags a sweep would ignore are refused by name,
+    // whatever their operand (a 0 operand included), and wherever they sit on the line.
+    const std::vector<std::vector<std::string>> ignored = {
+        {"--mesh", "m.stl"},          {"--frames", "0"},         {"--select", "n1"},
+        {"--demo-run", "demo1"},      {"--plate-demo", "p.json"}, {"--check-layout", "l.json"},
+        {"--transient-duration", "0"}, {"--transient-dtmax", "0"}, {"--transient-gamma"},
+        {"--open-transient"},         {"--check-workshop", "w.json"}};
+    for (const std::vector<std::string>& extra : ignored) {
+      for (const bool first : {true, false}) {
+        std::vector<std::string> args = {"cryostudio"};
+        if (first) args.insert(args.end(), extra.begin(), extra.end());
+        for (const char* a : {"--open", "d.json", "--sweep", "heatLoad,1,2,2", "--dump-sweep-csv",
+                              "o.csv"})
+          args.emplace_back(a);
+        if (!first) args.insert(args.end(), extra.begin(), extra.end());
+        std::vector<char*> argv;
+        for (std::string& a : args) argv.push_back(a.data());
+        const cryostudio::Options o =
+            cryostudio::parseArgs(static_cast<int>(argv.size()), argv.data());
+        const std::string want = "--sweep does not use " + extra.front();
+        if (o.parseError.find(want) == std::string::npos) {
+          std::fprintf(stderr, "FAIL: %s beside --sweep: got '%s'\n", extra.front().c_str(),
+                       o.parseError.c_str());
+          ++failures;
+        }
+      }
+      // Without --sweep the flag keeps its old meaning (no sweep message).
+      std::vector<std::string> args = {"cryostudio"};
+      args.insert(args.end(), extra.begin(), extra.end());
+      std::vector<char*> argv;
+      for (std::string& a : args) argv.push_back(a.data());
+      const cryostudio::Options o =
+          cryostudio::parseArgs(static_cast<int>(argv.size()), argv.data());
+      check(o.parseError.find("--sweep") == std::string::npos,
+            "a window flag without --sweep raises no sweep message");
+    }
   }
 
   {

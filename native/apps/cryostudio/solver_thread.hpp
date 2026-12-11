@@ -44,6 +44,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -59,6 +60,7 @@
 #include "cryo/plate/transient.hpp"  // E9/α: TransientInput/TransientSpec/TransientResult/runTransient
 #include "cryo/plate_loop.hpp"  // E13/P2: PlateLoopSpec/Tables/Result (plain core types, CoolProp-free)
 #include "cryo/props.hpp"  // PropsAPI, SaturationDome, FluidInfo (contract types — no CoolProp linkage)
+#include "ui/platelab/loop_panel_model.hpp"  // E18 2F.5: ui::CoolantPreview (plain data, no ImGui)
 
 namespace cryostudio {
 
@@ -143,7 +145,8 @@ struct SinglePhasePrepResult {
 // shipped path — channels.refrigerant ("Water") through the HEOS arm, byte-identical.
 SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
                                             const cryo::PlateSimInput& input,
-                                            const cryo::CoolantFluidSpec* fluid = nullptr);
+                                            const cryo::CoolantFluidSpec* fluid = nullptr,
+                                            bool transient = false);
 
 // Unified channels/flooded prep dispatcher — the native mirror of engine.worker.ts runPlate's
 // phase dispatch (review contracts#1). Both native app seams (the doAuto worker path and the
@@ -166,7 +169,9 @@ struct PlatePrepResult {
   bool coolantDomeless{false};  ///< E15/M0: carried from SinglePhasePrepResult (see there).
 };
 PlatePrepResult preparePlateRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input,
-                                const cryo::CoolantFluidSpec* fluid = nullptr);
+                                const cryo::CoolantFluidSpec* fluid = nullptr, bool transient = false);
+PlatePrepResult prepareTransientPlateRun(cryo::PropsAPI& props, const cryo::plate::TransientInput& input,
+                                         const cryo::CoolantFluidSpec* fluid = nullptr);
 
 // E15/M0 (D-E15-3): the prep-OWNED warning mapping for a dome-less coolant table, applied to the
 // solve's own warnings at BOTH seams (the doAuto worker path and the headless plate_e2e_cli sync
@@ -208,7 +213,25 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
 // (never hoisted) at both seams after runPlateLoop, a no-op unless prep.coolantDomeless (the
 // shipped HEOS loop tables keep their bytes). The loop-level LOOP_* rows are untouched.
 void remapLoopCoolantWarnings(const PlateLoopPrepResult& prep, cryo::PlateLoopResult& result);
+
+// E18 2F.5 (spec 2F, "Custom editor and property preview"): the Loop card's property preview,
+// beside preparePlateLoopRun because it reads the SAME table: buildCoolantTable(props, spec, P,
+// anchor, anchor + kSpMinSpanK) — the prep's own builder, floor and minimum span — and returns its
+// knot 0 (the state the prep anchors the run at; the knot grid starts at the floor, so knot 0 does
+// not depend on the span top), its freezeT, its validity ceiling when dome-less, and the builder's
+// COOLANT_* rows. It adds no refusal of its own: the card decides the freeze advisory from
+// (anchor, freezeT). NEVER throws. Display only: called on the worker by the preview mailbox (the
+// worker owns PropsAPI), never by a run.
+ui::CoolantPreview previewCoolant(cryo::PropsAPI& props, const cryo::CoolantFluidSpec& spec,
+                                  double pressure, double anchorK);
 #endif  // CRYO_HAVE_COOLPROP
+
+// E18 2F.5: the CoolProp-FREE preview route, built in every configuration: library and custom
+// fluids, whose builders (cryo_coolant) need no PropsAPI, are previewed on the calling (UI)
+// thread over the same [anchor, anchor + 10 K] span. nullopt for the CoolProp and INCOMP kinds,
+// which only the worker may preview (ui::coolantPreviewOnWorker).
+std::optional<ui::CoolantPreview> previewCoolantWithoutProps(const cryo::CoolantFluidSpec& spec,
+                                                             double pressure, double anchorK);
 
 cryo::app::PlatePreparationReport preparePlateReport(const cryo::PlateSimInput&,
     const std::string& physicalRevision, const std::function<bool()>& cancelled = {});
@@ -236,6 +259,7 @@ class SolverThread {
   struct Done {
     std::shared_ptr<const cryo::PlateSimResult> result;
     std::optional<cryo::app::EngineJobToken> token;
+    std::string backend{};  // actual execution; empty if preparation refused before solving
   };
   // Poll (UI thread): the most recently finished plate solve since the last call, or nullopt.
   // Clears the ready flag so each finished solve is returned exactly once.
@@ -321,7 +345,8 @@ class SolverThread {
   // (the engine badges TRANSIENT_POOL_NO_CYCLE); ignored entirely for frozen marches.
   void submitTransient(cryo::plate::TransientInput input, cryo::plate::TransientSpec spec,
                        std::optional<cryo::app::EngineJobToken> token = std::nullopt,
-                       std::optional<cryo::SystemSpec> cycleSpec = std::nullopt);
+                       std::optional<cryo::SystemSpec> cycleSpec = std::nullopt,
+                       std::optional<cryo::CoolantFluidSpec> fluid = std::nullopt);
 
   struct TransientDone {
     std::shared_ptr<const cryo::plate::TransientResult> result;
@@ -396,6 +421,31 @@ class SolverThread {
   // Poll (UI thread): the fluid list published by a boot job since the last call, or nullopt.
   std::optional<BootDone> takeFluids();
 
+  // -- coolant property preview mailbox (E18 2F.5) ---------------------------------------------
+  // Submit a preview of (spec, pressure, anchor) for the Loop card (UI thread). The worker runs
+  // previewCoolant on its own PropsAPI ("the worker owns props"); without CoolProp, or if the
+  // backend failed to start, it publishes an error preview (`unavailable` set). Coalescing, like
+  // the plate, plate-auto and cycle mailboxes: a newer request replaces a waiting one. Returns the
+  // request's ticket (monotone per SolverThread, never reused), which the completion carries; the
+  // card shows a completion only when its ticket is the one it waits for (acceptCoolantPreview).
+  // A preview is NOT a run: no engine claim, no token, no progress, and it never sets busy(), so
+  // the Run buttons and the progress line ignore it. It is serviced between runs: while a run
+  // holds the worker the request waits, and the card says so. The job holds only values (its
+  // spec copy and the worker's own props), so shutdown (a waiting preview is discarded with the
+  // mailbox) and a worker preference change (a preview never touches the conduction backend)
+  // leave nothing behind that could touch freed state.
+  std::uint64_t submitCoolantPreview(cryo::CoolantFluidSpec spec, double pressure, double anchorK);
+  struct CoolantPreviewDone {
+    std::uint64_t ticket{0};
+    ui::CoolantPreview preview;
+  };
+  // Poll (UI thread): the most recently finished preview since the last call, or nullopt.
+  std::optional<CoolantPreviewDone> takeCoolantPreview();
+  // Drop a waiting preview request and an untaken completion (UI thread): the document-replace
+  // hook calls it so nothing of the old design's preview is computed or kept. A preview already
+  // running finishes; its completion carries an old ticket and is dropped by the card.
+  void discardCoolantPreview();
+
   /// True from the moment submit returns until the active batch and queued mailboxes drain.
   bool busy() const { return busy_.load(std::memory_order_acquire); }
   struct ProgressSnapshot {
@@ -413,22 +463,19 @@ class SolverThread {
   // jobs when the preference changed — a toggle takes effect on the NEXT solve. Gpu is now
   // windowed-safe: the conduction context owns per-context dispatch (vk/context.hpp) and
   // never touches the volk globals the GpuWindow render loop uses.
-  void setBackendPreference(cryo::conduction::BackendPreference p) {
-    // Generation bumps ONLY on a real change: callers apply the preference on every submit,
-    // and an unconditional bump would tear down + rebuild the (expensive) engine per solve.
-    const int v = static_cast<int>(p);
-    if (backendPref_.exchange(v, std::memory_order_acq_rel) != v) {
-      prefGeneration_.fetch_add(1, std::memory_order_release);
-    }
+  void setBackendPreference(cryo::conduction::BackendPreference preference,
+                            const std::string& preferredDeviceId = {}) {
+    std::lock_guard<std::mutex> lock(m_);
+    requestedEngine_.preference = preference;
+    requestedEngine_.deviceId = preference == cryo::conduction::BackendPreference::Gpu
+                                    ? preferredDeviceId : std::string{};
   }
 
   /// Session CPU solver width (0 = automatic). Applied between jobs, including GPU fallback.
   /// An injected backend retains its caller-owned execution settings.
   void setCpuThreadCount(int count) {
-    const int value = count < 0 ? 0 : (count > 256 ? 256 : count);
-    if (cpuThreadCount_.exchange(value, std::memory_order_acq_rel) != value) {
-      prefGeneration_.fetch_add(1, std::memory_order_release);
-    }
+    std::lock_guard<std::mutex> lock(m_);
+    requestedEngine_.cpuThreads = count < 0 ? 0 : (count > 256 ? 256 : count);
   }
 
   /// Engine disclosure for the UI (thread-safe copy): the active backend's describe() line
@@ -448,11 +495,30 @@ class SolverThread {
   void setInjectedBackend(cryo::conduction::ConductionBackend* b) {
     injectedBackend_.store(b, std::memory_order_release);
   }
+
+  /// Test seam (E19 no-cap): the worker builds its own backends with `factory` instead of
+  /// makeConductionBackend. Call BEFORE the first plate submit.
+  void setBackendFactoryForTesting(
+      std::function<std::unique_ptr<cryo::conduction::ConductionBackend>()> factory) {
+    backendFactory_ = std::move(factory);
+  }
  private:
+  struct EngineSettings {
+    cryo::conduction::BackendPreference preference{cryo::conduction::BackendPreference::Cpu};
+    std::string deviceId;  // empty selects a device automatically
+    int cpuThreads{0};
+    bool operator==(const EngineSettings&) const = default;
+  };
+  struct MailboxEngineSettings {
+    EngineSettings plate, autoPlate, coupled, loop, transient, scrub;
+  };
   void run();
-  // Lazily create the worker-confined conduction backend per backendPref_. Called ONLY from
+  // Lazily create the worker-confined conduction backend for the claimed work. Called ONLY from
   // run(); logs the engine + any degradation reason to stderr once.
-  cryo::conduction::ConductionBackend* conductionBackend();
+  cryo::conduction::ConductionBackend* conductionBackend(const EngineSettings& settings);
+  // E19 no-cap: after a std::bad_alloc escaped a run, drop the backend (its caches may be half
+  // built) so the next job builds a new one; an injected backend releases what it retains.
+  void resetBackendAfterOutOfMemory();
   // Re-publish engineDesc_ after a job completes (worker only) — describe() is per-solve-dynamic
   // on the GPU engine (mid-session degradation must reach the UI disclosure line).
   void publishEngineDesc(const cryo::PlateSimResult* completed = nullptr, bool adaptiveRequested = false);
@@ -492,6 +558,7 @@ class SolverThread {
   std::optional<cryo::app::EngineJobToken> pendingToken_;
   bool hasResult_{false};
   std::shared_ptr<const cryo::PlateSimResult> doneResult_;
+  std::string doneBackend_;
   std::optional<cryo::app::EngineJobToken> doneToken_;
 
   // plate-auto mailbox (N7) — sat table built on the worker; added beside the plate mailbox
@@ -501,6 +568,7 @@ class SolverThread {
   std::optional<cryo::CoolantFluidSpec> pendingAutoFluid_;  ///< E15/M0 authored coolant (coalesces with the input).
   bool hasAutoResult_{false};
   std::shared_ptr<const cryo::PlateSimResult> doneAutoResult_;
+  std::string doneAutoBackend_;
   std::optional<cryo::app::EngineJobToken> doneAutoToken_;
 
   // coupled mailbox (v0.5, D-V5-1) — cycle re-solves + EOS sat tables on the worker; beside the rest
@@ -511,6 +579,7 @@ class SolverThread {
   std::optional<cryo::app::EngineJobToken> pendingCoupledToken_;
   bool hasCoupledResult_{false};
   std::shared_ptr<const cryo::PlateSimResult> doneCoupledResult_;
+  std::string doneCoupledBackend_;
   std::optional<cryo::app::EngineJobToken> doneCoupledToken_;
 
   // loop-of-plates mailbox (E13/P2) — beside the coupled mailbox; worker builds the table set.
@@ -531,6 +600,7 @@ class SolverThread {
   cryo::plate::TransientInput pendingTransientInput_;
   cryo::plate::TransientSpec pendingTransientSpec_;
   std::optional<cryo::SystemSpec> pendingTransientCycleSpec_;  ///< E9/β dynamic-pool coupling
+  std::optional<cryo::CoolantFluidSpec> pendingTransientFluid_;
   std::optional<cryo::app::EngineJobToken> pendingTransientToken_;
   bool hasTransientResult_{false};
   std::shared_ptr<const cryo::plate::TransientResult> doneTransientResult_;
@@ -565,6 +635,7 @@ class SolverThread {
   // seed, so byte-equality requires the identical table; E0 rigs retain nullopt).
   bool hasLastTransient_{false};
   cryo::plate::TransientInput lastTransientInput_;
+  std::shared_ptr<cryo::conduction::ConductionBackend> lastWaterBackend_;
   cryo::plate::TransientSpec lastTransientSpec_;
   std::optional<cryo::SatTable> lastTransientTable_;
   std::shared_ptr<const cryo::plate::TransientResult> lastTransientResult_;
@@ -582,6 +653,16 @@ class SolverThread {
   std::shared_ptr<const cryo::SystemResult> doneCycleResult_;
   std::map<std::string, cryo::SaturationDome> doneCycleDomes_;
   std::optional<cryo::app::EngineJobToken> doneCycleToken_;
+
+  // coolant property preview mailbox (E18 2F.5) — values only; never sets busy_
+  bool hasPreviewJob_{false};
+  cryo::CoolantFluidSpec pendingPreviewSpec_;
+  double pendingPreviewPressure_{0};
+  double pendingPreviewAnchorK_{0};
+  std::uint64_t pendingPreviewTicket_{0};
+  std::uint64_t previewTicketSeq_{0};  ///< newest minted ticket (under m_)
+  bool hasPreviewResult_{false};
+  CoolantPreviewDone donePreview_;
 
   // boot / fluids (N5.1)
   bool hasBootJob_{false};
@@ -602,22 +683,14 @@ class SolverThread {
   std::unique_ptr<cryo::PropsAPI> auxProps_;
   bool auxPropsTried_{false};  // same one-attempt policy as propsTried_
 
-  // Conduction backend — worker-thread-only after creation (the GPU engine owns a Vulkan
-  // context; it must never be touched from the UI thread). Preference/injection read once at
-  // the first plate job.
-  std::atomic<int> backendPref_{static_cast<int>(cryo::conduction::BackendPreference::Cpu)};
-  std::atomic<int> cpuThreadCount_{0};
-  // Bumped by setBackendPreference/setCpuThreadCount; the worker rebuilds its backend when it differs from the
-  // generation the current backend was built with (checked between jobs only).
-  std::atomic<std::uint64_t> prefGeneration_{0};
-  std::uint64_t builtPrefGeneration_{0};  // worker-thread only
-  int builtCpuThreadCount_{0};  // worker-thread only
-  cryo::conduction::BackendPreference builtPrefValue_{cryo::conduction::BackendPreference::Cpu};  // worker-thread only
+  EngineSettings requestedEngine_;      // guarded by m_; each submit snapshots its own settings
+  MailboxEngineSettings pendingEngines_; // guarded by m_, coalesces with each respective mailbox
+  std::optional<EngineSettings> builtEngine_;  // settings used for backend_, including a fallback
   mutable std::mutex engineDescM_;
   std::string engineDesc_;  // guarded by engineDescM_; written by the worker at backend build
   std::atomic<cryo::conduction::ConductionBackend*> injectedBackend_{nullptr};
-  std::unique_ptr<cryo::conduction::ConductionBackend> backend_;
-  bool backendTried_{false};
+  std::shared_ptr<cryo::conduction::ConductionBackend> backend_;
+  std::function<std::unique_ptr<cryo::conduction::ConductionBackend>()> backendFactory_;  // tests
 
   std::atomic<bool> busy_{false};
   mutable std::mutex progressM_;

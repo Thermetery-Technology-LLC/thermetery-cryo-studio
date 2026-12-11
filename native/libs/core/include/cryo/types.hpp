@@ -50,16 +50,25 @@ namespace cryo {
 /// backend/engineVersion by contract — Gate C1 amendment — but ports reference these when
 /// reasoning about fixture provenance).
 inline constexpr const char* TS_CYCLE_ENGINE_VERSION = "cycle-2.2.0";
-inline constexpr const char* TS_E1_ENGINE_VERSION = "e1-0.2.0";
+inline constexpr const char* TS_E1_ENGINE_VERSION = "e1-0.3.0";
 /// E7α bath engine version (D-E7-15) — stamped onto ResultProvenance.engineVersion ONLY when
 /// the bath path runs (present-IFF-bath-solved); NEVER into the frozen golden `engine` block.
 /// Mirror of src/engine/plate/bath/version.ts (E7_BATH_ENGINE_VERSION).
 inline constexpr const char* E7_BATH_ENGINE_VERSION = "e7-bath-0.3.0";
 /// E7β single-phase (waterblock) engine version (D-E7-15) — stamped onto
-/// ResultProvenance.engineVersion ONLY when the single-phase path runs (present-IFF-single-phase);
-/// NEVER into the frozen golden `engine` block. Mirror of
-/// src/engine/plate/channels/singlePhase/version.ts (E7_SP_ENGINE_VERSION).
-inline constexpr const char* E7_SP_ENGINE_VERSION = "e7-sp-0.2.0";
+/// ResultProvenance.engineVersion ONLY when the Uniform single-phase path runs
+/// (present-IFF-single-phase), and onto ResultProvenance.channelsEngineVersion when Adaptive
+/// single-phase channels run; NEVER into the frozen golden `engine` block.
+/// E18 spec 2D (D-E18-6): NATIVE ONLY since e7-sp-native-1.0.0 (duct-shape friction, port losses,
+/// mid-flux acceleration, developing laminar h). The mirror of
+/// src/engine/plate/channels/singlePhase/version.ts is BROKEN ON PURPOSE: the web engine stays at
+/// e7-sp-0.3.0 (the E18 2B.1 joint value) under the 2026-10-31 per-engine policy. This is the one
+/// definition: cryo::plate::E7_SP_ENGINE_VERSION_NATIVE (singlePhase/couple.hpp) is an alias of it.
+/// E18 2D.8 ([F] ruling 44): e7-sp-native-1.1.0. Uniform takes A_c from the section between the
+/// ports, the duct shape from one of N parallel legs, and marches every bin at G_c = mdot/A_c.
+inline constexpr const char* E7_SP_ENGINE_VERSION = "e7-sp-native-1.1.0";
+/// Uniform single-phase channel solution with active, fixed-current TEC footprints.
+inline constexpr const char* E7_SP_TEC_ENGINE_VERSION = "e7-sp-tec-native-1.0.0";
 /// E7γ TEC engine version (D-E7-15) — stamped onto ResultProvenance ONLY when the TEC path runs
 /// (present-IFF any rect carries `tec`): as `engineVersion` when the base stamps no provenance
 /// (E0/flooded), else as `tecEngineVersion` beside the base version (E1/bath). NEVER into the
@@ -70,7 +79,7 @@ inline constexpr const char* E7_TEC_ENGINE_VERSION = "e7-tec-0.2.0";
 /// (present-IFF-solve-produced-result; the SC_SUBCRITICAL_PRESSURE refusal carries neither this
 /// nor SC_EXPERIMENTAL); NEVER into the frozen golden `engine` block. Mirror of
 /// src/engine/plate/channels/supercritical/version.ts (E7_SC_ENGINE_VERSION).
-inline constexpr const char* E7_SC_ENGINE_VERSION = "e7-sc-0.1.0";
+inline constexpr const char* E7_SC_ENGINE_VERSION = "e7-sc-0.2.0";
 /// E8/α meshed-IHS engine version (D-E8-4) — stamped onto ResultProvenance.engineVersion ONLY
 /// when an ihsBlock is active (present-IFF-ihsBlock-active); an active slab CREATES the block on
 /// the E0 base (the TEC-on-E0 precedent). NEVER into the frozen golden `engine` block. Mirror of
@@ -498,6 +507,13 @@ struct ResultProvenance {
   /// the block with engineVersion = COUPLED_ENGINE_VERSION and leaves this absent (the standalone
   /// shape). Absent ⇒ key absent (writeOpt) — byte-identical. Mirror of src/engine/types.ts.
   std::optional<std::string> coupledEngineVersion;
+  /// E18 spec 2D (D-E18-6): channel-closure engine version, present IFF Adaptive single-phase
+  /// channels produced the result, stamped E7_SP_ENGINE_VERSION beside the Adaptive
+  /// algorithmVersion in engineVersion (the tecEngineVersion precedent: the closure moves without
+  /// bumping algorithmVersion). Uniform single-phase stamps E7_SP_ENGINE_VERSION as engineVersion
+  /// and leaves this absent; every two-phase, supercritical, bath, E0 and transient result leaves it
+  /// absent. Absent ⇒ key absent (writeOpt) — byte-identical. Native only (no web mirror).
+  std::optional<std::string> channelsEngineVersion;
   std::vector<SolveAudit> audits;
 };
 
@@ -1069,7 +1085,7 @@ struct ChannelFlowSpec {
   PortRegion inlet{PortBox{}};
   PortRegion outlet{PortBox{}};
   std::optional<BoilingCorrelation> correlation;   ///< Absent ⇒ gungorWinterton.
-  std::optional<int> maxOuterIterations;           ///< Absent ⇒ 12; clamped to [2, 30].
+  std::optional<int> maxOuterIterations;           ///< Absent ⇒ 12 (30 for strict TEC/transient water); clamped to [2, 30].
   /// E7β (D-E7-8). Absent ⇒ TwoPhase EXACTLY (byte-identical two-phase path); SinglePhase selects
   /// the sensible-enthalpy waterblock march.
   std::optional<ChannelPhase> phase;
@@ -1325,16 +1341,21 @@ struct PlateSimInput {
   std::optional<double> Tambient;  ///< K.
   std::optional<int> maxIterations;   ///< Absent ⇒ 5000.
   std::optional<double> tolerance;    ///< Relative residual; absent ⇒ 1e-6.
-  /// D-V4-2 total grid-cell cap override. Absent ⇒ MAX_TOTAL_CELLS (2.5M), byte-identical. An
-  /// explicit value raises/lowers the cap IDENTICALLY to the web engine; a value above
-  /// MAX_STRUCTURAL_CELLS (2^31−1) is refused (GRID_CAP_UNSUPPORTED). Persists as an additive
-  /// optional plate-section design key. Mirror of src/engine/types.ts PlateSimInput.maxTotalCells.
+  /// D-V4-2 total grid-cell cap. Absent ⇒ no total cap below MAX_STRUCTURAL_CELLS (E19 no-cap; the
+  /// frozen web engine keeps its 2,500,000 default). An explicit value is the cap, enforced as the
+  /// web engine enforces it; a value above MAX_STRUCTURAL_CELLS (2^31−1) is refused
+  /// (GRID_CAP_UNSUPPORTED). Persists as an additive optional plate-section design key. Mirror of
+  /// src/engine/types.ts PlateSimInput.maxTotalCells.
   std::optional<int64_t> maxTotalCells;
-  /// D-V4-7 solid-cell cap override. Absent ⇒ MAX_SOLID_CELLS (600,000), byte-identical. An explicit
-  /// value raises/lowers the solver's solid-unknown cap IDENTICALLY to the web engine; a value above
-  /// MAX_STRUCTURAL_CELLS (2^31−1) is refused (GRID_CAP_UNSUPPORTED, same guard as maxTotalCells).
-  /// Persists as an additive optional plate-section design key. Mirror of PlateSimInput.maxSolidCells.
+  /// D-V4-7 solid-cell cap. Absent ⇒ no solid cap below MAX_STRUCTURAL_CELLS (E19 no-cap; the web
+  /// keeps its 600,000 default). An explicit value is the solver's solid-unknown cap, enforced as
+  /// the web engine enforces it; a value above MAX_STRUCTURAL_CELLS (2^31−1) is refused
+  /// (GRID_CAP_UNSUPPORTED, same guard as maxTotalCells). Persists as an additive optional
+  /// plate-section design key. Mirror of PlateSimInput.maxSolidCells.
   std::optional<int64_t> maxSolidCells;
+  /// E19 no-cap: the host memory one run may use, bytes, set by the app from the machine
+  /// (cryo/app/host_memory.hpp). RUNTIME-ONLY, never serialized; absent means no memory admission.
+  std::optional<std::uint64_t> hostMemoryBudgetBytes;
   /// E1: absent ⇒ E0 behavior byte-identical.
   std::optional<ChannelFlowSpec> channels;
   /// E7α bath family (LN2 pot / dry-ice bath). Present ⇒ the wettedMode Bath interior-cavity
@@ -1400,6 +1421,15 @@ struct VoxelGridInfo {
 
 // ---- E1 channel results (declared before PlateSimResult which carries them) ----
 
+/// E18 spec 2D (D-E18-6): a single-phase channel's pressure drop by part, Pa, as the native march
+/// charges them (singlePhase/march.hpp). friction ≥ 0 (apparent, developing + fully developed),
+/// ports ≥ 0 (plenum entrance and exit), acceleration signed (mid-flux). Native only.
+struct ChannelDpParts {
+  double friction{0};      ///< Pa.
+  double ports{0};         ///< Pa.
+  double acceleration{0};  ///< Pa.
+};
+
 struct ChannelResult {
   int id{0};  ///< 0-based, deterministic (first-encounter order in the linear voxel scan).
   int cellCount{0};
@@ -1427,6 +1457,13 @@ struct ChannelResult {
   /// E7β (D-E7-10). Present (SinglePhase) ⇒ this channel ran the sensible march. Absent ⇒
   /// two-phase (byte-identical). Post-assigned (the presence rule).
   std::optional<ChannelPhase> phase;
+  /// E18 spec 2D (D-E18-6; [F] ruling 30(c)): the split of `dP`. Present IFF this channel ran the
+  /// native single-phase march, the pressure floor did not act on it and its drop was not clamped
+  /// at zero, so wherever it is present friction + ports + acceleration = dP (to rounding). A
+  /// floored channel carries the existing CHANNEL_MARCH_PRESSURE_FLOOR warning and no split.
+  /// Absent on every two-phase and supercritical channel (byte-identical). Post-assigned (the
+  /// presence rule). Native only (no web mirror).
+  std::optional<ChannelDpParts> dPParts;
 };
 
 struct PlateChannelsResult {
@@ -1734,7 +1771,12 @@ struct LiquidPropTable {
   /// HEOS kind (Water keeps today's bytes). Declared LAST, {} default (the E5α arity rule). Read by
   /// the E15 loop freeze guard, never by the single-phase closure.
   std::optional<double> freezeT{};
+  /// Optional bubble-point curve (ascending pressure in Pa, temperature in K).
+  /// A strict HEOS water/channel run supplies it to check the local wall at
+  /// the marched pressure. A prescribed/domeless table uses its fixed ceiling.
+  std::vector<std::array<double, 2>> saturationByPressure{};
 };
+inline constexpr double SP_PRESSURE_FLOOR_FRACTION = 0.5;
 
 /// E7ζ supercritical property table for the sCO2 Jackson march (D-E7-26 rev — EXPERIMENTAL). The
 /// LiquidPropTable's structural twin (T-keyed at one operating pressure P > Pcrit; h ascending —

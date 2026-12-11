@@ -6,12 +6,22 @@
 #include <fstream>
 #include <string>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include "cli_options.hpp"
+#include "window_startup.hpp"
 #include "plate_import.hpp"
 #include "window_staging.hpp"
 
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/demos.hpp"
+#include "cryo/plate/cold_plate_generator.hpp"
+#include "cryo/plate/design_lower.hpp"
+#include "cryo/plate/sample.hpp"
+
+#include <nlohmann/json.hpp>
 
 namespace {
 
@@ -32,17 +42,23 @@ bool contains(const std::string& value, const std::string& part) {
 struct TemporaryFiles {
   fs::path design = fs::temp_directory_path() / "cryostudio_window_staging_test.design.json";
   fs::path mesh = fs::temp_directory_path() / "cryostudio_window_staging_test.stl";
+  // E17 1A.2: a plate design that names the procedural sample mesh (no embedded geometry), so
+  // --plate-demo attaches the sample after loading it.
+  fs::path sampleDesign =
+      fs::temp_directory_path() / "cryostudio_window_staging_test.sample.design.json";
 
   TemporaryFiles() {
     std::error_code ignored;
     fs::remove(design, ignored);
     fs::remove(mesh, ignored);
+    fs::remove(sampleDesign, ignored);
   }
 
   ~TemporaryFiles() {
     std::error_code ignored;
     fs::remove(design, ignored);
     fs::remove(mesh, ignored);
+    fs::remove(sampleDesign, ignored);
   }
 };
 
@@ -325,6 +341,227 @@ int main() {
           "import door: re-import of the same name succeeds");
     check(app.plate.meshImport.loadFace == cryo::app::LoadFace::PosZ,
           "import door: a RE-import keeps the saved loadFace (+z), never forcing -y");
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // E17 1A.2, spec 1A acceptance test 5: the modified state each startup source leaves. --open,
+  // --load-demo and --demo-run start clean; --open --mesh, --plate-demo with the sample mesh and
+  // --import-stl start modified (no rebase after a geometry change the file does not hold).
+  // ------------------------------------------------------------------------------------------
+  {
+    nlohmann::json sample = nlohmann::json::parse(seed.serializeDesign());
+    sample["plate"]["meshName"] = cryo::plate::kSampleMeshName;
+    check(writeText(files.sampleDesign, sample.dump()), "sample-mesh plate design fixture writes");
+  }
+
+  {
+    cryo::app::AppState app;
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, cryostudio::Options{});
+    check(staged.ok && !app.documentDirty(), "test 5: plain launch (no source) is clean");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.openPath = files.design.string();
+    opts.selectNode = "demo1-comp";
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && staged.activeDocumentPath.has_value() && !app.documentDirty(),
+          "test 5: --open D is clean (view and selection are not document state)");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.openPath = files.design.string();
+    opts.meshPath = files.mesh.string();
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && app.plate.rawImport != nullptr && app.documentDirty(),
+          "test 5: --open D --mesh M is dirty");
+  }
+
+  {
+    cryo::app::AppState app;
+    app.setAmbient(310.0, std::nullopt);
+    cryostudio::Options opts;
+    opts.loadDemo = "r290-chiller-1kw";
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && !staged.activeDocumentPath.has_value() && !app.documentDirty(),
+          "test 5: --load-demo is clean");
+    check(app.ambient.T == 298.15 && !app.nodes.empty(),
+          "test 5: --load-demo is a new design plus the demo graph (no carry-over)");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.demoRun = "r290-chiller-1kw";
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && !app.documentDirty(), "test 5: --demo-run is clean");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.plateDemo = files.sampleDesign.string();
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && app.plate.mesh != nullptr &&
+              app.plate.meshName == std::optional<std::string>{cryo::plate::kSampleMeshName},
+          "test 5: --plate-demo attaches the sample mesh");
+    check(app.documentDirty(), "test 5: --plate-demo with the sample mesh is dirty");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.plateDemo = files.design.string();
+    opts.importStl = files.mesh.string();
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && app.documentDirty(), "test 5: --plate-demo --import-stl is dirty");
+  }
+
+  {
+    // E18 [F] ruling 35 (2A.4): a design that names the sample, carries a generator block and
+    // embeds no geometry. --plate-demo stages it with the sample as the plate and the block kept,
+    // and a save after the staging writes the block back.
+    const fs::path generatorDesign =
+        fs::temp_directory_path() / "cryostudio_window_staging_test.generator.design.json";
+    cryo::app::AppState author;
+    author.createColdPlate(cryo::plate::ColdPlatePattern::Parallel);
+    nlohmann::ordered_json document = nlohmann::ordered_json::parse(author.serializeDesign());
+    document["plate"].erase("geometry");
+    document["plate"]["meshName"] = cryo::plate::kSampleMeshName;
+    check(writeText(generatorDesign, document.dump()), "generator sentinel fixture writes");
+    cryo::app::AppState app;
+    app.createColdPlate(cryo::plate::ColdPlatePattern::Serpentine);  // a session mesh first
+    const auto sessionMesh = app.plate.mesh;
+    cryostudio::Options opts;
+    opts.plateDemo = generatorDesign.string();
+    const cryostudio::WindowStagingResult staged = cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && app.plate.generator.has_value() && app.plate.generator->spec.has_value(),
+          "ruling 35: --plate-demo keeps the generator block of a sample-sentinel design");
+    check(app.plate.mesh != nullptr && app.plate.mesh != sessionMesh &&
+              app.plate.mesh->positions == cryo::plate::generateSamplePlate().positions &&
+              app.plate.meshName == std::optional<std::string>{cryo::plate::kSampleMeshName},
+          "ruling 35: the sample is the plate, never the session mesh");
+    const nlohmann::ordered_json saved = nlohmann::ordered_json::parse(app.serializeDesign());
+    check(saved["plate"].contains("generator") &&
+              saved["plate"]["generator"] == document["plate"]["generator"],
+          "ruling 35: a save after --plate-demo staging writes the block back");
+    std::error_code ignored;
+    fs::remove(generatorDesign, ignored);
+  }
+
+  // E17 1A.7 (ruling 53): the --open path is decoded once (nativeArgToUtf8) before window startup
+  // reads it as UTF-8.
+  {
+    // (a) On POSIX the argument is bytes already and passes through unchanged, so a UTF-8 file
+    // name opens as it is. (On Windows the ANSI-bytes case below is the one that exercises the
+    // conversion.) "café-设计.design.json" is U+00E9, U+8BBE, U+8BA1 in UTF-8.
+    const std::string utf8Name = "cryostudio_window_staging_test_caf\xC3\xA9-\xE8\xAE\xBE\xE8\xAE\xA1.design.json";
+    const fs::path utf8Design = fs::temp_directory_path() / fs::path(std::u8string(utf8Name.begin(), utf8Name.end()));
+#ifndef _WIN32
+    check(writeText(utf8Design, seed.serializeDesign()), "non-ASCII design fixture writes");
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.openPath = (fs::temp_directory_path() / utf8Name).string();
+    const cryostudio::WindowStagingResult staged = cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && app.nodes.size() == 4 && app.view == cryo::app::AppView::Builder,
+          "POSIX: --open with a non-ASCII UTF-8 file name opens it");
+    check(staged.notices.size() == 1 && staged.notices[0] == "open: staged '" + opts.openPath +
+                                                                 "' on the Builder view",
+          "the staged notice names the path as given");
+    check(staged.activeDocumentPath.has_value() && !staged.activeDocumentPath->empty(),
+          "the opened non-ASCII file becomes the document destination");
+    cryostudio::WindowDocumentSession session;
+    std::string error;
+    cryo::app::AppState direct;
+    check(cryostudio::openStartupDesign(direct, session, opts.openPath, error) && error.empty() &&
+              direct.nodes.size() == 4,
+          "openStartupDesign opens a non-ASCII UTF-8 path on POSIX");
+    // --mesh with a non-ASCII STL name: the mesh name is the UTF-8 file name (importStlIntoApp
+    // decodes the argument once for the size check and the name).
+    const std::string meshName = "cryostudio_window_staging_test_m\xC3\xA9sh.stl";
+    const fs::path utf8Mesh = fs::temp_directory_path() / fs::path(std::u8string(meshName.begin(), meshName.end()));
+    fs::copy_file(files.mesh, utf8Mesh, fs::copy_options::overwrite_existing);
+    cryo::app::AppState meshApp;
+    cryostudio::Options meshOpts;
+    meshOpts.openPath = opts.openPath;
+    meshOpts.meshPath = (fs::temp_directory_path() / meshName).string();
+    const cryostudio::WindowStagingResult meshStaged = cryostudio::stageWindowStartup(meshApp, meshOpts);
+    check(meshStaged.ok && meshApp.plate.meshName == std::optional<std::string>{meshName},
+          "POSIX: --mesh with a non-ASCII UTF-8 file name imports it under that name");
+    std::error_code ignoredPosix;
+    fs::remove(utf8Design, ignoredPosix);
+    fs::remove(utf8Mesh, ignoredPosix);
+#else
+    // (b) A character the active code page can represent, so the ANSI bytes of the token are
+    // what parseWindowsCommandLine hands over. Skipped, with a line, when none maps.
+    const wchar_t candidates[] = {L'\u00E9', L'\u4E2D', L'\u044F'};
+    std::wstring chosen;
+    std::string ansiChar;
+    for (const wchar_t c : candidates) {
+      BOOL usedDefault = FALSE;
+      char buffer[8] = {};
+      const int n = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, &c, 1, buffer, sizeof(buffer),
+                                        nullptr, &usedDefault);
+      if (n > 0 && !usedDefault) {
+        chosen.assign(1, c);
+        ansiChar.assign(buffer, static_cast<std::size_t>(n));
+        break;
+      }
+    }
+    if (chosen.empty()) {
+      std::printf("SKIP: no candidate character is in the active code page; ANSI --open case\n");
+    } else {
+      const fs::path wideDesign =
+          fs::temp_directory_path() / (L"cryostudio_window_staging_test_" + chosen + L".design.json");
+      check(writeText(wideDesign, seed.serializeDesign()), "ANSI-name design fixture writes");
+      cryo::app::AppState app;
+      cryostudio::Options opts;
+      opts.openPath = fs::temp_directory_path().string() + "\\cryostudio_window_staging_test_" +
+                      ansiChar + ".design.json";
+      const cryostudio::WindowStagingResult staged = cryostudio::stageWindowStartup(app, opts);
+      check(staged.ok && app.nodes.size() == 4,
+            "Windows: --open with the ANSI bytes of a code-page character opens the file");
+      std::error_code ignoredWin;
+      fs::remove(wideDesign, ignoredWin);
+    }
+    (void)utf8Design;
+#endif
+  }
+
+  {
+    // (c) A path that does not exist, and a path that cannot be decoded (Windows only: POSIX
+    // bytes are never refused), fail naming the path as given.
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.openPath = "__missing_caf\xC3\xA9_window_staging_design__.json";
+    const cryostudio::WindowStagingResult staged = cryostudio::stageWindowStartup(app, opts);
+    check(!staged.ok && staged.error == "open: cannot open design file: " + opts.openPath,
+          "a missing --open path fails with the message naming the path as given");
+    cryostudio::WindowDocumentSession session;
+    std::string error;
+    check(!cryostudio::openStartupDesign(app, session, opts.openPath, error) &&
+              error == "cannot open design file: " + opts.openPath &&
+              !session.activeDocumentPath.has_value(),
+          "openStartupDesign names the path as given and leaves the session alone");
+#ifdef _WIN32
+    // 0xFF 0xFF is not a valid sequence in a double-byte code page; in a single-byte page it may
+    // decode, in which case the file simply does not exist. Either way the open fails by name.
+    const std::string undecodable = "__window_staging_\xFF\xFF.json";
+    error.clear();
+    check(!cryostudio::openStartupDesign(app, session, undecodable, error) &&
+              error == "cannot open design file: " + undecodable,
+          "Windows: an undecodable or missing ANSI path fails naming the path as given");
+#endif
   }
 
   return failures == 0 ? 0 : 1;

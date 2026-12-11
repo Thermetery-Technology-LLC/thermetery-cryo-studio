@@ -5,6 +5,7 @@
 // ============================================================================================
 #pragma once
 
+#include <array>
 #include <memory>
 #include <optional>
 #include <string>
@@ -30,7 +31,9 @@ struct PlateResultRow {
 struct PlateChannelTableRow {
   std::string id;
   std::string mdotGs;
-  std::string deltaPKpa;
+  /// E18 2D.7: the channel's ΔP with its unit, "63.5 Pa" below 1 kPa and "12.3 kPa" from there
+  /// (was the bare kPa number, which read "0.1" for a waterblock channel).
+  std::string deltaP;
   std::string exit;
   std::string dryout;
   PlateResultTone dryoutTone{PlateResultTone::Default};
@@ -98,12 +101,8 @@ struct PlateTecView {
 struct PlateSolveForView {
   std::vector<PlateResultRow> rows;
   std::optional<std::string> note;
-  /// D-V5-5: shown when the COUPLED module produced this result (the `loop` block is present) — the
-  /// allowable already incorporates the loop capacity (the cycle was re-solved at each candidate
-  /// load). When the loop capacity binds (bindingConstraint == "loop") a second sentence states the
-  /// cycle has no sub-critical operating point above the load. nullopt otherwise (a plate-local
-  /// solve-for carries no loop block). Mirror of PlateSolveForPresentation.advisory.
-  std::optional<std::string> advisory;
+  /// Explains the scope using the result's coupled-engine provenance and available loop readout.
+  std::string advisory;
 };
 
 /// D-V6-2/D-V6-3: coupled-FORWARD loop readout — the HONEST floated cold-loop operating point of a
@@ -126,6 +125,7 @@ struct PlateResultsFailedView {
 
 struct PlateResultsReadyView {
   std::vector<PlateResultRow> main;
+  std::optional<std::string> resolutionNote;
   /// D-V6-5: critical-severity warnings on a SUCCESSFUL result — rendered as a banner near the
   /// headline so a confident "T max" value never sits above a buried critical caveat. Empty ⇒ no
   /// banner. Mirror of PlateResultsReadyPresentation.criticalBanner (null ⇔ empty here).
@@ -164,6 +164,41 @@ PlateResultsView presentPlateResults(
     const cryo::PlateSimResult* result, bool running,
     const cryo::app::PlateResultPresentationProvenance* provenance,
     std::string_view noPlateReason = {});
+
+/// The one sensible-phase rule (E17 1C.2, [F] ruling 18), shared by the Plate results panel and
+/// the plate_summary / plate_channel_march exports so screen and file agree.
+///
+/// Decided PER CHANNEL: a channel's own ChannelResult::phase, falling back to the result-level
+/// PlateChannelsResult::phase when the channel carries none. The engine sets both together
+/// (single-phase and supercritical couple), and a two-phase run leaves both absent, so for every
+/// result the engine produces the per-channel answer equals the result-level one.
+std::optional<cryo::ChannelPhase> effectiveChannelPhase(const cryo::ChannelResult& channel,
+                                                        const cryo::PlateChannelsResult& channels);
+
+/// SinglePhase and Supercritical are both "sensible": the exit is a temperature (Tf.back()), there
+/// is no superheat or quality, and dryout is inert. Absent or TwoPhase is not sensible.
+bool isSensiblePhase(const std::optional<cryo::ChannelPhase>& phase);
+
+/// isSensiblePhase(effectiveChannelPhase(channel, channels)).
+bool isSensibleChannel(const cryo::ChannelResult& channel,
+                       const cryo::PlateChannelsResult& channels);
+
+/// E18 2D.7: one part of a channel's pressure-drop split. `quantity` is the plate_summary export
+/// quantity (dP_friction, dP_ports, dP_accel), `label` the panel's word for it, `pascals` the value
+/// the engine stored in ChannelResult::dPParts, unconverted.
+struct ChannelDpSplitPart {
+  const char* quantity;
+  const char* label;
+  double pascals;
+};
+
+/// E18 2D.7: the pressure-drop split of one channel, in screen and file order (friction, ports,
+/// acceleration), shared by the Plate results panel's 'ΔP split' row and the plate_summary export
+/// so screen and file agree. Read from ChannelResult::dPParts and never computed here: nullopt when
+/// the channel carries none, which is every two-phase and supercritical channel and a single-phase
+/// channel the pressure floor acted on or whose drop was clamped at zero ([F] rulings 30(c), 37).
+/// Where it is present the three parts sum to the channel's dP.
+std::optional<std::array<ChannelDpSplitPart, 3>> channelDpSplit(const cryo::ChannelResult& channel);
 
 struct PlateApplyStatusPresentation {
   std::string text;

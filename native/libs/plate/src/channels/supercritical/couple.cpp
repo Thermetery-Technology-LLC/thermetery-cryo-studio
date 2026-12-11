@@ -1,9 +1,10 @@
 // ============================================================================================
 // couple.cpp (supercritical) — sCO2 orchestrator (E7ζ, [F], EXPERIMENTAL).
-// 1:1 transliteration of src/engine/plate/channels/supercritical/couple.ts (e7-sc-0.1.0). The
-// singlePhase couple.cpp twin with the WALL-DEPENDENT Jackson h-field (lagged per-face wall
-// temperatures threaded each outer evaluation) + the five SC honesty warnings. The geometry
-// scaffolding mirrors the (byte-frozen) singlePhase/couple.cpp re-expression.
+// 1:1 transliteration of src/engine/plate/channels/supercritical/couple.ts (version:
+// cryo::E7_SC_ENGINE_VERSION). The singlePhase couple.cpp twin with the WALL-DEPENDENT Jackson
+// h-field (lagged per-face wall temperatures threaded each outer evaluation) + the five SC honesty
+// warnings. The geometry scaffolding mirrors the (byte-frozen) singlePhase/couple.cpp
+// re-expression.
 // ============================================================================================
 #include "cryo/plate/channels/supercritical/couple.hpp"
 
@@ -14,6 +15,7 @@
 
 #include "cryo/plate/channels/geodesic.hpp"
 #include "cryo/plate/channels/label.hpp"
+#include "cryo/plate/stl.hpp"  // meshBounds — the plate-local port frame (E18 2B.1)
 #include "cryo/plate/channels/supercritical/flowSplit.hpp"
 #include "cryo/plate/channels/supercritical/hField.hpp"
 #include "cryo/plate/channels/supercritical/jackson.hpp"
@@ -121,10 +123,16 @@ SupercriticalCoupleOutcome runSupercriticalChannels(const SupercriticalCoupleArg
 
   // --- geometry: sealed classification, labels, ports, faces ---------------------------------
   progress(16, "classifying voids (sealed ports)");
+  // E18 2B.1 (spec 2B "Coordinate frame"): ports are plate-local, so resolveChannelPorts shifts
+  // them by the plate mesh's bbox minimum before the seal, label and resolve steps. The minimum
+  // comes from the mesh, never from grid.origin, which body and IHS layers move.
   // E14/M4: the seal stops at the original plate top, so room air above an upper component
-  // stays VOID_OUTSIDE (absent bound ⇒ the shipped seal).
-  const std::vector<uint8_t> cls =
-      classifyVoidsSealed(grid, spec.inlet, spec.outlet, args.plateTopLayer);
+  // stays VOID_OUTSIDE (absent bound ⇒ the shipped seal). E14/M0 (D-E13-21, fourth breakage):
+  // addedLayers skips the body-augment space in the port-leak scan.
+  ResolveChannelPortsResult resolved =
+      resolveChannelPorts(grid, spec.inlet, spec.outlet, meshBounds(input.mesh).min,
+                          args.addedLayers, args.plateTopLayer);
+  const std::vector<uint8_t>& cls = resolved.cls;
 
   cc::GridView gridView{static_cast<int64_t>(grid.nx), static_cast<int64_t>(grid.ny),
                         static_cast<int64_t>(grid.nz), grid.dx, &grid.solid};
@@ -134,13 +142,9 @@ SupercriticalCoupleOutcome runSupercriticalChannels(const SupercriticalCoupleArg
       cc::collectBoundaryFaces(gridView, cls, cc::WettedMode::InternalChannels, args.addedLayers,
                                args.loadFaceMask);
 
-  const LabelComponentsResult labeled = labelComponents(grid, cls);
-  const std::vector<int32_t>& compId = labeled.compId;
-  const int32_t count = labeled.count;
-  ResolvePortsResult ports = resolvePorts(grid, cls, compId, count, spec.inlet, spec.outlet,
-                                         // E14/M0 (D-E13-21, fourth breakage): skip the
-                                         // body-augment space in the port-leak scan.
-                                         args.addedLayers, args.plateTopLayer);
+  const std::vector<int32_t>& compId = resolved.labeled.compId;
+  const int32_t count = resolved.labeled.count;
+  ResolvePortsResult& ports = resolved.ports;
   for (auto& w : ports.warnings) warnings.push_back(w);
   for (const auto& w : ports.warnings)
     if (w.severity == cryo::WarningSeverity::Critical) return {false, {}, {}, 0, {}, {}, warnings};

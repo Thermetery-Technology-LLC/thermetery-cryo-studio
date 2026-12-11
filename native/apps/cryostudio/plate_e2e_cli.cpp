@@ -6,7 +6,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>  // std::atof (--plate-solve-for TJC parse)
+#include <ctime>
+#include <exception>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -20,16 +22,21 @@
 #include "bath_fluids.hpp"  // cryo::plate::bathFluidUsesTable (libs/plate/src, reached via CMake)
 #include "cli_options.hpp"
 #include "cryo/app/app_state.hpp"
+#include "cryo/app/host_memory.hpp"  // E19 no-cap: the per-run host memory budget
 #include "cryo/app/project_file_io.hpp"
-#include "cryo/app/compile.hpp"  // compileGraph (v0.5 --plate-coupled: graph → SystemSpec)
 #include "cryo/conduction.hpp"
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
 #include "design_file.hpp"
+#include "export_field_vtk.hpp"
+#include "export_stamp.hpp"
+#include "export_tables.hpp"
+#include "export_write.hpp"
 #include "plate_cli_json.hpp"
 #include "plate_import.hpp"
 #include "solver_thread.hpp"
+#include "submission_fingerprint.hpp"
 
 #ifdef CRYO_HAVE_COOLPROP
 #include "cryo/coupled/coupled.hpp"  // runCoupledPlate (v0.5 coupled solve-for-power)
@@ -40,7 +47,124 @@
 
 namespace cryostudio {
 
+namespace {
+
+// ---- E17 1C.3: --export-dir / --export-time ------------------------------------------------
+// The headless twin of File > Export. Every file comes from a 1C.2 builder (default bom) with a
+// stamp built from the sources named at each call site; the CLI formats nothing itself.
+
+/// The wall clock in UTC as YYYY-MM-DDTHH:MM:SSZ, used only when --export-time is absent (the
+/// same code as window_app.cpp's exportCsv lambda). The _WIN32 branch is compile-checked only.
+std::string utcNowText() {
+  const std::time_t utcNow = std::time(nullptr);
+  std::tm utc{};
+#ifdef _WIN32
+  gmtime_s(&utc, &utcNow);
+#else
+  gmtime_r(&utcNow, &utc);
+#endif
+  char utcText[24] = {0};
+  std::strftime(utcText, sizeof(utcText), "%Y-%m-%dT%H:%M:%SZ", &utc);
+  return utcText;
+}
+
+/// The identity stamp with exported_utc set; the caller fills the run-specific fields.
+ExportStamp exportStampBase(const Options& opts) {
+  ExportStamp stamp = buildIdentityStamp();
+  stamp.exportedUtc = opts.exportTime.empty() ? utcNowText() : opts.exportTime;
+  return stamp;
+}
+
+/// Writes `content` unchanged to <dir>/<fileName> (binary: the CSV builders emit LF and the BOM,
+/// and the VTK payload holds every byte value; text mode on Windows would corrupt it).
+bool writeExportFile(const std::string& dir, const std::string& fileName,
+                     const std::string& content) {
+  const std::string path = dir + '/' + fileName;
+  // E17 1C.7: a temporary file and a rename, so a failed write keeps the earlier file.
+  // The arguments are in the ANSI code page on Windows (parseWindowsCommandLine) and
+  // writeExportFileAtomic reads UTF-8: nativeArgToUtf8 decodes with MultiByteToWideChar(CP_ACP)
+  // and encodes UTF-8 there, and keeps the bytes on POSIX. `path` stays as given in the messages.
+  std::string error;
+  const std::optional<std::string> utf8Path = cryostudio::nativeArgToUtf8(path);
+  if (!utf8Path) {
+    std::fprintf(stderr, "plate-e2e: export write failed for '%s': %s\n", path.c_str(),
+                 "the path is not valid in the ANSI code page");
+    return false;
+  }
+  if (!cryostudio::writeExportFileAtomic(*utf8Path, content, error)) {
+    std::fprintf(stderr, "plate-e2e: export write failed for '%s': %s\n", path.c_str(),
+                 error.c_str());
+    return false;
+  }
+  std::printf("plate-e2e: wrote %s\n", path.c_str());
+  return true;
+}
+
+/// The three plate tables and temperature_field.vtk of one ok result. `stamp` is the run's stamp
+/// (the table id is added by each CSV builder; the VTK reads its input hash and inputs_current).
+/// The one VTK writer is temperatureFieldVtk (export_field_vtk.hpp).
+bool exportPlateTables(const std::string& dir, const cryo::PlateSimResult& result,
+                       const cryo::app::PlateResultPresentationProvenance* provenance,
+                       const ExportStamp& stamp) {
+  const auto csvName = [](const char* tableId) { return std::string(tableId) + ".csv"; };
+  if (!writeExportFile(dir, csvName(kTablePlateSummary), plateSummaryCsv(result, stamp)) ||
+      !writeExportFile(dir, csvName(kTablePlateChannelMarch), plateChannelMarchCsv(result, stamp)) ||
+      !writeExportFile(dir, csvName(kTablePlateSources),
+                       plateSourcesCsv(result, provenance, stamp)))
+    return false;
+  const std::optional<std::string> vtk = temperatureFieldVtk(result, stamp);
+  if (!vtk) {
+    std::fprintf(stderr,
+                 "plate-e2e: export: the result has no temperature field to write to %s "
+                 "(no adaptive field, and no uniform grid with T and solid of nx*ny*nz entries)\n",
+                 kFieldVtkFileName);
+    return false;
+  }
+  return writeExportFile(dir, kFieldVtkFileName, *vtk);
+}
+
+bool checkExportDir(const Options& opts) {
+  if (opts.exportDir.empty()) return true;
+  if (cryostudio::exportDirectoryExists(opts.exportDir)) return true;
+  std::fprintf(stderr, "plate-e2e: --export-dir '%s' is not an existing directory\n",
+               opts.exportDir.c_str());
+  return false;
+}
+
+#ifdef CRYO_HAVE_COOLPROP
+// A from-cycle flooded pool or secondary loop needs its initial inlet from a solved cycle.
+bool solveCycleForPlate(cryo::app::AppState& app) {
+  std::optional<cryo::app::CycleRunRequest> cycleRun = app.beginRunCycle();
+  if (!cycleRun.has_value()) {
+    std::fprintf(stderr, "plate-e2e: the Builder graph "
+                         "does not compile (%zu error(s))\n",
+                 app.compileErrors.size());
+    for (const std::string& error : app.compileErrors) {
+      std::fprintf(stderr, "  - %s\n", error.c_str());
+    }
+    return false;
+  }
+  std::unique_ptr<cryo::PropsAPI> cycleProps = cryo::makeCoolPropBackend();
+  auto solved = std::make_shared<cryo::SystemResult>(
+      cryo::cycle::solveSystem(cycleRun->spec, *cycleProps));
+  const bool cycleOk = solved->ok;
+  std::printf("plate-e2e: pre-solve cycle ok=%d Te=%.6g K Qevap=%.6g W COP=%.6g\n",
+              cycleOk ? 1 : 0, solved->loops.empty() ? 0.0 : solved->loops[0].Te,
+              solved->loops.empty() ? 0.0 : solved->loops[0].Qevap,
+              solved->loops.empty() ? 0.0 : solved->loops[0].COP);
+  app.finishRunCycle(cycleRun->token, std::move(solved), {}, /*stay=*/true);
+  if (!cycleOk) {
+    std::fprintf(stderr, "plate-e2e: the Builder cycle did not solve\n");
+    return false;
+  }
+  return true;
+}
+#endif
+
+}  // namespace
+
 int runPlateE2eCommand(const Options& opts) {
+  if (!checkExportDir(opts)) return 1;
   if (opts.openPath.empty()) {
     std::fprintf(stderr, "plate-e2e: --open <design.json> is required\n");
     return 1;
@@ -55,6 +179,8 @@ int runPlateE2eCommand(const Options& opts) {
   const std::string designBytes = stream.str();
 
   cryo::app::AppState app;
+  // E19 no-cap: this machine's per-run budget (CRYO_HOST_MEMORY_BYTES overrides it).
+  app.hostMemoryBudget = cryo::app::hostRunBudgetFromEnvironment();
   cryo::app::AppState::LoadResult loaded = app.loadDesign(designBytes);
   if (!loaded.ok) {
     std::fprintf(stderr, "plate-e2e: design load: %s\n", loaded.error.c_str());
@@ -62,8 +188,9 @@ int runPlateE2eCommand(const Options& opts) {
   }
 
   if (opts.plateUseSample) {
-    app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
-                     std::string(cryo::plate::kSampleMeshName));
+    // E18 [F] ruling 35 (2A.4): keeps a generator design's block when loadDesign already
+    // staged the sample that design names.
+    app.stageSamplePlate();
   }
 
   if (!opts.importStl.empty()) {
@@ -80,7 +207,14 @@ int runPlateE2eCommand(const Options& opts) {
       return 1;
     }
     std::string saveError;
-    if (!cryo::app::saveDesignFileAtomic(app, opts.savePlateProject, saveError)) {
+    // E17 1A.7: saveDesignFileAtomic reads UTF-8, the argument is in the native encoding.
+    const std::optional<std::string> utf8Project = cryostudio::nativeArgToUtf8(opts.savePlateProject);
+    if (!utf8Project.has_value()) {
+      std::fprintf(stderr, "plate-e2e: cannot save embedded project: cannot open '%s'\n",
+                   opts.savePlateProject.c_str());
+      return 1;
+    }
+    if (!cryo::app::saveDesignFileAtomic(app, *utf8Project, saveError)) {
       std::fprintf(stderr, "plate-e2e: cannot save embedded project: %s\n", saveError.c_str());
       return 1;
     }
@@ -125,39 +259,24 @@ int runPlateE2eCommand(const Options& opts) {
     // it once here, exactly as the Builder's Run would, before the loop admission.
     const bool loopSinkFromCycle = app.plate.loop.has_value() && app.plate.loop->sink.has_value() &&
                                    app.plate.loop->sink->kind == cryo::SinkKind::FromCycle;
-    if (loopSinkFromCycle) {
-      std::optional<cryo::app::CycleRunRequest> cycleRun = app.beginRunCycle();
-      if (!cycleRun.has_value()) {
-        std::fprintf(stderr, "plate-e2e: --run-plate-loop: from-cycle sink — the Builder graph "
-                             "does not compile (%zu error(s))\n",
-                     app.compileErrors.size());
-        for (const std::string& error : app.compileErrors) {
-          std::fprintf(stderr, "  - %s\n", error.c_str());
-        }
-        return 1;
-      }
-      std::unique_ptr<cryo::PropsAPI> cycleProps = cryo::makeCoolPropBackend();
-      auto solved = std::make_shared<cryo::SystemResult>(
-          cryo::cycle::solveSystem(cycleRun->spec, *cycleProps));
-      const bool cycleOk = solved->ok;
-      std::printf("plate-e2e: pre-solve cycle ok=%d Te=%.6g K Qevap=%.6g W COP=%.6g\n",
-                  cycleOk ? 1 : 0, solved->loops.empty() ? 0.0 : solved->loops[0].Te,
-                  solved->loops.empty() ? 0.0 : solved->loops[0].Qevap,
-                  solved->loops.empty() ? 0.0 : solved->loops[0].COP);
-      app.finishRunCycle(cycleRun->token, std::move(solved), {}, /*stay=*/true);
-      if (!cycleOk) {
-        std::fprintf(stderr, "plate-e2e: --run-plate-loop: the Builder cycle did not solve\n");
-        return 1;
-      }
-    }
+    if (loopSinkFromCycle && !solveCycleForPlate(app)) return 1;
 #endif
+    const std::shared_ptr<const cryo::PlateSimResult> resultBeforeLoop = app.plate.result;
     std::optional<cryo::app::PlateLoopRunRequest> loopRun = app.beginRunPlateLoop();
     if (!loopRun.has_value()) {
+      // E19 no-cap: a refused claim published its reason as the failed result; name it.
+      const bool refused = app.plate.result != resultBeforeLoop && app.plate.result &&
+                           app.plate.result->error.has_value();
       std::fprintf(stderr, "plate-e2e: --run-plate-loop: %s\n",
-                   app.loopRunBlocker().value_or("engine busy").c_str());
+                   refused ? app.plate.result->error->c_str()
+                           : app.loopRunBlocker().value_or("engine busy").c_str());
       return 1;
     }
     const cryo::app::EngineJobToken loopToken = loopRun->token;
+    // E17 1C.3: the input hash is the request's, taken before anything else uses it (never
+    // prep.spec).
+    const std::string loopFingerprint =
+        opts.exportDir.empty() ? std::string() : submissionFingerprint(*loopRun);
 #ifdef CRYO_HAVE_COOLPROP
     // The same backend policy as the plain path: CPU unless --plate-backend gpu, which SKIPs
     // (125) rather than silently degrading.
@@ -165,7 +284,7 @@ int runPlateE2eCommand(const Options& opts) {
     if (opts.plateBackend == "gpu") {
       loopBackend =
           cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu,
-                                                  opts.cpuThreads);
+                                                  opts.cpuThreads, opts.plateDevice);
       if (!loopBackend->fallbackReason().empty()) {
         std::fprintf(stderr, "plate-e2e: SKIP — %s\n", loopBackend->fallbackReason().c_str());
         return 125;
@@ -226,6 +345,45 @@ int runPlateE2eCommand(const Options& opts) {
       }
       std::printf("plate-e2e: wrote %s\n", opts.dumpPlateLoopJson.c_str());
     }
+
+    // E17 1C.3: export the station tables of an ok loop run, beside the dump and BEFORE the
+    // degraded gate and --apply-loop-to-evaporator (finishRunCycle bumps plateInputRevision, so
+    // plateLoopResultCurrent() reads false after it). The station is the one finishRunPlateLoop
+    // aliased into app.plate.result (the hottest), numbered branch-major.
+    if (!opts.exportDir.empty() && shared->ok && app.plate.loopResult && app.plate.result &&
+        app.plate.result->ok) {
+      ExportStamp stamp = exportStampBase(opts);
+      stamp.engineVersion = engineStamp(*app.plate.loopResult, *app.plate.result);
+      stamp.inputHash = loopFingerprint;
+      stamp.inputsCurrent = app.plateLoopResultCurrent();
+      stamp.mesh = meshDescriptor(*app.plate.result);
+      int flat = 0;
+      for (const cryo::PlateLoopBranchResult& branch : app.plate.loopResult->branches) {
+        for (const cryo::PlateLoopStationResult& station : branch.stations) {
+          if (flat++ == app.plate.loopStationSelected) stamp.station = branch.id + "/" + station.id;
+        }
+      }
+      if (!stamp.station.has_value()) {
+        std::fprintf(stderr, "plate-e2e: export: the selected loop station %d does not exist\n",
+                     app.plate.loopStationSelected);
+        return 1;
+      }
+      const cryo::app::PlateResultPresentationProvenance* provenance =
+          app.plate.resultPresentationProvenance ? &*app.plate.resultPresentationProvenance
+                                                  : nullptr;
+      if (!exportPlateTables(opts.exportDir, *app.plate.result, provenance, stamp)) return 1;
+    }
+
+    // E19 no-cap: a loop whose last plate solve fell back to the CPU (the Uniform GPU buffer
+    // guard, or a device failure) is not GPU evidence: it SKIPs (125) where it would otherwise
+    // pass, after the dump and after every FAIL gate below, so a degraded loop still exits 1.
+    const std::string loopFallback =
+        opts.plateBackend == "gpu" ? loopBackend->fallbackReason() : std::string();
+    const auto loopPassed = [&loopFallback]() {
+      if (loopFallback.empty()) return 0;
+      std::fprintf(stderr, "plate-e2e: SKIP — %s\n", loopFallback.c_str());
+      return 125;
+    };
 
     bool loopCritical = false;
     for (const cryo::SimWarning& w : shared->warnings) {
@@ -315,7 +473,7 @@ int runPlateE2eCommand(const Options& opts) {
         return 1;
       }
     }
-    return 0;
+    return loopPassed();
 #else
     app.failRunPlateLoop(loopToken,
                          "loop of plates unavailable — this shell was built without CoolProp.");
@@ -327,8 +485,21 @@ int runPlateE2eCommand(const Options& opts) {
   }
 
   app.engineReady({});
+  if (opts.plateSolveFor) {
+    app.plate.solveFor = {true, opts.plateSolveFor->label, opts.plateSolveFor->junctionC + 273.15};
+#ifdef CRYO_HAVE_COOLPROP
+    if (app.plate.wettedMode == cryo::WettedMode::FloodedPool &&
+        app.plate.channels.source == cryo::app::ChannelsSource::FromCycle &&
+        !solveCycleForPlate(app)) return 1;
+#endif
+  }
+  const std::shared_ptr<const cryo::PlateSimResult> resultBeforeRun = app.plate.result;
   std::optional<cryo::app::PlateRunRequest> plateRun = app.beginRunPlate();
   if (!plateRun) {
+    if (const auto blocker = app.platePowerSearchBlocker()) {
+      std::fprintf(stderr, "plate-e2e: %s\n", blocker->c_str());
+      return 1;
+    }
     // E14 (D-E14-18): an imported mesh whose every visible component is hidden or tagged leaves
     // no plate geometry; name THAT rather than suggest the sample plate.
     const std::string emptyImport = app.emptyPlateImportReason();
@@ -337,11 +508,28 @@ int runPlateE2eCommand(const Options& opts) {
                    emptyImport.c_str());
       return 1;
     }
+    // E19 no-cap: a refused claim published its reason as the failed result (the memory
+    // admission, the cavity check, a blocker); name it.
+    if (app.plate.result != resultBeforeRun && app.plate.result &&
+        app.plate.result->error.has_value()) {
+      std::fprintf(stderr, "plate-e2e: beginRunPlate returned nullopt: %s\n",
+                   app.plate.result->error->c_str());
+      return 1;
+    }
+    // E18 2A.4: a generated plate that fails the void invariant is refused at Run; name it.
+    if (const auto refusal = app.coldPlateGeneratorStatus().voidRefusal) {
+      std::fprintf(stderr, "plate-e2e: beginRunPlate returned nullopt: %s\n", refusal->c_str());
+      return 1;
+    }
     std::fprintf(stderr,
                  "plate-e2e: beginRunPlate returned nullopt (no mesh or engine busy; pass "
                  "--plate-use-sample)\n");
     return 1;
   }
+  // E17 1C.3: the input hash is the request's (as the window ledger hashes at admission), never
+  // the prepared input or an explicitly forced coupled graph.
+  const std::string plateFingerprint =
+      opts.exportDir.empty() ? std::string() : submissionFingerprint(*plateRun);
   std::optional<cryo::PlateSimInput> input = plateRun->input;
   const cryo::app::EngineJobToken token = plateRun->token;
 
@@ -420,7 +608,7 @@ int runPlateE2eCommand(const Options& opts) {
   if (opts.plateBackend == "gpu") {
     syncBackend =
         cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu,
-                                                opts.cpuThreads);
+                                                opts.cpuThreads, opts.plateDevice);
     if (!syncBackend->fallbackReason().empty()) {
       std::fprintf(stderr, "plate-e2e: SKIP — %s\n", syncBackend->fallbackReason().c_str());
       return 125;
@@ -430,52 +618,27 @@ int runPlateE2eCommand(const Options& opts) {
         cryo::conduction::BackendPreference::Cpu, opts.cpuThreads);
   }
 
-  if (opts.plateCoupled) {
-    // v0.5 coupled solve-for-power CLI proof (D-V5-6): inject the --plate-solve-for designation,
-    // compile the graph → SystemSpec (+ambient, exactly beginRunCycle), and call runCoupledPlate —
-    // which re-solves the CYCLE at each candidate load, so the reported allowable is loop-limited.
-    // --plate-solve-for LABEL:TJC splits on the LAST ':' (labels may contain spaces, e.g. "GPU
-    // die", passed quoted); TJC is the junction limit in °C, stored SI (K) like the units boundary.
-    // D-V6-3 coupled-FORWARD proof surface: --plate-coupled with NO --plate-solve-for runs the
-    // forward path (runCoupledPlate with solveFor absent → coupledForward: ONE cycle solve at
-    // Q_total, then either the LOOP_CAPACITY_EXCEEDED critical refusal or the floated-pool forward
-    // E4 solve with the merged cycle envelope warnings). A NON-empty but malformed designation is
-    // still a hard error (a typo must not silently fall through to a forward run).
-    const std::string& sfSpec = opts.plateSolveFor;
-    cryo::PlateSimInput coupledInput = *input;
-    if (sfSpec.empty()) {
-      coupledInput.solveFor = std::nullopt;  // forward: no designated-power inverse solve
-    } else {
-      const std::string::size_type sep = sfSpec.find_last_of(':');
-      if (sep == std::string::npos || sep == 0 || sep + 1 >= sfSpec.size()) {
-        std::fprintf(stderr,
-                     "plate-e2e: --plate-solve-for must be LABEL:TJC (TJ in degrees C, e.g. "
-                     "\"GPU die:85\"); omit it entirely for a coupled-forward run\n");
-        return 1;
-      }
-      const std::string sfLabel = sfSpec.substr(0, sep);
-      const double sfTjK = std::atof(sfSpec.substr(sep + 1).c_str()) + 273.15;
-      coupledInput.solveFor = cryo::SolveForSpec{sfLabel, sfTjK};
-    }
-    solvedInput = coupledInput;
-#ifdef CRYO_HAVE_COOLPROP
-    cryo::app::CompileOutput compiled = cryo::app::compileGraph(app.nodes, app.edges);
-    if (!compiled.spec.has_value()) {
+  // Follow the same admission as the desktop. The explicit coupled flag also permits the
+  // historical flooded-pool proof command on a manually specified pool.
+  auto cycleSpec = std::move(plateRun->coupledCycleSpec);
+  auto commandedCharge = plateRun->commandedChargeKg;
+  if (opts.plateCoupled && !cycleSpec) {
+    cryo::app::CompileOutput compiled = app.cycleRunInputs();
+    if (!compiled.spec) {
       std::fprintf(stderr, "plate-e2e: --plate-coupled: graph did not compile: %s\n",
                    compiled.errors.empty() ? "(no error)" : compiled.errors.front().c_str());
       return 1;
     }
-    cryo::SystemSpec cycleSpec = std::move(*compiled.spec);
-    cycleSpec.ambient = cryo::AmbientConditions{app.ambient.T, app.ambient.relHumidity};
-    // commandedChargeKg: the cold loop's compiled charge (loops[0].refrigerantCharge is already kg
-    // — grams/1000 at compile). Absent ⇒ no per-candidate chargeInverse (mirror of the store path).
-    std::optional<double> commandedCharge;
-    if (!cycleSpec.loops.empty()) commandedCharge = cycleSpec.loops.front().refrigerantCharge;
-
+    cycleSpec = std::move(compiled.spec);
+    if (input->wettedMode == cryo::WettedMode::FloodedPool && !cycleSpec->loops.empty())
+      commandedCharge = cycleSpec->loops.front().refrigerantCharge;
+  }
+  if (cycleSpec) {
+#ifdef CRYO_HAVE_COOLPROP
     std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
     cryo::coupled::CoupledPlateArgs cargs;
-    cargs.input = coupledInput;
-    cargs.cycleSpec = std::move(cycleSpec);
+    cargs.input = *input;
+    cargs.cycleSpec = *cycleSpec;
     cargs.commandedChargeKg = commandedCharge;
     cryo::PlateSimResult result =
         cryo::coupled::runCoupledPlate(cargs, *props, syncBackend.get());
@@ -552,6 +715,29 @@ int runPlateE2eCommand(const Options& opts) {
     std::printf("plate-e2e: wrote %s\n", opts.dumpPlateJson.c_str());
   }
 
+  // E17 1C.3: export an ok result beside the dump, before the degraded gate (an ok result with a
+  // critical warning is exported and the command still exits 1 below). A stale result is never
+  // refused (D-E17-8); inputs_current says so.
+  if (!opts.exportDir.empty() && sync->ok) {
+    ExportStamp stamp = exportStampBase(opts);
+    stamp.engineVersion = engineStamp(*sync);
+    stamp.inputHash = plateFingerprint;
+    stamp.inputsCurrent = app.plateResultCurrent();
+    stamp.mesh = meshDescriptor(*sync);
+    const cryo::app::PlateResultPresentationProvenance* provenance =
+        app.plate.resultPresentationProvenance ? &*app.plate.resultPresentationProvenance
+                                                : nullptr;
+    if (!exportPlateTables(opts.exportDir, *sync, provenance, stamp)) return 1;
+  }
+
+  // E19 no-cap: the backend sets its fallback reason DURING the solve (the Uniform GPU buffer
+  // guard, or a device failure), so it is read after it. A run that finished on the CPU is not
+  // GPU evidence: it SKIPs (125) where it would otherwise pass, after the degraded-solve gate and
+  // the async compare below, so a degraded solve still exits 1. The dump above holds its bytes,
+  // which are CPU bytes.
+  const std::string syncFallback =
+      opts.plateBackend == "gpu" ? syncBackend->fallbackReason() : std::string();
+
   bool critical = false;
   for (const cryo::SimWarning& warning : sync->warnings) {
     critical = critical || warning.severity == cryo::WarningSeverity::Critical;
@@ -567,18 +753,18 @@ int runPlateE2eCommand(const Options& opts) {
   }
 
   const std::string syncJson = canonicalPlateResultJson(*sync).dump();
-  // The --plate-async gate compares the plate-auto mailbox to the sync solve; it is not part of the
-  // coupled path (which has its own mailbox, exercised by cryostudio::solver_thread). Skip it there.
-  if (opts.plateAsync && !opts.plateCoupled) {
+  if (opts.plateAsync) {
     SolverThread solver;
     solver.setCpuThreadCount(opts.cpuThreads);
     if (syncBackend != nullptr) solver.setInjectedBackend(syncBackend.get());
-    // Swarm review (2): the authored coolant rides the async mailbox exactly as the sync prep
-    // above reads it (and as the window seam passes it).
-    solver.submitPlateAuto(*input, std::nullopt, plateRun->coolantFluid);
+    if (cycleSpec) {
+      solver.submitPlateCoupled(*input, *cycleSpec, commandedCharge);
+    } else {
+      solver.submitPlateAuto(*input, std::nullopt, plateRun->coolantFluid);
+    }
     std::optional<SolverThread::Done> done;
     for (int i = 0; i < 20000 && !done; ++i) {
-      done = solver.takePlateAutoResult();
+      done = cycleSpec ? solver.takeCoupledResult() : solver.takePlateAutoResult();
       if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     if (!done || !done->result) {
@@ -595,6 +781,10 @@ int runPlateE2eCommand(const Options& opts) {
     }
   }
 
+  if (!syncFallback.empty()) {
+    std::fprintf(stderr, "plate-e2e: SKIP — %s\n", syncFallback.c_str());
+    return 125;
+  }
   return 0;
 }
 
