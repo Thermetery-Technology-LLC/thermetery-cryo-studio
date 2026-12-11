@@ -375,11 +375,15 @@ int runPlateE2eCommand(const Options& opts) {
     }
 
     // E19 no-cap: a loop whose last plate solve fell back to the CPU (the Uniform GPU buffer
-    // guard, or a device failure) is not GPU evidence: SKIP after the dump, as the plain path.
-    if (opts.plateBackend == "gpu" && !loopBackend->fallbackReason().empty()) {
-      std::fprintf(stderr, "plate-e2e: SKIP — %s\n", loopBackend->fallbackReason().c_str());
+    // guard, or a device failure) is not GPU evidence: it SKIPs (125) where it would otherwise
+    // pass, after the dump and after every FAIL gate below, so a degraded loop still exits 1.
+    const std::string loopFallback =
+        opts.plateBackend == "gpu" ? loopBackend->fallbackReason() : std::string();
+    const auto loopPassed = [&loopFallback]() {
+      if (loopFallback.empty()) return 0;
+      std::fprintf(stderr, "plate-e2e: SKIP — %s\n", loopFallback.c_str());
       return 125;
-    }
+    };
 
     bool loopCritical = false;
     for (const cryo::SimWarning& w : shared->warnings) {
@@ -469,7 +473,7 @@ int runPlateE2eCommand(const Options& opts) {
         return 1;
       }
     }
-    return 0;
+    return loopPassed();
 #else
     app.failRunPlateLoop(loopToken,
                          "loop of plates unavailable — this shell was built without CoolProp.");
@@ -727,12 +731,12 @@ int runPlateE2eCommand(const Options& opts) {
   }
 
   // E19 no-cap: the backend sets its fallback reason DURING the solve (the Uniform GPU buffer
-  // guard, or a device failure), so this check comes after it. A run that finished on the CPU is
-  // not GPU evidence: SKIP (125). The dump above already holds its bytes, which are CPU bytes.
-  if (opts.plateBackend == "gpu" && !syncBackend->fallbackReason().empty()) {
-    std::fprintf(stderr, "plate-e2e: SKIP — %s\n", syncBackend->fallbackReason().c_str());
-    return 125;
-  }
+  // guard, or a device failure), so it is read after it. A run that finished on the CPU is not
+  // GPU evidence: it SKIPs (125) where it would otherwise pass, after the degraded-solve gate and
+  // the async compare below, so a degraded solve still exits 1. The dump above holds its bytes,
+  // which are CPU bytes.
+  const std::string syncFallback =
+      opts.plateBackend == "gpu" ? syncBackend->fallbackReason() : std::string();
 
   bool critical = false;
   for (const cryo::SimWarning& warning : sync->warnings) {
@@ -777,6 +781,10 @@ int runPlateE2eCommand(const Options& opts) {
     }
   }
 
+  if (!syncFallback.empty()) {
+    std::fprintf(stderr, "plate-e2e: SKIP — %s\n", syncFallback.c_str());
+    return 125;
+  }
   return 0;
 }
 

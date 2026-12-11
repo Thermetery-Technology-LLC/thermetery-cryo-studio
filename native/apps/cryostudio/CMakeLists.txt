@@ -1762,6 +1762,36 @@ if(CRYO_BUILD_TESTS)
         LABELS "app;coolprop"
         ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
+      # E19 no-cap: a --run-plate --plate-backend gpu run that falls back (the same budget as
+      # gpu::plate_gpu_fallback_skip) and ends degraded (the flooded design at 20 kW: a Critical
+      # CHF warning) exits 1 with the degraded-solve FAIL, not 125: the FAIL gate outranks the
+      # SKIP (plate_gpu_fallback_skip.cmake, MODE=degraded).
+      add_test(NAME "gpu::plate_gpu_fallback_degraded"
+               COMMAND "${CMAKE_COMMAND}"
+                       "-DEXE=$<TARGET_FILE:cryostudio>"
+                       "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-flooded.design.json"
+                       "-DOUT=${CMAKE_CURRENT_BINARY_DIR}"
+                       "-DMODE=degraded"
+                       "-DPOWER=20000"
+                       -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_gpu_fallback_skip.cmake")
+      set_tests_properties("gpu::plate_gpu_fallback_degraded" PROPERTIES
+        LABELS "gpu;app;coolprop"
+        SKIP_REGULAR_EXPRESSION "plate_gpu_fallback_skip: SKIPPED-NO-GPU"
+        ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR};CRYO_HOST_MEMORY_BYTES=268435456")
+      # The same through --run-plate-loop: the 2x1 loop at 20 kW ends with a Critical warning.
+      add_test(NAME "gpu::plate_loop_gpu_fallback_degraded"
+               COMMAND "${CMAKE_COMMAND}"
+                       "-DEXE=$<TARGET_FILE:cryostudio>"
+                       "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e13-loop-2x1.design.json"
+                       "-DOUT=${CMAKE_CURRENT_BINARY_DIR}"
+                       "-DMODE=degraded-loop"
+                       "-DPOWER=20000"
+                       -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_gpu_fallback_skip.cmake")
+      set_tests_properties("gpu::plate_loop_gpu_fallback_degraded" PROPERTIES
+        LABELS "gpu;app;coolprop"
+        SKIP_REGULAR_EXPRESSION "plate_gpu_fallback_skip: SKIPPED-NO-GPU"
+        ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR};CRYO_HOST_MEMORY_BYTES=268435456")
+
       # E19 no-cap (S9): the post-solve SKIP of --run-plate-loop --plate-backend gpu, as
       # gpu::plate_gpu_fallback_skip does for --run-plate (the same script, MODE=loop).
       add_test(NAME "gpu::plate_loop_gpu_fallback_skip"
