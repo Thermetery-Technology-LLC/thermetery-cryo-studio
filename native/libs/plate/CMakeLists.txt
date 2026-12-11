@@ -165,7 +165,8 @@ if(CRYO_BUILD_TESTS)
       duct                    # E18/2D
       thin_features           # E18/2C
       cold_plate_generator    # E18/2A
-      host_memory_admission)  # E19 no-cap: the engine's host memory admission
+      host_memory_admission   # E19 no-cap: the engine's host memory admission
+      single_solve_note)      # E19 run window: which paths report kSingleSolveProgressNote
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()

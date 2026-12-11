@@ -522,7 +522,7 @@ cryo::PlateSimResult simulatePlateForward(
     // power for the energy balance / Rjc / totalPower (the load loop accumulated Q_die).
     appliedPower = outcome.appliedPower;
   } else {
-    progress(30, "solving conduction (CG)");
+    progress(30, kSingleSolveProgressNote);
     cc::ConductionProblem problem;
     problem.nx = grid.nx;
     problem.ny = grid.ny;

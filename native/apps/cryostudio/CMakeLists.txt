@@ -50,6 +50,7 @@ add_executable(cryostudio
   submission_fingerprint.cpp
   run_fingerprint.cpp
   run_history_session.cpp
+  run_progress.cpp   # E19 run window: the measured fraction of a conduction solve
   transient_cli.cpp
   transient_pool_context.cpp
   slhx_check_cli.cpp
@@ -994,6 +995,18 @@ if(CRYO_BUILD_TESTS)
            COMMAND cryostudio_controls_panel_wiring_test
                    "${CMAKE_CURRENT_SOURCE_DIR}/ui/platelab/controls_panel.cpp")
   set_tests_properties("cryostudio::controls_panel_wiring" PROPERTIES LABELS "cpu;app")
+
+  # E19 run window (P3): the pure fraction and tracker of a conduction solve's reports. ImGui-free;
+  # the test solves a small plate on the CPU backend for the real residual history.
+  add_executable(cryostudio_run_progress_test
+    tests/run_progress_test.cpp
+    run_progress.cpp)
+  target_include_directories(cryostudio_run_progress_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_run_progress_test PRIVATE cryo_plate cryo_test_support)
+  cryo_target_warnings(cryostudio_run_progress_test)
+  cryo_fp_strict(cryostudio_run_progress_test)
+  add_test(NAME "cryostudio::run_progress" COMMAND cryostudio_run_progress_test)
+  set_tests_properties("cryostudio::run_progress" PROPERTIES LABELS "cpu;app")
 
   # E18 2E.2 (spec 2E test 4): the current-state fingerprint equals the ledger fingerprint of the
   # beginPlateRun token on three fixtures, moves with the inputs it covers, and agrees with
