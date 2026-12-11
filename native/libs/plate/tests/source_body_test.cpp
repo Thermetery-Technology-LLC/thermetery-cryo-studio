@@ -40,6 +40,7 @@
 #include "cryo/plate/voxelize.hpp"  // voxelize, augmentGridForBodies (M0 face-set gate)
 #include "faces.hpp"                // cc::{GridView, BoundaryFaces, collectBoundaryFaces}
 #include "golden.hpp"
+#include "address_space_limit.hpp"
 
 namespace ct = cryo::testing;
 namespace cp = cryo::plate;
@@ -716,10 +717,74 @@ void augmentationAllocationBounds() {
             "bare body: finite unrepresentable footprint refuses before integer conversion");
 }
 
+// E19 no-cap: the memory admission's total refuses before allocation in the box path, the
+// component path and a mix of both (which recurses into the box path); nullopt and an admitted
+// total leave the result byte-identical.
+bool sameAugmentation(const cp::BodyAugmentation& a, const cp::BodyAugmentation& b) {
+  if (a.grid.solid != b.grid.solid || a.grid.nx != b.grid.nx || a.grid.ny != b.grid.ny ||
+      a.grid.nz != b.grid.nz || a.grid.origin != b.grid.origin || a.addedLayers != b.addedLayers ||
+      a.capExceeded != b.capExceeded || a.memoryRefusedTotal != b.memoryRefusedTotal ||
+      a.placements.size() != b.placements.size())
+    return false;
+  for (std::size_t i = 0; i < a.placements.size(); ++i)
+    if (a.placements[i].status != b.placements[i].status || a.placements[i].cells != b.placements[i].cells ||
+        a.placements[i].matingCells != b.placements[i].matingCells ||
+        a.placements[i].matingNeighbours != b.placements[i].matingNeighbours)
+      return false;
+  return true;
+}
+
+void augmentationMemoryAdmission() {
+  cp::VoxelGrid grid; grid.nx=grid.ny=4; grid.nz=1; grid.dx=0.001;
+  grid.solid.assign(16,1);
+  cryo::SourceBodySpec box; box.id="bare"; box.w=box.d=0.004; box.h=0.002; box.power=10;
+  cryo::SourceBodySpec part; part.id="part"; part.component=0; part.power=10;
+  const std::vector<std::optional<cryo::TriangleMesh>> meshes={
+      cp::makeBoxMesh({0,0,-0.003},{0.004,0.004,0})};
+  struct Case { const char* name; std::vector<const cryo::SourceBodySpec*> bodies; };
+  const Case cases[]={{"box",{&box}},{"component",{&part}},{"component and box",{&part,&box}}};
+  for(const Case& c:cases){
+    const std::string n=c.name;
+    const auto free=cp::augmentGridForBodies(grid,c.bodies,meshes);
+    const auto total=static_cast<int64_t>(free.grid.solid.size());
+    ct::check(!free.memoryRefusedTotal&&!free.capExceeded&&total>16,
+              n+" admission: no total given, the augmentation runs");
+    const auto at=cp::augmentGridForBodies(grid,c.bodies,meshes,std::nullopt,std::nullopt,total);
+    ct::check(sameAugmentation(at,free),
+              n+" admission: a total equal to the augmented grid is byte-identical to none");
+    const auto over=cp::augmentGridForBodies(grid,c.bodies,meshes,std::nullopt,std::nullopt,total-1);
+    ct::check(over.memoryRefusedTotal==std::optional<int64_t>(total)&&!over.capExceeded&&
+                  over.grid.nx==0&&over.grid.solid.empty()&&over.placements.size()==c.bodies.size(),
+              n+" admission: one cell over refuses with the augmented total and an empty grid");
+    const auto capFirst=cp::augmentGridForBodies(grid,c.bodies,meshes,total-1,std::nullopt,10);
+    ct::check(capFirst.capExceeded&&!capFirst.memoryRefusedTotal,
+              n+" admission: an explicit cap refuses first");
+  }
+  // A 2,147,418,112-cell augmentation (32768 x 32767 x 2) refused under an address-space limit of
+  // 1 GiB above the current size: an allocation before the admission would throw.
+  cp::VoxelGrid big; big.nx=32768; big.ny=32767; big.nz=1; big.dx=0.001;
+  cryo::SourceBodySpec thinBox=box; thinBox.h=0.001;
+  const std::vector<std::optional<cryo::TriangleMesh>> thinMeshes={
+      cp::makeBoxMesh({0,0,-0.001},{0.004,0.004,0})};
+  for(const Case& c:{Case{"box",{&thinBox}},Case{"component",{&part}}}){
+    std::optional<int64_t> refused;
+    bool threw=false;
+    if(ct::runUnderAddressSpaceLimit(1ull<<30,[&]{
+         refused=cp::augmentGridForBodies(big,c.bodies,thinMeshes,cp::MAX_STRUCTURAL_CELLS,std::nullopt,1)
+                     .memoryRefusedTotal;
+       },&threw)){
+      ct::check(!threw,std::string(c.name)+" admission: refusal comes before the mask is allocated");
+      ct::check(refused==std::optional<int64_t>(2'147'418'112),
+                std::string(c.name)+" admission: the large total is named");
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
   augmentationAllocationBounds();
+  augmentationMemoryAdmission();
   absentIsAbsent();
   singleBodyPlacement();
   layerMeansAnalytic();

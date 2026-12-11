@@ -51,6 +51,8 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"GRID_CAP_UNSUPPORTED", {kCrit}, "plate/voxelize.ts"},   // D-V4-2 cap > MAX_STRUCTURAL_CELLS
       {"MESH_PARITY", {kWarn}, "plate/voxelize.ts"},            // voxelize.ts:269
       {"TOO_MANY_SOLID_CELLS", {kCrit}, "plate/voxelize.ts"},   // voxelize.ts:279
+      {"HOST_MEMORY_EXCEEDED", {kCrit},
+       "native: plate/simulate_prep.hpp, apps/cryostudio/solver_thread.cpp"},  // E19 no-cap: run needs more memory than the machine gives one run
 
       // ---- plate BC / loads / solve: plate/index.ts ----
       {"ENERGY_IMBALANCE", {kWarn}, "plate/index.ts"},        // index.ts:140

@@ -2868,6 +2868,8 @@ std::optional<PlateSimInput> AppState::plateInput() const {
   if (plate.maxTotalCells.has_value()) in.maxTotalCells = plate.maxTotalCells;
   // D-V4-7: post-assign the solid-cell cap override iff present (absent ⇒ byte-identical input).
   if (plate.maxSolidCells.has_value()) in.maxSolidCells = plate.maxSolidCells;
+  // E19 no-cap: the machine's per-run budget, runtime-only (absent ⇒ no memory admission).
+  if (hostMemoryBudget.has_value()) in.hostMemoryBudgetBytes = hostMemoryBudget;
   return in;
 }
 

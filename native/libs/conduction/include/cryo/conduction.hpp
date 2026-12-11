@@ -44,6 +44,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -255,6 +256,15 @@ class ConductionBackend {
   // Optional owned runtime executor for Adaptive's CSR operator. Keeping this
   // handle in a transient snapshot outlives worker preference/backend changes.
   virtual std::shared_ptr<adaptive::DiffusionExecutionBackend> adaptiveExecution() { return {}; }
+
+  /// E19 no-cap: the host memory the next Uniform solve may use beyond the CPU path's admitted
+  /// estimate (nullopt: no budget). Set by the caller of preparePlate before each solve; the GPU
+  /// backend checks its arena against it and falls back to the CPU on a miss. Default: ignored.
+  virtual void setHostHeadroom(std::optional<std::uint64_t> /*bytes*/) {}
+  /// Host bytes held from earlier solves (caches, workspace, arenas). Default: 0.
+  virtual std::uint64_t retainedHostBytes() const { return 0; }
+  /// Free the state retainedHostBytes() counts; the next solve rebuilds it. Default: nothing.
+  virtual void releaseRetained() {}
 };
 
 struct ConductionDevice {

@@ -431,6 +431,19 @@ void dpPartsPresenceRule() {
 
 int main() {
   dpPartsPresenceRule();  // E18 2D.4
+  {  // E19 no-cap: the machine's budget is runtime-only — never in a dump or a fingerprint.
+    cryo::PlateSimInput input;
+    input.voxelSize = 0.001;
+    input.maxSolidCells = 600000;
+    const auto without = cryostudio::canonicalPlateInputJson(input);
+    const auto withoutOmit = cryostudio::canonicalPlateInputJson(input, cryostudio::MeshEncoding::Omit);
+    input.hostMemoryBudgetBytes = 123;
+    check(cryostudio::canonicalPlateInputJson(input).dump() == without.dump(),
+          "E19: hostMemoryBudgetBytes leaves the canonical input unchanged");
+    check(cryostudio::canonicalPlateInputJson(input, cryostudio::MeshEncoding::Omit).dump() ==
+              withoutOmit.dump(),
+          "E19: hostMemoryBudgetBytes leaves the fingerprinted input unchanged");
+  }
   {  // E16: the comparison seam cannot hide a method/policy mismatch.
     cryo::PlateSimInput input;
     const auto legacy = cryostudio::canonicalPlateInputJson(input);

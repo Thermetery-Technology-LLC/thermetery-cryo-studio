@@ -1,16 +1,55 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "cpu_threads.hpp"
 #include "cryo/conduction.hpp"
+#include "default_threads_backend.hpp"
 #include "golden.hpp"
 
 using namespace cryo::conduction;
 using cryo::testing::check;
 
+namespace {
+
+// E19 no-cap: the memory calls of ConductionBackend reach a wrapped backend.
+class SpyBackend final : public ConductionBackend {
+ public:
+  ConductionSolution solve(const ConductionProblem&, int) override { return {}; }
+  const char* kind() const override { return "spy"; }
+  const std::string& fallbackReason() const override { return reason_; }
+  void setHostHeadroom(std::optional<std::uint64_t> bytes) override { headrooms.push_back(bytes); }
+  std::uint64_t retainedHostBytes() const override { return 777; }
+  void releaseRetained() override { ++releases; }
+  std::vector<std::optional<std::uint64_t>> headrooms;
+  int releases = 0;
+
+ private:
+  std::string reason_;
+};
+
+void wrapperForwardsMemoryCalls() {
+  auto spy = std::make_unique<SpyBackend>();
+  SpyBackend* raw = spy.get();
+  const std::unique_ptr<ConductionBackend> wrapped = wrapWithDefaultThreads(std::move(spy), 3);
+  wrapped->setHostHeadroom(std::uint64_t{123});
+  wrapped->setHostHeadroom(std::nullopt);
+  check(raw->headrooms.size() == 2 && raw->headrooms[0] == std::optional<std::uint64_t>(123) &&
+            !raw->headrooms[1].has_value(),
+        "the default-width wrapper forwards setHostHeadroom");
+  check(wrapped->retainedHostBytes() == 777, "the default-width wrapper forwards retainedHostBytes");
+  wrapped->releaseRetained();
+  check(raw->releases == 1, "the default-width wrapper forwards releaseRetained");
+}
+
+}  // namespace
+
 int main(int argc, char**) {
+  wrapperForwardsMemoryCalls();
   check(automaticCpuThreadCount(1, 64) == 1, "one unknown stays serial");
   check(automaticCpuThreadCount(8192, 2) == 1, "8k jobs avoid two-worker dispatch overhead");
   check(automaticCpuThreadCount(8192, 64) == 1, "8k jobs stay serial on larger machines too");

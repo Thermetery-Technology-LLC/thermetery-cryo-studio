@@ -127,14 +127,20 @@ struct AugmentedGrid {
   VoxelGrid grid;
   int64_t addedLayers{0};
   bool capExceeded{false};
+  /// E19 no-cap: the augmented grid total when it is above the caller's admissionTotalCells; set
+  /// before any allocation, with an empty grid. Absent when admitted or when no total was given.
+  std::optional<int64_t> memoryRefusedTotal{};
 };
 
 /// D-E8-1 voxel-level IHS augmentation: extend the grid DOWNWARD by ceil(t/dx) layers (origin.z
 /// shifts), lift the existing solid mask up, and fill the new bottom layers solid under the slab
 /// footprint (center STRICTLY inside — reproduces the fused-slab ray-cast). Same rule as the web.
+/// admissionTotalCells (E19 no-cap): the largest augmented grid total the caller's memory
+/// admission allows; above it memoryRefusedTotal is set and nothing is allocated. nullopt: none.
 AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec& ihs,
                                std::optional<int64_t> maxTotalCells = std::nullopt,
-                               std::optional<int64_t> maxSolidCells = std::nullopt);
+                               std::optional<int64_t> maxSolidCells = std::nullopt,
+                               std::optional<int64_t> admissionTotalCells = std::nullopt);
 
 /// E13/P0 (D-E13-1/2/3): per-body placement outcome from augmentGridForBodies. `cells` are the
 /// body's voxels (all layers); `matingCells` has one entry per plate contact face (the top layer
@@ -174,6 +180,8 @@ struct BodyAugmentation {
   int64_t addedLayers{0};
   std::vector<BodyPlacement> placements;  ///< parallel to the input bodies
   bool capExceeded{false};
+  /// E19 no-cap: as AugmentedGrid::memoryRefusedTotal.
+  std::optional<int64_t> memoryRefusedTotal{};
 };
 
 /// E13/P0: hang N source bodies from the plate's underside — extend the grid DOWNWARD by the
@@ -185,10 +193,12 @@ struct BodyAugmentation {
 /// lattice and joined by derived six-neighbour contact faces. Whole z layers may be added
 /// above/below; lateral overhang is explicitly refused rather than shifting the plate XY datum.
 /// Every augmentation enforces total/solid caps; capExceeded is set before unsafe casts or allocation.
+/// admissionTotalCells (E19 no-cap): as for augmentGridForIhs, checked after the caps.
 BodyAugmentation augmentGridForBodies(const VoxelGrid& grid,
                                       const std::vector<const cryo::SourceBodySpec*>& bodies,
                                       const std::vector<std::optional<cryo::TriangleMesh>>& components = {},
                                       std::optional<int64_t> maxTotalCells = std::nullopt,
-                                      std::optional<int64_t> maxSolidCells = std::nullopt);
+                                      std::optional<int64_t> maxSolidCells = std::nullopt,
+                                      std::optional<int64_t> admissionTotalCells = std::nullopt);
 
 }  // namespace cryo::plate

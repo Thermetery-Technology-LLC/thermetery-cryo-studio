@@ -1351,6 +1351,9 @@ struct PlateSimInput {
   /// MAX_STRUCTURAL_CELLS (2^31−1) is refused (GRID_CAP_UNSUPPORTED, same guard as maxTotalCells).
   /// Persists as an additive optional plate-section design key. Mirror of PlateSimInput.maxSolidCells.
   std::optional<int64_t> maxSolidCells;
+  /// E19 no-cap: the host memory one run may use, bytes, set by the app from the machine
+  /// (cryo/app/host_memory.hpp). RUNTIME-ONLY, never serialized; absent means no memory admission.
+  std::optional<std::uint64_t> hostMemoryBudgetBytes;
   /// E1: absent ⇒ E0 behavior byte-identical.
   std::optional<ChannelFlowSpec> channels;
   /// E7α bath family (LN2 pot / dry-ice bath). Present ⇒ the wettedMode Bath interior-cavity

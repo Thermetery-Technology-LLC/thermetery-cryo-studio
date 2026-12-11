@@ -3034,6 +3034,22 @@ void beginRunPlateFloodedAssembly() {
     s.setPlateMesh(mesh, std::string("plate.stl"));
   };
 
+  // E19 no-cap: the machine's per-run budget is runtime-only on AppState (nullopt by default, so
+  // tests do not see the machine) and plateInput() carries it onto the run input.
+  {
+    AppState s;
+    withMesh(s);
+    check(!s.hostMemoryBudget.has_value(), "E19: AppState has no memory budget by default");
+    auto none = s.plateInput();
+    check(none && !none->hostMemoryBudgetBytes.has_value(), "E19: no budget gives an absent field");
+    const std::string saved = s.serializeDesign();
+    s.hostMemoryBudget = 42;
+    auto in = s.plateInput();
+    check(in && in->hostMemoryBudgetBytes == std::optional<std::uint64_t>(42),
+          "E19: plateInput() copies hostMemoryBudget");
+    check(s.serializeDesign() == saved, "E19: the budget is not saved in the design");
+  }
+
   // manual source with an explicit refrigerant + positive pressure → flooded set.
   {
     AppState s;

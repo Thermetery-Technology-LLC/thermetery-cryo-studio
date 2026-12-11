@@ -728,6 +728,11 @@ class AppState {
   /// Monotonic ownership version for every input captured by beginRunPlate().
   uint64_t plateInputRevision{0};
   PlateBackendJobModel plateBackendJob;
+  /// E19 no-cap: the host memory one run may use, bytes (cryo/app/host_memory.hpp). RUNTIME-ONLY:
+  /// not saved, not in the document key. nullopt (the default) means no memory admission, so app
+  /// unit tests do not depend on the machine; the window and the solving CLIs set it from
+  /// hostRunBudgetFromEnvironment(). plateInput() copies it onto every run.
+  std::optional<std::uint64_t> hostMemoryBudget;
   /// E18 2A.7 ([F] amendments A and 2): the anchors of the datum carry (PlateDatumCarryMemo).
   /// Written only by carryPlateItemsWithDatum; cleared by setPlateMesh, importPlateMesh and
   /// resetForDocumentReplace. Not in the undo history: an undo or a redo restores the plate's

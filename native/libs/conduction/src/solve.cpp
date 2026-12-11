@@ -17,6 +17,7 @@
 #include "assemble.hpp"
 #include "cg_cpu.hpp"
 #include "cpu_threads.hpp"
+#include "default_threads_backend.hpp"
 #include "cryo/conduction.hpp"
 #include "cryo/adaptive_diffusion.hpp"
 #include "thread_pool.hpp"
@@ -120,6 +121,9 @@ class DefaultThreadsBackend final : public ConductionBackend {
   const std::string& fallbackReason() const override { return backend_->fallbackReason(); }
   std::shared_ptr<GpuFieldHandle> lastField() const override { return backend_->lastField(); }
   std::shared_ptr<adaptive::DiffusionExecutionBackend> adaptiveExecution() override { return backend_->adaptiveExecution(); }
+  void setHostHeadroom(std::optional<std::uint64_t> bytes) override { backend_->setHostHeadroom(bytes); }
+  std::uint64_t retainedHostBytes() const override { return backend_->retainedHostBytes(); }
+  void releaseRetained() override { backend_->releaseRetained(); }
 
  private:
   std::unique_ptr<ConductionBackend> backend_;
@@ -127,6 +131,11 @@ class DefaultThreadsBackend final : public ConductionBackend {
 };
 
 }  // namespace
+
+std::unique_ptr<ConductionBackend> wrapWithDefaultThreads(std::unique_ptr<ConductionBackend> backend,
+                                                          int threads) {
+  return std::make_unique<DefaultThreadsBackend>(std::move(backend), threads);
+}
 
 std::vector<ConductionDevice> listConductionDevices() {
 #ifdef CRYO_HAS_VULKAN
@@ -144,8 +153,7 @@ std::unique_ptr<ConductionBackend> makeConductionBackend(BackendPreference prefe
 #ifdef CRYO_HAS_VULKAN
   std::string reason;
   if (std::unique_ptr<vk::GpuBackend> gpu = vk::makeGpuBackend(reason, {}, preferredDeviceId)) {
-    if (cpuThreadCount > 0)
-      return std::make_unique<DefaultThreadsBackend>(std::move(gpu), cpuThreadCount);
+    if (cpuThreadCount > 0) return wrapWithDefaultThreads(std::move(gpu), cpuThreadCount);
     return gpu;
   }
 #else
