@@ -1610,6 +1610,34 @@ if(CRYO_BUILD_TESTS)
     SKIP_REGULAR_EXPRESSION "plate_gpu_fallback_skip: SKIPPED-NO-GPU"
     ENVIRONMENT "CRYO_HOST_MEMORY_BYTES=268435456")
 
+  # E19 no-cap (ruling 18): the same for --run-transient. 768 MiB admits the march of this design
+  # (on the GB10 the smallest admitted budget measured 611992576 bytes: the grid, its 48 B per cell
+  # and the default 512 MiB keyframe budget) and leaves less than the GPU path's need (the GPU ran
+  # from 1156165056 bytes on, unified), so every step falls back; the control at 2 GiB runs on the
+  # GPU. MODE=dumpfail: a dump FAIL after a fallback exits 1, not 125.
+  add_test(NAME "gpu::transient_gpu_fallback_skip"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-e9-transient-gpu.design.json"
+                   "-DOUT=${CMAKE_CURRENT_BINARY_DIR}"
+                   "-DCONTROL_BUDGET=2147483648"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/transient_gpu_fallback_skip.cmake")
+  set_tests_properties("gpu::transient_gpu_fallback_skip" PROPERTIES
+    LABELS "gpu;app"
+    SKIP_REGULAR_EXPRESSION "transient_gpu_fallback_skip: SKIPPED-NO-GPU"
+    ENVIRONMENT "CRYO_HOST_MEMORY_BYTES=805306368")
+  add_test(NAME "gpu::transient_gpu_fallback_dumpfail"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-e9-transient-gpu.design.json"
+                   "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/transient_gpu_fallback_dumpfail"
+                   -DMODE=dumpfail
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/transient_gpu_fallback_skip.cmake")
+  set_tests_properties("gpu::transient_gpu_fallback_dumpfail" PROPERTIES
+    LABELS "gpu;app"
+    SKIP_REGULAR_EXPRESSION "transient_gpu_fallback_skip: SKIPPED-NO-GPU"
+    ENVIRONMENT "CRYO_HOST_MEMORY_BYTES=805306368")
+
   # The same refusal through the transient entry point (its own copy of the branch). The
   # "transient:" prefix in the pass pattern also proves the transient runner, not plate-e2e, ran.
   add_test(NAME "cryostudio::component_no_plate_refusal_transient"

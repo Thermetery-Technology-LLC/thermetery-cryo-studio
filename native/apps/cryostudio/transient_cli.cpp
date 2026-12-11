@@ -956,6 +956,12 @@ int runTransientCommand(const Options& opts) {
 
   // ---- optional CPU-vs-GPU tolerance comparison (NATIVE_GATES precedent) ----------------------
   bool gpuOk = true;
+  // E19 no-cap (ruling 18): the backend sets its fallback reason DURING a solve (the Uniform GPU
+  // buffer guard, or a device failure), so it is read after the GPU march and its re-march. A
+  // march that ran on the CPU is not GPU evidence: it SKIPs (125) where it would otherwise pass,
+  // after the dump and every FAIL gate below. fallbackReason() reflects the backend's LAST solve
+  // only, so a march whose early steps fell back and whose last solve ran on the GPU is not seen.
+  std::string gpuFallback;
   if (wantGpu && gpuBackend != nullptr) {
     const auto rGpu = run(gpuBackend.get(), 0);
     const double dTmax = seriesMaxAbsDiff(r1.TmaxK, rGpu.TmaxK);
@@ -1000,6 +1006,7 @@ int runTransientCommand(const Options& opts) {
                   rGpu.keyframes.size(), remarchOk ? "MATCH" : "MISMATCH");
       gpuOk = gpuOk && remarchOk;
     }
+    gpuFallback = gpuBackend->fallbackReason();
   }
 
   // ---- canonical dump ------------------------------------------------------------------------
@@ -1035,6 +1042,10 @@ int runTransientCommand(const Options& opts) {
   if (!gpuOk) {
     std::fprintf(stderr, "transient: FAIL — CPU-vs-GPU tolerance exceeded\n");
     return 1;
+  }
+  if (!gpuFallback.empty()) {
+    std::fprintf(stderr, "transient: SKIP — %s\n", gpuFallback.c_str());
+    return 125;
   }
   return 0;
 }
