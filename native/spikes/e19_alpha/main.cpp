@@ -30,7 +30,7 @@ void printUsage(std::FILE* to) {
       "usage:\n"
       "  e19_alpha check --which NAME[,NAME...] [--threads N] [--out DIR]\n"
       "                               analytic checks (built so far: v1, geom, mac, v2, v3,\n"
-      "                               v4, v4-lite, v5, v12, mom)\n"
+      "                               v4, v4-lite, v5, v12, mom, v6, v7)\n"
       "  e19_alpha geometry --case par|serp|bore --cpm 2|3|4 [--out DIR]\n"
       "                               build the case and print its counts as JSON\n"
       "  e19_alpha --version          print the git SHA the build was configured at\n"

@@ -23,6 +23,7 @@
 #include "mac.hpp"
 #include "momentum.hpp"
 #include "poisson.hpp"
+#include "projection.hpp"
 
 namespace e19a {
 
@@ -921,12 +922,398 @@ void checkV12(Reporter& rep, const CheckOptions& opt) {
   if (!opt.outDir.empty()) writeFile(opt.outDir + "/v12.json", j.finish());
 }
 
-// ---- mom: the other conditions of build step B7 ------------------------------------------------------
+// ---- M-matrix counts (V8) ---------------------------------------------------------------------------
 std::string violationsLine(const MatrixViolations& v) {
   return "rows " + fmt(v.rows) + ", interior violations " + fmt(v.interior) + ", outflowBackflow " +
          fmt(v.outflowBackflow) + ", min (a_P - sum a_nb) / a_P " + fmt(v.minRelMargin);
 }
 
+// ---- V6: the steadiness detector on synthetic sequences -----------------------------------------------
+struct V6Out {
+  MonitorDecision dec{MonitorDecision::Continue};
+  int stop{-1};
+  int firstStall{-1};
+  std::string status;
+  std::array<int, 3> signChanges{};
+};
+
+V6Out runSynthetic(const std::function<double(int)>& r, const std::function<std::array<double, 3>(int)>& probe,
+                   int maxSteps) {
+  MonitorControls mc;
+  mc.maxSteps = maxSteps;
+  mc.probeGuard = 1e-8;  // 10^-8 U_b with U_b = 1 for the synthetic probes
+  SteadinessMonitor mon(mc);
+  V6Out o;
+  for (int n = 0;; ++n) {
+    o.dec = mon.push(n, r(n), 0.0, probe(n));
+    if (o.dec != MonitorDecision::Continue) {
+      o.stop = n;
+      break;
+    }
+  }
+  o.firstStall = mon.firstStallStep();
+  o.status = mon.classify(o.dec);
+  o.signChanges = mon.lastWindowSignChanges();
+  return o;
+}
+
+const char* decisionName(MonitorDecision d) {
+  switch (d) {
+    case MonitorDecision::Continue: return "continue";
+    case MonitorDecision::Converged: return "converged";
+    case MonitorDecision::Plateau: return "plateau";
+    case MonitorDecision::Cap: return "cap";
+  }
+  return "continue";
+}
+
+std::string v6Line(const V6Out& o) {
+  return "stop " + std::string(decisionName(o.dec)) + " at step " + fmt(o.stop) + ", status " + o.status +
+         ", firstStallStep " + fmt(o.firstStall) + ", last-window sign changes " + fmt(o.signChanges[0]) + "/" +
+         fmt(o.signChanges[1]) + "/" + fmt(o.signChanges[2]);
+}
+
+/// First step n with base^n <= tol (base^0 = 1), by repeated evaluation of std::pow as the
+/// sequence itself is evaluated.
+int firstBelow(double base, double tol) {
+  int n = 0;
+  while (std::pow(base, n) > tol) ++n;
+  return n;
+}
+
+/// The plateau stop the rule of 2.10 implies for a residual sequence: windows of 50 steps from
+/// step 1, m_k the window minimum, the first k >= 2 with m_k >= m_{k-1} >= m_{k-2}; returns the
+/// step at the end of that window (a serial recomputation, independent of SteadinessMonitor).
+int plateauStopOf(const std::function<double(int)>& r, int maxSteps) {
+  std::vector<double> m;
+  for (int k = 0; (k + 1) * 50 <= maxSteps; ++k) {
+    double mn = r(k * 50 + 1);
+    for (int n = k * 50 + 2; n <= (k + 1) * 50; ++n) mn = std::min(mn, r(n));
+    m.push_back(mn);
+    const std::size_t q = m.size() - 1;
+    if (q >= 2 && m[q] >= m[q - 1] && m[q - 1] >= m[q - 2]) return (k + 1) * 50;
+  }
+  return -1;
+}
+
+void checkV6(Reporter& rep, const CheckOptions&) {
+  rep.line("== v6 steadiness detector (synthetic sequences, window 50, factor 0.5, cap 3000)");
+  const auto mono = [](const std::function<double(int)>& r) {
+    return [r](int n) { const double v = r(n); return std::array<double, 3>{{v, 0.5 * v, 0.25 * v}}; };
+  };
+  // (a) 0.97^n: converges, flag never raised
+  {
+    const std::function<double(int)> r = [](int n) { return std::pow(0.97, n); };
+    const V6Out o = runSynthetic(r, mono(r), 3000);
+    const int want = firstBelow(0.97, 1e-8);
+    rep.expect(o.dec == MonitorDecision::Converged && o.stop == want && o.firstStall == -1 && o.status == "converged",
+               "v6(a) 0.97^n: " + v6Line(o) + " (want converged at " + fmt(want) + ", flag never)");
+  }
+  // (b) 0.995^n: flag at step 150, the run continues and converges. Named deviation: the cap is
+  //     4000 here, because 0.995^n first reaches 1e-8 after step 3000 (see the report).
+  {
+    const std::function<double(int)> r = [](int n) { return std::pow(0.995, n); };
+    const V6Out o = runSynthetic(r, mono(r), 4000);
+    const int want = firstBelow(0.995, 1e-8);
+    rep.expect(o.dec == MonitorDecision::Converged && o.stop == want && o.firstStall == 150 && o.status == "converged",
+               "v6(b) 0.995^n (cap 4000): " + v6Line(o) + " (want converged at " + fmt(want) +
+                   " with firstStallStep 150: converged-slow)");
+  }
+  // (c), (d): a decreasing approach, then 1 + 0.1 sin(0.3 n) after step 120
+  const std::function<double(int)> plateau = [](int n) {
+    return n <= 120 ? 1.1 * std::pow(0.97, n - 120) : 1.0 + 0.1 * std::sin(0.3 * n);
+  };
+  const int wantStop = plateauStopOf(plateau, 3000);
+  {
+    const std::function<std::array<double, 3>(int)> pr = [](int n) {
+      const double v = n <= 120 ? 1e-3 * n : 0.1 * std::sin(0.3 * n);
+      return std::array<double, 3>{{v, 0.5 * v, 0.25 * v}};
+    };
+    const V6Out o = runSynthetic(plateau, pr, 3000);
+    rep.expect(o.dec == MonitorDecision::Plateau && o.stop == wantStop && o.status == "oscillating",
+               "v6(c) plateau 1 + 0.1 sin(0.3 n) after step 120, probes on the same sine: " + v6Line(o) +
+                   " (want a plateau stop at " + fmt(wantStop) + ", status oscillating)");
+    rep.line("INFO v6(c) the plateau stop comes " + fmt(o.stop - 120) +
+             " steps after the plateau starts at step 121, not two windows: the window minima of the sampled sine "
+             "still decrease slightly for several windows (see the report)");
+  }
+  {
+    const std::function<std::array<double, 3>(int)> pr = [](int n) {
+      const double v = 1e-3 * n;
+      return std::array<double, 3>{{v, -v, 0.5 * v}};
+    };
+    const V6Out o = runSynthetic(plateau, pr, 3000);
+    rep.expect(o.dec == MonitorDecision::Plateau && o.stop == wantStop && o.status == "stalled",
+               "v6(d) the same plateau, monotone drifting probes: " + v6Line(o) + " (want stalled, never oscillating)");
+  }
+  // (e) still decreasing at 0.999 per step at the cap
+  {
+    const std::function<double(int)> r = [](int n) { return std::pow(0.999, n); };
+    const V6Out o = runSynthetic(r, mono(r), 3000);
+    rep.expect(o.dec == MonitorDecision::Cap && o.stop == 3000 && o.status == "cap" && o.firstStall == 150,
+               "v6(e) 0.999^n: " + v6Line(o) + " (want cap at 3000)");
+  }
+}
+
+// ---- V7: developed duct flow (G1, both stages) and V8 on its runs ------------------------------------------
+/// f Re of the rectangular duct -a <= y <= a, -b <= z <= b, a <= b (series to i = 399).
+double fReSeries(double a, double b) {
+  const double pi = 3.14159265358979323846;
+  double s = 0.0;
+  for (int i = 1; i <= 399; i += 2) s += std::tanh(i * pi * b / (2.0 * a)) / std::pow(static_cast<double>(i), 5);
+  const double bracket = 1.0 - 192.0 * a / (std::pow(pi, 5) * b) * s;
+  // Q = (4 b a^3 / (3 mu)) G bracket, U = Q / (4 a b), f Re = 2 D_h^2 G / (mu U), D_h = 4 a b / (a + b)
+  const double Dh = 4.0 * a * b / (a + b);
+  const double UoverG = a * a / 3.0 * bracket;  // U mu / G
+  return 2.0 * Dh * Dh / UoverG;
+}
+
+/// Jacobi-preconditioned CG on a small SPD system in the Op7 form (the 2-D Poiseuille problem).
+int64_t pcgSmall(Pool& pool, const Op7& A, const std::vector<double>& b, std::vector<double>& x, double relTol) {
+  const int64_t n = A.n;
+  const std::size_t un = static_cast<std::size_t>(n);
+  x.assign(un, 0.0);
+  std::vector<double> r = b, z(un), p(un), Ap(un);
+  const double bn = norm2Fixed(pool, b.data(), n);
+  if (bn == 0.0) return 0;
+  for (std::size_t i = 0; i < un; ++i) z[i] = r[i] / A.diag[i];
+  p = z;
+  double rz = dotFixed(pool, r.data(), z.data(), n);
+  int64_t it = 0;
+  while (it < 100000) {
+    ++it;
+    applyOp7(pool, A, p.data(), Ap.data());
+    const double alpha = rz / dotFixed(pool, p.data(), Ap.data(), n);
+    for (std::size_t i = 0; i < un; ++i) {
+      x[i] += alpha * p[i];
+      r[i] -= alpha * Ap[i];
+    }
+    if (norm2Fixed(pool, r.data(), n) / bn <= relTol) break;
+    for (std::size_t i = 0; i < un; ++i) z[i] = r[i] / A.diag[i];
+    const double rzNew = dotFixed(pool, r.data(), z.data(), n);
+    const double beta = rzNew / rz;
+    rz = rzNew;
+    for (std::size_t i = 0; i < un; ++i) p[i] = z[i] + beta * p[i];
+  }
+  return it;
+}
+
+struct V7Level {
+  int cpm{0};
+  FlowRun run;
+  int64_t sectionCells{0}, pcg2d{0};
+  double U{0}, G3D{0}, G2D{0}, ratio{0}, profileDev{0}, fRe3D{0}, fRe2D{0}, Dh{0};
+  double fReSeriesValue{0};
+};
+
+V7Level v7Solve(int cpm, const CheckOptions& opt, const std::string& historyPath) {
+  const Props props;
+  const double mdot = 6.832e-5;
+  const Geometry g = buildCase({CaseKind::Bore, cpm});
+  const Mac mac = buildMac(g);
+  PoissonWrapper pw(g, opt.threads);
+  Pool pool(resolveWidth(opt.threads, g.fluidCells()));
+  FlowControls fc;
+  fc.scheme = Scheme::VanLeer;
+  fc.viscRule = true;
+  fc.dtauC = 0.03;
+  TsvWriter hist;
+  if (!historyPath.empty()) hist.open(historyPath, historyHeader());
+  V7Level lv;
+  lv.cpm = cpm;
+  lv.run = runProjection(pool, g, mac, props, mdot, fc, pw, historyPath.empty() ? nullptr : &hist);
+  hist.close();
+  const Flow& fl = lv.run.flow;
+  const double dx = g.dx;
+  // section means at the layers centred nearest x = 40 and 60 mm (ties to the lower layer)
+  const int64_t i40 = 40 * cpm - 1, i60 = 60 * cpm - 1, i50 = 50 * cpm - 1;
+  const auto layerMean = [&](int64_t layer) {
+    std::vector<double> v;
+    for (int64_t P = 0; P < g.fluidCells(); ++P) {
+      int64_t i = 0, j = 0, k = 0;
+      g.ijk(g.cellOf[static_cast<std::size_t>(P)], i, j, k);
+      if (i == layer) v.push_back(fl.p[static_cast<std::size_t>(P)]);
+    }
+    return sumFixed(pool, v.data(), static_cast<int64_t>(v.size())) / static_cast<double>(v.size());
+  };
+  lv.G3D = (layerMean(i40) - layerMean(i60)) / (static_cast<double>(i60 - i40) * dx);
+  // the cross-section at the layer i50 and the 2-D discrete Poiseuille problem on it
+  std::vector<int64_t> secJ, secK;
+  int64_t jmin = INT64_MAX, jmax = INT64_MIN, kmin = INT64_MAX, kmax = INT64_MIN;
+  for (int64_t P = 0; P < g.fluidCells(); ++P) {
+    int64_t i = 0, j = 0, k = 0;
+    g.ijk(g.cellOf[static_cast<std::size_t>(P)], i, j, k);
+    if (i != i50) continue;
+    secJ.push_back(j);
+    secK.push_back(k);
+    jmin = std::min(jmin, j);
+    jmax = std::max(jmax, j);
+    kmin = std::min(kmin, k);
+    kmax = std::max(kmax, k);
+  }
+  const int64_t ns = static_cast<int64_t>(secJ.size());
+  lv.sectionCells = ns;
+  const int64_t wj = jmax - jmin + 1, wk = kmax - kmin + 1;
+  std::vector<int32_t> idx(static_cast<std::size_t>(wj * wk), -1);
+  for (int64_t s = 0; s < ns; ++s)
+    idx[static_cast<std::size_t>((secK[static_cast<std::size_t>(s)] - kmin) * wj + (secJ[static_cast<std::size_t>(s)] - jmin))] =
+        static_cast<int32_t>(s);
+  Op7 A;
+  A.n = ns;
+  A.diag.assign(static_cast<std::size_t>(ns), 0.0);
+  A.off.assign(static_cast<std::size_t>(6 * ns), 0.0);
+  A.nb.assign(static_cast<std::size_t>(6 * ns), -1);
+  for (int64_t s = 0; s < ns; ++s) {
+    const int64_t j = secJ[static_cast<std::size_t>(s)] - jmin, k = secK[static_cast<std::size_t>(s)] - kmin;
+    const int64_t nbJ[4] = {j - 1, j + 1, j, j}, nbK[4] = {k, k, k - 1, k + 1};
+    double d = 0.0;
+    for (int q = 0; q < 4; ++q) {
+      const bool inside = nbJ[q] >= 0 && nbJ[q] < wj && nbK[q] >= 0 && nbK[q] < wk;
+      const int32_t t = inside ? idx[static_cast<std::size_t>(nbK[q] * wj + nbJ[q])] : -1;
+      if (t >= 0) {
+        d += 1.0;
+        A.off[static_cast<std::size_t>(6 * s + q)] = 1.0;
+        A.nb[static_cast<std::size_t>(6 * s + q)] = t;
+      } else {
+        d += 2.0;  // the half-cell ghost u_g = -u_P
+      }
+    }
+    A.diag[static_cast<std::size_t>(s)] = d;
+  }
+  // -mu lap_h u = G with G = 1: (A u)_s = G dx^2 / mu
+  std::vector<double> b(static_cast<std::size_t>(ns), dx * dx / props.mu), u1;
+  lv.pcg2d = pcgSmall(pool, A, b, u1, 1e-14);
+  const double u1mean = sumFixed(pool, u1.data(), ns) / static_cast<double>(ns);
+  lv.U = mdot / (props.rho * static_cast<double>(ns) * dx * dx);
+  lv.G2D = lv.U / u1mean;
+  lv.ratio = lv.G3D / lv.G2D;
+  // the section profile at x = 50 mm (the x-faces of the plane 50 cpm) against the scaled 2-D profile
+  const FaceSpace& F = mac.F[0];
+  double dev = 0.0;
+  int64_t seen = 0;
+  for (int64_t f = 0; f < F.size(); ++f) {
+    if (F.kind[static_cast<std::size_t>(f)] != FaceKind::Interior) continue;
+    int64_t i = 0, j = 0, k = 0;
+    g.ijk(g.cellOf[static_cast<std::size_t>(F.lo[static_cast<std::size_t>(f)])], i, j, k);
+    if (i != i50) continue;
+    const int32_t s = idx[static_cast<std::size_t>((k - kmin) * wj + (j - jmin))];
+    const double u3 = fl.m[0][static_cast<std::size_t>(f)] / (props.rho * dx * dx);
+    dev = std::max(dev, std::fabs(u3 - u1[static_cast<std::size_t>(s)] * lv.G2D));
+    ++seen;
+  }
+  lv.profileDev = seen == ns ? dev / lv.U : std::numeric_limits<double>::infinity();
+  const double a = 0.5 * static_cast<double>(std::min(wj, wk)) * dx, bb = 0.5 * static_cast<double>(std::max(wj, wk)) * dx;
+  lv.Dh = 4.0 * a * bb / (a + bb);
+  lv.fRe3D = 2.0 * lv.Dh * lv.Dh * lv.G3D / (props.mu * lv.U);
+  lv.fRe2D = 2.0 * lv.Dh * lv.Dh * lv.G2D / (props.mu * lv.U);
+  lv.fReSeriesValue = fReSeries(a, bb);
+  return lv;
+}
+
+void checkV7(Reporter& rep, const CheckOptions& opt) {
+  rep.line("== v7 developed duct flow, bore cpm 2, 3, 4, mdot 6.832e-5 kg/s (Re 20), van Leer, visc rule c 0.03");
+  // the series self-check
+  const double sq = fReSeries(1.0, 1.0), half = fReSeries(1.0, 2.0);
+  rep.expect(std::fabs(sq / 56.908 - 1.0) <= 1e-4 && std::fabs(half / 62.192 - 1.0) <= 1e-4,
+             "v7 series f Re: square " + fmt(sq) + " (56.908), aspect 0.5 " + fmt(half) + " (62.192), to 1e-4");
+  std::vector<V7Level> lv;
+  JsonWriter j;
+  j.kv("schema", "e19-alpha-check-v7-1");
+  for (const int cpm : {2, 3, 4}) {
+    const std::string hp = opt.outDir.empty() ? "" : opt.outDir + "/v7-cpm" + std::to_string(cpm) + "-history.tsv";
+    lv.push_back(v7Solve(cpm, opt, hp));
+    const V7Level& l = lv.back();
+    const FlowRun& r = l.run;
+    const std::string tag = "v7 cpm " + fmt(cpm);
+    rep.expect(r.status == "converged",
+               tag + " projection: status " + r.status + ", steps " + fmt(r.steps) + ", dtau " + fmt(r.dtau) +
+                   " s, rMom0 " + fmt(r.rMom0) + ", rMomFinal " + fmt(r.rMomFinal) + ", rContFinal " + fmt(r.rContFinal) +
+                   ", firstStallStep " + fmt(r.firstStallStep));
+    rep.line("INFO " + tag + " iterations: Poisson cold step 0 " + fmt(r.coldStep0) + ", warm mean " + fmt(r.warmMean) +
+             ", warm max " + fmt(r.warmMax) + ", total " + fmt(r.poissonTotal) + "; BiCGStab u/v/w total " +
+             fmt(r.bicg[0].total) + "/" + fmt(r.bicg[1].total) + "/" + fmt(r.bicg[2].total) + ", max " +
+             fmt(r.bicg[0].max) + "/" + fmt(r.bicg[1].max) + "/" + fmt(r.bicg[2].max) + "; momFloorMargin " +
+             fmt(r.momFloorMargin));
+    rep.expect(std::fabs(l.ratio - 1.0) <= 1e-3,
+               tag + " stage 1: G3D " + fmt(l.G3D) + " Pa/m, G2D " + fmt(l.G2D) + " Pa/m (2-D PCG " + fmt(l.pcg2d) +
+                   " iterations, " + fmt(l.sectionCells) + " section cells), |G3D/G2D - 1| = " + fmt(std::fabs(l.ratio - 1.0)) +
+                   " (<= 1e-3)");
+    rep.expect(l.profileDev <= 1e-3, tag + " stage 1: profile at x = 50 mm, max |u3D - u2D| / U = " + fmt(l.profileDev) +
+                                         " (<= 1e-3), U " + fmt(l.U) + " m/s");
+    rep.line("INFO " + tag + " f Re 3-D " + fmt(l.fRe3D) + " (" + fmt(100.0 * (l.fRe3D / 56.908 - 1.0)) +
+             " %), 2-D discrete " + fmt(l.fRe2D) + " (" + fmt(100.0 * (l.fRe2D / 56.908 - 1.0)) + " %), D_h " + fmt(l.Dh));
+    // V8 on this run
+    bool imb = true;
+    for (const double v : r.massImbalanceRel) imb = imb && v <= 1e-10;
+    rep.expect(r.telescopeMaxRel <= 1e-12, tag + " v8 telescoping identity, max over steps and bores " +
+                                               fmt(r.telescopeMaxRel) + " mdot_b (<= 1e-12)");
+    rep.expect(r.status == "converged" && imb && r.rContFinal <= 1e-9,
+               tag + " v8 at convergence: |in - out| / mdot_b " + fmtArray(r.massImbalanceRel) +
+                   " (<= 1e-10), max |div| / mdot_b " + fmt(r.rContFinal) + " (<= 1e-9)");
+    rep.expect(r.mMatrix.interior == 0, tag + " v8 momentum rows after step 0: " + violationsLine(r.mMatrix) +
+                                            ", outlet backflow faces " + fmt(r.outletBackflowFaces));
+  }
+  // stage 2: Richardson 8/16 and the observed order
+  const double f8 = lv[0].fRe3D, f12 = lv[1].fRe3D, f16 = lv[2].fRe3D;
+  const double rich = (4.0 * f16 - f8) / 3.0;
+  rep.expect(std::fabs(rich / 56.908 - 1.0) <= 5e-3, "v7 stage 2: Richardson (4 f16 - f8) / 3 = " + fmt(rich) + " (" +
+                                                         fmt(100.0 * (rich / 56.908 - 1.0)) + " % of 56.908, within 0.5 %)");
+  // observed order: (f8 - f12) / (f12 - f16) = (1 - (2/3)^p) / ((2/3)^p - (1/2)^p), by bisection
+  const double target = (f8 - f12) / (f12 - f16);
+  const auto ratioOf = [](double p) {
+    const double a = std::pow(2.0 / 3.0, p), b = std::pow(0.5, p);
+    return (1.0 - a) / (a - b);
+  };
+  double lo = 0.25, hi = 6.0, p = -1.0;
+  if ((ratioOf(lo) - target) * (ratioOf(hi) - target) < 0.0) {
+    for (int it = 0; it < 200; ++it) {
+      const double mid = 0.5 * (lo + hi);
+      if ((ratioOf(lo) - target) * (ratioOf(mid) - target) <= 0.0) hi = mid;
+      else lo = mid;
+    }
+    p = 0.5 * (lo + hi);
+  }
+  rep.line("INFO v7 stage 2: observed order of f Re from 8, 12, 16 cells = " + fmt(p) +
+           " (reported; expected about 1.83, G1's band 1.8 to 2.2)");
+  if (!opt.outDir.empty()) {
+    std::vector<double> G3, G2, rat, dev, f3, f2;
+    std::vector<int64_t> steps, cold, warmTot, bu, bv, bw;
+    std::vector<double> margin;
+    for (const V7Level& l : lv) {
+      G3.push_back(l.G3D);
+      G2.push_back(l.G2D);
+      rat.push_back(l.ratio);
+      dev.push_back(l.profileDev);
+      f3.push_back(l.fRe3D);
+      f2.push_back(l.fRe2D);
+      steps.push_back(l.run.steps);
+      cold.push_back(l.run.coldStep0);
+      warmTot.push_back(l.run.warmTotal);
+      bu.push_back(l.run.bicg[0].total);
+      bv.push_back(l.run.bicg[1].total);
+      bw.push_back(l.run.bicg[2].total);
+      margin.push_back(l.run.momFloorMargin);
+    }
+    j.kvArray("cpm", std::vector<int>{2, 3, 4});
+    j.kvArray("steps", steps);
+    j.kvArray("G3D", G3);
+    j.kvArray("G2D", G2);
+    j.kvArray("G3DoverG2D", rat);
+    j.kvArray("profileDevOverU", dev);
+    j.kvArray("fRe3D", f3);
+    j.kvArray("fRe2D", f2);
+    j.kv("richardson816", rich);
+    j.kvArray("poissonColdStep0", cold);
+    j.kvArray("poissonWarmTotal", warmTot);
+    j.kvArray("bicgU", bu);
+    j.kvArray("bicgV", bv);
+    j.kvArray("bicgW", bw);
+    j.kvArray("momFloorMargin", margin);
+    writeFile(opt.outDir + "/v7.json", j.finish());
+  }
+}
+
+// ---- mom: the other conditions of build step B7 ------------------------------------------------------
 void checkMom(Reporter& rep, const CheckOptions& opt) {
   rep.line("== mom momentum assembly on the plates (B7): M-matrix rows on the step-0 field, zero field");
   const Props props;
@@ -1009,6 +1396,8 @@ const std::vector<CheckEntry>& registry() {
       {"v5", checkV5},
       {"v12", checkV12},
       {"mom", checkMom},
+      {"v6", checkV6},
+      {"v7", checkV7},
   };
   return r;
 }

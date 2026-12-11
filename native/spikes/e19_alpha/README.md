@@ -65,6 +65,20 @@ truncation where `\partial^2 u_t/\partial n^2 \neq 0`, and the inflow convection
 resulting error through the box; the axial outflow fold sets the zero gradient `\Delta x/2` inside
 the outflow plane. The check is left as written; the diagnosis is with the lead.
 
+`v6` feeds the steadiness monitor of plan 2.10 (the lead's ruling 17: the window flag is recorded and
+never stops a run; the run stops on convergence, on the plateau rule or at the cap; the status is
+classified afterwards) with synthetic sequences. Two named deviations: case (b), `0.995^n`, runs with
+a cap of 4,000, because it first reaches `10^{-8}` at step 3,675, after the default cap of 3,000;
+cases (c) and (d) expect the plateau stop where the rule itself puts it (step 400: the window
+minima of the sampled `1 + 0.1\sin(0.3n)` keep decreasing slightly until the window ending at
+step 300), not "two windows after the plateau starts" at step 121.
+
+`v7` runs the projection on `bore` at cpm 2, 3 and 4 at `\dot m = 6.832\times10^{-5}` kg/s
+(`Re = 20`), van Leer, `\Delta\tau` by the `visc` rule with `c = 0.03` (0.56 s), and checks G1's two
+stages against the 2-D discrete Poiseuille problem and the series; V8 is checked on its three runs.
+With `--out` it writes `v7.json` and one `history.tsv` per grid. cpm 4 has 921,600 total cells
+(repeat set, label V47c4).
+
 Run outputs never go into the repository; they go under the E19 scratch folder
 (`e19-scratch/alpha/runs/<series>/<label>/`).
 
