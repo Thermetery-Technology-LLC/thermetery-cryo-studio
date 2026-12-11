@@ -4,8 +4,9 @@
 // Signed-winding ray-crossing rasterizer over a uniform grid. Verbatim-carry (module golden
 // gates bit-exact on the integer grid + solidCount): gridDim ceil-with-epsilon, JITTERS list +
 // JITTER_Y_FACTOR 0.7548776662466927, signed-winding crossing intervals, zEps collapse. The
-// default caps are NOT carried: since the E19 cap amendment (docs/PLAN-v2.md, 2026-12-08) the
-// native defaults are MAX_TOTAL_CELLS and MAX_SOLID_CELLS below; the frozen web keeps 2.5M / 600k.
+// default caps are NOT carried: since E19 no-cap (2026-12-11) a grid with no cap key is limited
+// only by MAX_STRUCTURAL_CELLS below (the defaults of 10M total / 5M solid were removed); the
+// frozen web keeps 2.5M / 600k.
 //
 // The POST-voxelization geometry (classifyVoids / collectBoundaryFaces / findLoadedCells) is
 // NOT here — it is reused from cryo_conduction (faces.cpp), already golden-gated against this
@@ -23,13 +24,11 @@
 
 namespace cryo::plate {
 
-inline constexpr int64_t MAX_TOTAL_CELLS = 10'000'000;
 /// D-V4-2 STRUCTURAL ceiling on total cells — the largest maxTotalCells override the engine honors
 /// (both engines, identically). Correctness (not memory) limit: the linear cell index must stay a
 /// signed 32-bit int (the web fdm.ts Int32Array workspaces + the native int index paths), so a cap
 /// above 2^31−1 is REFUSED (GRID_CAP_UNSUPPORTED). Mirror of src/engine/plate/voxelize.ts.
 inline constexpr int64_t MAX_STRUCTURAL_CELLS = 2'147'483'647;
-inline constexpr int64_t MAX_SOLID_CELLS = 5'000'000;
 
 struct VoxelGridEstimate {
   int64_t nx{0};
@@ -59,9 +58,9 @@ struct VoxelizeOutcome {
 };
 
 /// Voxelize a triangle soup at the given uniform edge length (m). Enforces the cell caps
-/// (over-cap ⇒ ok=false with the same error text the TS emits). D-V4-2: `maxTotalCells` overrides
-/// the total-cell cap (nullopt ⇒ MAX_TOTAL_CELLS, byte-identical); D-V4-7: `maxSolidCells` overrides
-/// the solid-cell (solver-unknown) cap (nullopt ⇒ MAX_SOLID_CELLS, byte-identical). A cap above
+/// (over-cap ⇒ ok=false with the same error text the TS emits). D-V4-2: `maxTotalCells` caps the
+/// total cells (nullopt ⇒ MAX_STRUCTURAL_CELLS, no cap below the ceiling); D-V4-7: `maxSolidCells`
+/// caps the solid (solver-unknown) cells (nullopt ⇒ MAX_STRUCTURAL_CELLS). A cap above
 /// MAX_STRUCTURAL_CELLS is refused (GRID_CAP_UNSUPPORTED). Mirror of the TS
 /// voxelize(mesh, voxelSize, maxTotalCells?, maxSolidCells?).
 VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,

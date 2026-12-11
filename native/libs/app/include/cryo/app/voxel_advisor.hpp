@@ -22,8 +22,8 @@
 // only when recommendedDx < input.voxelSize (the grid is too COARSE for what was authored — the
 // owner's case); a finer grid than the data needs is never nagged about.
 //
-// Layering: this header names no cryo_plate type. The cell caps (MAX_TOTAL_CELLS /
-// MAX_SOLID_CELLS, voxelize.hpp:25,31) and the grid-shape rule (voxelGridEstimate) resolve in
+// Layering: this header names no cryo_plate type. The cell caps (the design's keys, else
+// MAX_STRUCTURAL_CELLS, voxelize.hpp) and the grid-shape rule (voxelGridEstimate) resolve in
 // voxel_advisor.cpp, which sees cryo_plate through cryo_app's PRIVATE link — the exact
 // gridCellCapNote idiom (plate_panel_model.hpp). The resolved caps come BACK in the result so a
 // caller (and the ctest) can read them without inheriting that include path.
@@ -66,14 +66,15 @@ struct VoxelSizeRecommendation {
   /// BOUND on the solid count, the same convention gridCellCapNote's soft "may exceed" branch
   /// uses (plate_panel_model.cpp:113-119) — plus the slab/body cells the augmentation fills.
   int64_t projectedSolidCells{0};
-  /// projectedTotalCells > activeTotalCap || projectedSolidCells > activeSolidCap.
+  /// A projection over a cap the design carries (maxTotalCells / maxSolidCells). E19 no-cap: an
+  /// absent key is never exceeded.
   bool exceedsCaps{false};
   VoxelCapToRaise capToRaise{VoxelCapToRaise::None};
   /// BY HOW MUCH, in cells. 0 when that cap is not crossed (D-E14-24: raising a cap is offered
   /// as an explicit second choice, never done quietly, so the offer has to state the number).
   int64_t totalCellsOverCap{0};
   int64_t solidCellsOverCap{0};
-  /// The caps actually in force: the input's overrides, else MAX_TOTAL_CELLS / MAX_SOLID_CELLS.
+  /// The caps actually in force: the input's keys, else MAX_STRUCTURAL_CELLS (E19 no-cap).
   int64_t activeTotalCap{0};
   int64_t activeSolidCap{0};
 };

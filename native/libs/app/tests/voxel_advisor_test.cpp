@@ -29,12 +29,11 @@ using cryo::testing::exitCode;
 
 namespace {
 
-// ---- The cap constants (voxelize.hpp:25,31), pinned as literals rather than included:
-// cryo_plate is a PRIVATE dependency of cryo_app, so its headers do not reach this test. The
-// advisor reports the caps it actually resolved, so these assertions are still a functional tie
-// to the engine constants — changing MAX_TOTAL_CELLS / MAX_SOLID_CELLS fails this test.
-constexpr int64_t kMaxTotalCells = 10'000'000;
-constexpr int64_t kMaxSolidCells = 5'000'000;
+// ---- The structural ceiling (MAX_STRUCTURAL_CELLS, voxelize.hpp), pinned as a literal rather
+// than included: cryo_plate is a PRIVATE dependency of cryo_app, so its headers do not reach this
+// test. E19 no-cap: there is no default cap, so an absent key resolves to this ceiling; the advisor
+// reports the caps it actually resolved, so a default reintroduced in the advisor fails this test.
+constexpr int64_t kMaxStructuralCells = 2'147'483'647;
 
 /// The 60 x 60 x 8 mm sample plate's bbox, meters.
 MeshBoundsPair samplePlateBounds() {
@@ -130,8 +129,46 @@ int main() {
     check(!r.exceedsCaps, "(1) 456,000 solid / 495,000 total clears both default caps");
     check(r.capToRaise == VoxelCapToRaise::None, "(1) no cap to raise");
     check(r.totalCellsOverCap == 0 && r.solidCellsOverCap == 0, "(1) over-cap amounts are 0");
-    check(r.activeTotalCap == kMaxTotalCells, "(1) activeTotalCap == MAX_TOTAL_CELLS");
-    check(r.activeSolidCap == kMaxSolidCells, "(1) activeSolidCap == MAX_SOLID_CELLS");
+    check(r.activeTotalCap == kMaxStructuralCells,
+          "(1) activeTotalCap == MAX_STRUCTURAL_CELLS with no key (E19 no-cap)");
+    check(r.activeSolidCap == kMaxStructuralCells,
+          "(1) activeSolidCap == MAX_STRUCTURAL_CELLS with no key (E19 no-cap)");
+  }
+  {
+    // (1b) E19 no-cap: the same body on a 200 x 200 x 160 mm bounding box projects about 100M
+    // cells at 0.4 mm. With no key there is no cap to cross.
+    cryo::PlateSimInput in = baseInput(1e-3);
+    in.sourceBodies.push_back(body("gpu-1", 0.020, 0.015, 0.016, 0.030, 0.0008, 100.0));
+    const MeshBoundsPair huge{std::array<double, 3>{0.0, 0.0, 0.0},
+                              std::array<double, 3>{0.2, 0.2, 0.16}};
+    const VoxelSizeRecommendation r = recommendVoxelSize(in, huge);
+    check(r.hasRecommendation && exactly(r.recommendedDx, 4e-4),
+          "(1b) the 0.8 mm body still recommends 0.4 mm");
+    check(r.projectedTotalCells >= 100'000'000 && r.projectedSolidCells >= 100'000'000,
+          "(1b) the projection is at least 100M cells",
+          std::to_string(r.projectedTotalCells) + " total, " +
+              std::to_string(r.projectedSolidCells) + " solid");
+    check(!r.exceedsCaps && r.capToRaise == VoxelCapToRaise::None &&
+              r.totalCellsOverCap == 0 && r.solidCellsOverCap == 0,
+          "(1b) no key: a 100M-cell projection crosses no cap");
+    check(r.activeTotalCap == kMaxStructuralCells && r.activeSolidCap == kMaxStructuralCells,
+          "(1b) no key: the active caps are the structural ceiling");
+  }
+  {
+    // (1c) E19 no-cap: a projection that saturates past the structural ceiling (a 2 m cube at
+    // 0.4 mm) still crosses no cap with no key; the solver's own limit is not a cap the advisor
+    // offers to raise.
+    cryo::PlateSimInput in = baseInput(1e-3);
+    in.sourceBodies.push_back(body("gpu-1", 0.020, 0.015, 0.016, 0.030, 0.0008, 100.0));
+    const MeshBoundsPair cube{std::array<double, 3>{0.0, 0.0, 0.0},
+                              std::array<double, 3>{2.0, 2.0, 2.0}};
+    const VoxelSizeRecommendation r = recommendVoxelSize(in, cube);
+    check(r.projectedTotalCells == kMaxStructuralCells + 1,
+          "(1c) the projection saturates past the structural ceiling",
+          std::to_string(r.projectedTotalCells));
+    check(!r.exceedsCaps && r.capToRaise == VoxelCapToRaise::None &&
+              r.totalCellsOverCap == 0 && r.solidCellsOverCap == 0,
+          "(1c) no key: a saturated projection crosses no cap");
   }
 
   // ==========================================================================================
@@ -257,8 +294,8 @@ int main() {
     check(exactly(r.recommendedDx, 0.0), "(5c) recommendedDx == 0");
     check(r.reason.empty() && r.limitingFeature.empty(), "(5c) no strings");
     check(r.projectedTotalCells == 0 && r.projectedSolidCells == 0, "(5c) no projection");
-    check(r.activeTotalCap == kMaxTotalCells && r.activeSolidCap == kMaxSolidCells,
-          "(5c) the caps are still reported");
+    check(r.activeTotalCap == kMaxStructuralCells && r.activeSolidCap == kMaxStructuralCells,
+          "(5c) the caps are still reported (the structural ceiling with no key)");
   }
   {
     // A non-positive voxel size cannot be "too coarse" — the panel already warns about it.

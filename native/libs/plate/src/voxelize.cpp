@@ -358,9 +358,9 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
     out.warnings = std::move(warnings);
     return out;
   }
-  // D-V4-2: effective total-cell cap (nullopt ⇒ MAX_TOTAL_CELLS, byte-identical). Refuse a cap above
+  // D-V4-2: effective total-cell cap (nullopt ⇒ MAX_STRUCTURAL_CELLS, E19 no-cap). Refuse a cap above
   // the structural ceiling — index arithmetic would overflow (mirror of the TS voxelize).
-  const int64_t cap = maxTotalCells.value_or(MAX_TOTAL_CELLS);
+  const int64_t cap = maxTotalCells.value_or(MAX_STRUCTURAL_CELLS);
   if (cap > MAX_STRUCTURAL_CELLS) {
     warnings.push_back(
         {"GRID_CAP_UNSUPPORTED", cryo::WarningSeverity::Critical, "Grid cell cap exceeds structural limit"});
@@ -370,10 +370,10 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
     out.warnings = std::move(warnings);
     return out;
   }
-  // D-V4-7: effective solid-cell cap (nullopt ⇒ MAX_SOLID_CELLS, byte-identical). Refuse a cap above
+  // D-V4-7: effective solid-cell cap (nullopt ⇒ MAX_STRUCTURAL_CELLS, E19 no-cap). Refuse a cap above
   // the structural ceiling identically to maxTotalCells — the EXISTING GRID_CAP_UNSUPPORTED code
   // (mirror of the TS voxelize; the message names the solid cap it rejected, code-only for parity).
-  const int64_t solidCap = maxSolidCells.value_or(MAX_SOLID_CELLS);
+  const int64_t solidCap = maxSolidCells.value_or(MAX_STRUCTURAL_CELLS);
   if (solidCap > MAX_STRUCTURAL_CELLS) {
     warnings.push_back(
         {"GRID_CAP_UNSUPPORTED", cryo::WarningSeverity::Critical, "Solid cell cap exceeds structural limit"});
@@ -426,7 +426,7 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
   if (parityColumns > 0) {
     warnings.push_back({"MESH_PARITY", cryo::WarningSeverity::Warning, "mesh may not be watertight"});
   }
-  // D-V4-7: gate on the EFFECTIVE solid cap (absent ⇒ MAX_SOLID_CELLS, byte-identical).
+  // D-V4-7: gate on the EFFECTIVE solid cap (absent ⇒ MAX_STRUCTURAL_CELLS, E19 no-cap).
   if (solidCount > solidCap) {
     warnings.push_back({"TOO_MANY_SOLID_CELLS", cryo::WarningSeverity::Critical, "Too many solid voxels"});
     VoxelizeOutcome out;
@@ -518,7 +518,7 @@ AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec&
   const int64_t nz2 = nz + addedLayers;
   const int64_t nxny = nx * ny;
   if (boundedGridProduct(nx, ny, nz2) >
-      std::min(maxTotalCells.value_or(MAX_TOTAL_CELLS), MAX_STRUCTURAL_CELLS)) {
+      std::min(maxTotalCells.value_or(MAX_STRUCTURAL_CELLS), MAX_STRUCTURAL_CELLS)) {
     out.capExceeded = true;
     return out;
   }
@@ -555,7 +555,7 @@ AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec&
   out.grid.solid = std::move(solid2);
   out.addedLayers = addedLayers;
   out.capExceeded = std::count(out.grid.solid.begin(), out.grid.solid.end(), uint8_t{1}) >
-                    maxSolidCells.value_or(MAX_SOLID_CELLS);
+                    maxSolidCells.value_or(MAX_STRUCTURAL_CELLS);
   return out;
 }
 
@@ -637,7 +637,7 @@ BodyAugmentation augmentComponentBodies(
   }
   const int64_t nz = static_cast<int64_t>(grid.nz) + below + above;
   const int64_t total = boundedGridProduct(nx, ny, nz);
-  if (total > std::min(maxTotalCells.value_or(MAX_TOTAL_CELLS), MAX_STRUCTURAL_CELLS)) {
+  if (total > std::min(maxTotalCells.value_or(MAX_STRUCTURAL_CELLS), MAX_STRUCTURAL_CELLS)) {
     out.capExceeded = true;
     return out;
   }
@@ -759,7 +759,7 @@ BodyAugmentation augmentComponentBodies(
                                           bounds[b].max[2] - out.grid.origin[2]};
   }
   const int64_t solidCount = std::count(out.grid.solid.begin(), out.grid.solid.end(), uint8_t{1});
-  out.capExceeded = solidCount > maxSolidCells.value_or(MAX_SOLID_CELLS);
+  out.capExceeded = solidCount > maxSolidCells.value_or(MAX_STRUCTURAL_CELLS);
   return out;
 }
 
@@ -793,7 +793,7 @@ BodyAugmentation augmentGridForBodies(
   }
   const int64_t nz2 = nz + addedLayers;
   if (boundedGridProduct(nx, ny, nz2) >
-                     std::min(maxTotalCells.value_or(MAX_TOTAL_CELLS), MAX_STRUCTURAL_CELLS)) {
+                     std::min(maxTotalCells.value_or(MAX_STRUCTURAL_CELLS), MAX_STRUCTURAL_CELLS)) {
     out.capExceeded = true;
     return out;
   }
@@ -889,7 +889,7 @@ BodyAugmentation augmentGridForBodies(
   out.grid.solid = std::move(solid2);
   out.addedLayers = addedLayers;
   out.capExceeded = std::count(out.grid.solid.begin(), out.grid.solid.end(), uint8_t{1}) >
-                    maxSolidCells.value_or(MAX_SOLID_CELLS);
+                    maxSolidCells.value_or(MAX_STRUCTURAL_CELLS);
   return out;
 }
 

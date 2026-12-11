@@ -711,6 +711,31 @@ void testUniformWarningText() {
       std::printf("gap 0.02 mm in a 100 mm plate @1 mm: %s\n", w.message.c_str());
     }
   }
+  // E19 no-cap: with no key there is no default cap. A 0.2 mm gap across a 100 x 100 x 5 mm plate
+  // wants 0.1 mm cells, 50,000,000 in all: past the removed 10,000,000 default and under the
+  // structural limit, so the line names no cap and no limit.
+  {
+    const double L = 100 * kMm, H = 5 * kMm, g0 = 49.9 * kMm, g1 = 50.1 * kMm;
+    Soup gs = boxSoup({0, 0, 0}, {g0, L, H});
+    const Soup upper = boxSoup({g1, 0, 0}, {L, L, H});
+    gs.v.insert(gs.v.end(), upper.v.begin(), upper.v.end());
+    const cryo::TriangleMesh gapMesh = gs.mesh();
+    const ThinFeatureMeasurement mg = cryo::plate::measureThinFeatures(gapMesh);
+    const auto gapVox = cryo::plate::voxelize(gapMesh, 1 * kMm);
+    ct::check(gapVox.ok, "no cap: the 1 mm grid voxelizes");
+    const auto gapWarnings = uniformThinFeatureWarnings(plateInput(gapMesh, 1 * kMm), mg,
+                                                        cryo::plate::classifyThinFeatures(mg, gapVox.grid));
+    const cryo::plate::VoxelGridEstimate est = cryo::plate::voxelGridEstimate({L, L, H}, 0.1 * kMm);
+    ct::check(est.total > 10'000'000 && est.total <= cryo::plate::MAX_STRUCTURAL_CELLS,
+              "no cap: the 0.1 mm grid is past 10M cells and under the structural limit",
+              std::to_string(est.total));
+    ct::check(gapWarnings.size() == 1, "no cap: a 0.2 mm gap in a 100 mm plate warns once at 1 mm");
+    for (const cryo::SimWarning& w : gapWarnings) {
+      ct::check(has(w.message, "0.1 mm"), "no cap: the line recommends 0.1 mm", w.message);
+      ct::check(!has(w.message, "cap") && !has(w.message, "grid cells"),
+                "no cap: with no key the line names no cap and no cell count", w.message);
+    }
+  }
   // The default cap admits the 0.2 mm grid: no cap clause.
   const auto plain = uniformThinFeatureWarnings(plateInput(fin, 1 * kMm), m,
                                                 cryo::plate::classifyThinFeatures(m, vox.grid));

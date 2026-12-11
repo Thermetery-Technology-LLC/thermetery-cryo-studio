@@ -157,16 +157,6 @@ std::optional<std::string> gridCellCapNote(double count, int64_t cap, int64_t so
   return std::nullopt;
 }
 
-// D-V4-2/D-V4-7: the default-cap overloads resolve MAX_TOTAL_CELLS / MAX_SOLID_CELLS here (this TU
-// includes voxelize.hpp; the header deliberately does not).
-std::optional<std::string> gridCellCapNote(double count, int64_t cap) {
-  return gridCellCapNote(count, cap, cryo::plate::MAX_SOLID_CELLS);
-}
-
-std::optional<std::string> gridCellCapNote(double count) {
-  return gridCellCapNote(count, cryo::plate::MAX_TOTAL_CELLS, cryo::plate::MAX_SOLID_CELLS);
-}
-
 double fromGs(double gramsPerSecond) { return gramsPerSecond / 1e3; }
 
 // E5β responsive row packing — see plate_panel_model.hpp for the clipping rationale.

@@ -15,7 +15,7 @@
 #include "cryo/app/units.hpp"
 #include "cryo/plate/stl.hpp"       // meshBounds (cryo_app PRIVATE-links cryo_plate)
 #include "cryo/plate/thin_features.hpp"  // floorToTwoSigFigs (E18/2C: the shared resolution rule)
-#include "cryo/plate/voxelize.hpp"  // MAX_TOTAL_CELLS / MAX_SOLID_CELLS / voxelGridEstimate
+#include "cryo/plate/voxelize.hpp"  // MAX_STRUCTURAL_CELLS / voxelGridEstimate
 
 namespace cryo::app {
 namespace {
@@ -122,8 +122,10 @@ VoxelSizeRecommendation recommendVoxelSize(const cryo::PlateSimInput& input,
     const std::optional<MeshBoundsPair>& bounds,
     const std::vector<std::optional<MeshBoundsPair>>* componentBoundsOverride) {
   VoxelSizeRecommendation out;
-  out.activeTotalCap = input.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS);
-  out.activeSolidCap = input.maxSolidCells.value_or(cryo::plate::MAX_SOLID_CELLS);
+  // E19 no-cap: no default cap. An absent key reads as the structural ceiling, and the over-cap
+  // flags below are computed only for a key the design carries.
+  out.activeTotalCap = input.maxTotalCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS);
+  out.activeSolidCap = input.maxSolidCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS);
 
   // ---- 1. The smallest authored feature, in authoring order ----
   Candidate best;
@@ -222,9 +224,9 @@ VoxelSizeRecommendation recommendVoxelSize(const cryo::PlateSimInput& input,
     // gridCellCapNote convention. Bodies/slab add cells that ARE solid by construction.
     out.projectedSolidCells = addSat(est.total, addedSolid);
 
-    if (out.projectedTotalCells > out.activeTotalCap)
+    if (input.maxTotalCells && out.projectedTotalCells > out.activeTotalCap)
       out.totalCellsOverCap = out.projectedTotalCells - out.activeTotalCap;
-    if (out.projectedSolidCells > out.activeSolidCap)
+    if (input.maxSolidCells && out.projectedSolidCells > out.activeSolidCap)
       out.solidCellsOverCap = out.projectedSolidCells - out.activeSolidCap;
     out.exceedsCaps = out.totalCellsOverCap > 0 || out.solidCellsOverCap > 0;
     out.capToRaise = out.totalCellsOverCap > 0

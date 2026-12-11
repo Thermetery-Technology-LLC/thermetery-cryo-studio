@@ -27,7 +27,7 @@
 #include "cryo/app/plate_geometry.hpp"
 #include "cryo/app/plate_material.hpp"
 #include "cryo/app/units.hpp"
-#include "cryo/plate/voxelize.hpp"  // D-V4-2: MAX_TOTAL_CELLS / MAX_STRUCTURAL_CELLS (app links cryo_plate)
+#include "cryo/plate/voxelize.hpp"  // D-V4-2: MAX_STRUCTURAL_CELLS (app links cryo_plate)
 #include "cryo/types.hpp"
 #include "port_placement_model.hpp"  // E18 2B.5: the port check, PortEnd, the lock tooltip
 
@@ -1157,10 +1157,10 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     if (const std::optional<double> cellEstimate =
             estimateGridCells(plate.meshBounds, plate.voxelSize)) {
       std::string note = "grid ≈ " + formatGridCells(*cellEstimate) + " cells";
-      // D-V4-2/D-V4-7: the note reflects the ACTIVE caps (overrides or the voxelize.hpp defaults).
+      // D-V4-2/D-V4-7: the note reflects the ACTIVE caps (the design's keys; E19 no-cap: else none).
       if (const std::optional<std::string> cap = gridCellCapNote(
-              *cellEstimate, plate.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS),
-              plate.maxSolidCells.value_or(cryo::plate::MAX_SOLID_CELLS)))
+              *cellEstimate, plate.maxTotalCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS),
+              plate.maxSolidCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS)))
         note += *cap;
       hintText(note);
     }
@@ -1198,7 +1198,7 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   // ---- Grid cell cap (D-V4-2, mirror of ControlsPanel.tsx) ----
   {
     mutedText("Grid cell cap");
-    const int64_t activeCellCap = plate.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS);
+    const int64_t activeCellCap = plate.maxTotalCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS);
     // The NATIVE field clamps only at the STRUCTURAL ceiling — deliberately higher than the web
     // field's 8M clamp (the recorded same-field-different-clamp divergence). Floor on commit.
     if (auto v = plateNumberField(ui, "Grid cell cap", static_cast<double>(activeCellCap), 0, 1.0,
@@ -1217,7 +1217,7 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   // ---- Solid cell cap (D-V4-7, mirror of ControlsPanel.tsx) ----
   {
     mutedText("Solid cell cap");
-    const int64_t activeSolidCap = plate.maxSolidCells.value_or(cryo::plate::MAX_SOLID_CELLS);
+    const int64_t activeSolidCap = plate.maxSolidCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS);
     // The NATIVE field clamps only at the STRUCTURAL ceiling — deliberately higher than the web
     // field's 2M clamp (the recorded same-field-different-clamp divergence). Floor on commit.
     if (auto v = plateNumberField(ui, "Solid cell cap", static_cast<double>(activeSolidCap), 0, 1.0,

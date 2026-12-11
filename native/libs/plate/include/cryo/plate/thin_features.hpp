@@ -231,7 +231,7 @@ std::vector<ThinFeatureGroup> classifyThinFeatureProbes(const ThinFeatureMeasure
 /// skipped, else at most one THIN_FEATURE_LOST and one THIN_FEATURE_UNRESOLVED (Warning), each
 /// describing the thinnest group of its kind of outcome and counting the others. When the
 /// recommended voxel size would build a grid over the total cell cap (input.maxTotalCells, else
-/// MAX_TOTAL_CELLS; voxelGridEstimate over the mesh bounding box), the text says so, naming the
+/// MAX_STRUCTURAL_CELLS; voxelGridEstimate over the mesh bounding box), the text says so, naming the
 /// cell count and the cap, or, past MAX_STRUCTURAL_CELLS, only that the solver cannot build that
 /// grid; it then offers Adaptive only when adaptivePlateCapabilityIssue(input) is null. Only the
 /// total cap is checked: the solid-cell cap and IHS or body augmentation would need a voxelization

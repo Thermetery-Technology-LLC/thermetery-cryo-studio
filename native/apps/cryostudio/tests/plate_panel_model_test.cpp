@@ -14,7 +14,7 @@
 #include "cryo/coolant_table.hpp"  // E15: coolantLibrary() — the bath-parity default-label pin
 #include "cryo/plate/cold_plate_generator.hpp"  // E18 2A.4: test 7
 #include "cryo/plate/contact_materials.hpp"
-#include "cryo/plate/voxelize.hpp"  // E17 1D.9: MAX_TOTAL_CELLS / MAX_SOLID_CELLS, the active caps
+#include "cryo/plate/voxelize.hpp"  // E17 1D.9: MAX_STRUCTURAL_CELLS, the active caps with no key
 
 #include <nlohmann/json.hpp>
 #include "ui/platelab/plate_lab_view_model.hpp"
@@ -117,20 +117,23 @@ int main() {
   check(estimateGridCells(bounds, 0.001) == std::optional<double>(6000.0) &&
             formatGridCells(6000.0) == "6 k" && fromGs(5.0) == 0.005,
         "grid and display-unit helpers are pinned");
-  check(!gridCellCapNote(5'000'000).has_value() &&
-            gridCellCapNote(5'000'001) ==
-                std::optional<std::string>(" — may exceed the solid-cell solver cap") &&
-            gridCellCapNote(10'000'001) ==
+  // E19 no-cap: with no key the caller passes the structural ceiling for both caps, so no note at
+  // 12M or 6e8 cells; only a grid past the ceiling gets the total note.
+  {
+    constexpr int64_t kStructural = cryo::plate::MAX_STRUCTURAL_CELLS;
+    check(!gridCellCapNote(12'000'000, kStructural, kStructural).has_value() &&
+              !gridCellCapNote(6e8, kStructural, kStructural).has_value() &&
+              gridCellCapNote(static_cast<double>(kStructural) + 1.0, kStructural, kStructural) ==
+                  std::optional<std::string>(" — exceeds the total-grid solver cap"),
+          "grid cap notes: no key means no note below the structural ceiling");
+  }
+  // D-V4-2: an explicit total cap moves the total-grid threshold.
+  check(!gridCellCapNote(10'000'001, 12'000'000, cryo::plate::MAX_STRUCTURAL_CELLS).has_value() &&
+            gridCellCapNote(12'000'001, 12'000'000, cryo::plate::MAX_STRUCTURAL_CELLS) ==
                 std::optional<std::string>(" — exceeds the total-grid solver cap"),
-        "grid cap notes use the solver's real limits");
-  // D-V4-2: a RAISED cap moves the total-grid threshold; the solid-cell note still fires below it.
-  check(gridCellCapNote(10'000'001, 12'000'000) ==
-                std::optional<std::string>(" — may exceed the solid-cell solver cap") &&
-            gridCellCapNote(12'000'001, 12'000'000) ==
-                std::optional<std::string>(" — exceeds the total-grid solver cap"),
-        "grid cap note honors a raised cap (mirror of platePanelModel.test.ts)");
+        "grid cap note honors an explicit total cap (mirror of platePanelModel.test.ts)");
   // D-V4-7 (review MINOR-1): the solid branch tracks the ACTIVE solid cap — a raised cap does not
-  // over-warn, a lowered cap fires below the MAX_SOLID_CELLS default, and a total breach still wins.
+  // over-warn, a lowered cap fires below the grid, and a total breach still wins.
   check(!gridCellCapNote(700'000, 2'500'000, 2'000'000).has_value() &&
             gridCellCapNote(500'000, 2'500'000, 100'000) ==
                 std::optional<std::string>(" — may exceed the solid-cell solver cap") &&
@@ -1715,8 +1718,8 @@ int main() {
       parallelSeen = parallelSeen || t->id == "cold-plate-parallel";
       serpentineSeen = serpentineSeen || t->id == "cold-plate-serpentine";
       const std::optional<double> estimate = estimateGridCells(plate.meshBounds, plate.voxelSize);
-      const int64_t totalCap = plate.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS);
-      const int64_t solidCap = plate.maxSolidCells.value_or(cryo::plate::MAX_SOLID_CELLS);
+      const int64_t totalCap = plate.maxTotalCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS);
+      const int64_t solidCap = plate.maxSolidCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS);
       const std::optional<std::string> note =
           estimate ? gridCellCapNote(*estimate, totalCap, solidCap) : std::nullopt;
       std::cout << "1D.9 template " << t->id << ": Uniform voxel " << plate.voxelSize * 1e3
@@ -1767,8 +1770,8 @@ int main() {
     const auto capNote = [](const cryo::app::PlateLabState& plate) -> std::optional<std::string> {
       const std::optional<double> estimate = estimateGridCells(plate.meshBounds, plate.voxelSize);
       if (!estimate) return std::nullopt;
-      return gridCellCapNote(*estimate, plate.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS),
-                             plate.maxSolidCells.value_or(cryo::plate::MAX_SOLID_CELLS));
+      return gridCellCapNote(*estimate, plate.maxTotalCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS),
+                             plate.maxSolidCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS));
     };
     int pairs = 0, sectionsEqual = 0;
     for (const std::string& second : ids) {

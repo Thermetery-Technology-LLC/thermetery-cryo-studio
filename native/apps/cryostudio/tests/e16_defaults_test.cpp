@@ -33,24 +33,18 @@ constexpr double kWaterblockExitRiseK=2.3923;
 constexpr double kWaterblockExitBandK=0.02;
 // E17 1D.9 ([F] ruling 52; owner decision of 2026-11-24): the Waterblock and the parallel cold
 // plate are Uniform templates, at 0.25 mm and 0.5 mm, with no adaptive policy.
-// The Waterblock template also authors a solid-cell cap of 1,200,000 (E17 1D.9, second part).
-// kWaterblockDefaultSolidCap runs it as created with that override removed: the template must not
-// depend on the raised cap (542,720 solid voxels, under the default 600,000).
+// E19 no-cap (2026-12-11): no template authors a cell cap (the Waterblock's 1,200,000 and the
+// 404a's 2,000,000 solid-cell caps were removed with the default caps). kWaterblockDefaultSolidCap
+// runs the Waterblock as created and checks that it carries no solid-cell cap (542,720 solid
+// voxels).
 constexpr const char* kWaterblockDefaultSolidCap="waterblock-default-solid-cap";
-constexpr int64_t kWaterblockTemplateMaxSolidCells=1200000;
 // E17 1D.11 ([F] ruling 61 (a); owner decision of 2026-12-08, relayed): the 404a pool template is
-// a Uniform template too, at 0.25 mm, with an authored solid-cell cap of 2,000,000 (1,484,800 solid
-// voxels, above the default 600,000; ruling 61 (b): the default cap rises in E19).
+// a Uniform template too, at 0.25 mm (1,484,800 solid voxels).
 constexpr const char* k404a="thermetery-2hp-404a-14900k";
-constexpr int64_t k404aTemplateMaxSolidCells=2000000;
 bool uniformTemplate(const std::string& id){
   return id=="waterblock" || id=="cold-plate-parallel" || id==kWaterblockDefaultSolidCap || id==k404a;
 }
 double uniformTemplateVoxel(const std::string& id){return id=="cold-plate-parallel"?.0005:.00025;}
-std::optional<int64_t> uniformTemplateSolidCap(const std::string& id){
-  if(id==k404a)return k404aTemplateMaxSolidCells;
-  return id=="waterblock"?std::optional<int64_t>(kWaterblockTemplateMaxSolidCells):std::nullopt;
-}
 // The Waterblock's former authored Adaptive policy (minimum cell 0.5 mm, 4 passes, defaults
 // otherwise), kept in the battery as an explicit-policy case so the E16 qualification of Adaptive
 // coupling on a channel plate is not lost when the template turns Uniform.
@@ -90,11 +84,10 @@ int main(int argc,char** argv) {
       app.plate.maxSolidCells.reset();
     }
     if(defaultSolidCap) {
-      if(app.plate.maxSolidCells!=std::optional<int64_t>(kWaterblockTemplateMaxSolidCells)) {
-        std::cerr<<id<<": the Waterblock template does not author the 1,200,000 solid-cell cap to remove\n";
+      if(app.plate.maxSolidCells || app.plate.maxTotalCells) {
+        std::cerr<<id<<": the Waterblock template authors a cell cap (E19 no-cap removed it)\n";
         ++failures;continue;
       }
-      app.plate.maxSolidCells.reset();
     }
     auto input=app.plateInput();
     // Qualification trial only: production creation/load/runtime policies are unchanged.
@@ -108,9 +101,7 @@ int main(int argc,char** argv) {
     const bool bath=id=="ln2-pot" || id=="dry-ice-pot" || id=="novec-immersion" || id=="water-vacuum-bath";
     const bool authored=argc<=2;
     // E17 1D.9: the two Uniform templates as created (no trial override): Uniform at the template's
-    // voxel size, no adaptive policy, the default total-cell cap, and the solid-cell cap the
-    // template authors (1,200,000 for the Waterblock, the default for the parallel plate; the
-    // default-cap Waterblock case has its override removed above).
+    // voxel size, no adaptive policy, and (E19 no-cap) no total- or solid-cell cap key.
     const bool uniform=authored&&uniformTemplate(id);
     const double minimum=!authored?trialMinimum:bath?.000125:(explicit404a?.00025:explicitAdaptive?.0005:.00025);
     const int64_t passes=authored&&bath?5:4;
@@ -118,10 +109,9 @@ int main(int argc,char** argv) {
     if(uniform) {
       if(!input || !input->discretization || input->discretization->mode!=cryo::DiscretizationMode::Uniform ||
           input->discretization->adaptive || input->voxelSize!=uniformTemplateVoxel(id) ||
-          input->maxSolidCells!=uniformTemplateSolidCap(id) || input->maxTotalCells) {
+          input->maxSolidCells || input->maxTotalCells) {
         std::cerr<<id<<": missing actual authored Uniform template method (voxel "<<uniformTemplateVoxel(id)<<
-            " m, no adaptive policy, solid-cell cap "<<uniformTemplateSolidCap(id).value_or(0)<<
-            " (0 = default), default total-cell cap)\n";++failures;continue;
+            " m, no adaptive policy, no solid-cell cap key, no total-cell cap key)\n";++failures;continue;
       }
     } else if(!input || !input->discretization || input->discretization->mode!=cryo::DiscretizationMode::Adaptive ||
         !input->discretization->adaptive || input->discretization->adaptive->minCellSize!=minimum ||

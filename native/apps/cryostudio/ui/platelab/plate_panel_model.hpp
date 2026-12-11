@@ -42,15 +42,9 @@ std::optional<double> estimateGridCells(
 std::string formatGridCells(double count);
 /// D-V4-2: approximate solver working-set memory for `cells` at ~64 B/cell (decimal MB/GB).
 std::string formatCellMemory(double cells);
-/// D-V4-2: the note against the DEFAULT caps (MAX_TOTAL_CELLS, MAX_SOLID_CELLS, resolved in the
-/// .cpp) — the pre-V4 signature (overload).
-std::optional<std::string> gridCellCapNote(double count);
-/// D-V4-2: the note against an EXPLICIT active cap (maxTotalCells override). Kept as an overload so
-/// this header does not pull in cryo/plate/voxelize.hpp (cryo_app PRIVATE-links cryo_plate, so its
-/// include dir does not propagate to cryo_app-only translation units); the .cpp resolves the cap.
-std::optional<std::string> gridCellCapNote(double count, int64_t cap);
-/// D-V4-7 (review MINOR-1): the note against EXPLICIT active total AND solid caps — both branches
-/// track the user's overrides. Same overload idiom (defaults resolve in the .cpp, not here).
+/// D-V4-7 (review MINOR-1): the note against the active total AND solid caps — both branches track
+/// the design's keys. E19 no-cap: the one- and two-argument default-cap overloads were removed; a
+/// caller passes MAX_STRUCTURAL_CELLS for an absent key.
 std::optional<std::string> gridCellCapNote(double count, int64_t cap, int64_t solidCap);
 double fromGs(double gramsPerSecond);
 std::string portReadout(const std::optional<cryo::PortRegion>& region);

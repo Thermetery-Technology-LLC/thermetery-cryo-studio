@@ -670,7 +670,7 @@ cryo::SimWarning uniformWarning(const cryo::PlateSimInput& input,
     msg += " " + std::to_string(others) + (others == 1 ? " other thin feature is" : " other thin features are") +
            (lost ? " also lost" : " also under-resolved") + "; the same voxel size resolves " +
            (others == 1 ? "it." : "them.");
-  const int64_t cap = input.maxTotalCells.value_or(MAX_TOTAL_CELLS);
+  const int64_t cap = input.maxTotalCells.value_or(MAX_STRUCTURAL_CELLS);
   const VoxelGridEstimate est = voxelGridEstimate(meshExtents(input.mesh), g.recommendedCellSize);
   if (g.recommendedCellSize > 0 && est.total > cap) {
     // voxelGridEstimate saturates at MAX_STRUCTURAL_CELLS + 1: that value is a sentinel, not a

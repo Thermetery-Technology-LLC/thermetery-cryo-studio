@@ -648,8 +648,8 @@ inline PreparedPlate preparePlate(
 
   // --- voxelize ------------------------------------------------------------------------------
   progress(2, "voxelizing mesh");
-  // D-V4-2/D-V4-7: pass the optional total- and solid-cell cap overrides through (both absent ⇒
-  // MAX_TOTAL_CELLS / MAX_SOLID_CELLS, byte-identical).
+  // D-V4-2/D-V4-7: pass the optional total- and solid-cell cap keys through (E19 no-cap: absent ⇒
+  // no cap below MAX_STRUCTURAL_CELLS).
   p.vox = voxelize(input.mesh, input.voxelSize, input.maxTotalCells, input.maxSolidCells);
   const VoxelizeOutcome& vox = p.vox;
   for (const auto& w : vox.warnings) warnings.push_back(w);

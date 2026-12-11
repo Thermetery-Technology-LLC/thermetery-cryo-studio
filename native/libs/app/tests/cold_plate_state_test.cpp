@@ -29,7 +29,7 @@
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
 #include "cryo/plate/stl.hpp"  // E19: meshBounds  // E19: the solve's own cap refusal
-#include "cryo/plate/voxelize.hpp"  // E19: MAX_SOLID_CELLS, the grid behind the raised-cap case
+#include "cryo/plate/voxelize.hpp"  // E19: voxelize, the grid behind the raised-cap case
 #include "design_file.hpp"  // DesignFile, for lowerDesign (E18 2A.7)
 #include "golden.hpp"
 #include "../../plate/tests/address_space_limit.hpp"  // E19: refusal before allocation
@@ -791,8 +791,9 @@ bool hasWarningCode(const cryo::plate::VoxelizeOutcome& vox, const std::string& 
 //   lowered total cap only, at the grid's solid count (GRID_TOO_LARGE): a check that dropped the
 //   total cap, or swapped the two caps, would voxelize the grid and give the void message;
 //   a total cap over the structural limit (GRID_CAP_UNSUPPORTED).
-// One more half has no cap set and a grid over the default total cap (GRID_TOO_LARGE at the
-// defaults): no void message either. The voxelizer refuses the last two before it rasterizes.
+// The voxelizer refuses the last one before it rasterizes. E19 no-cap: the half with no cap set
+// and a grid over the old default total cap is gone with the default; a grid with no key is now
+// covered by the memory and deferral halves in voidInvariantFollowsState.
 void voidCheckTakesTheCaps() {
   {
     AppState s;
@@ -807,8 +808,10 @@ void voidCheckTakesTheCaps() {
     const std::int64_t total = static_cast<std::int64_t>(vox.grid.nx) *
                                static_cast<std::int64_t>(vox.grid.ny) *
                                static_cast<std::int64_t>(vox.grid.nz);
-    check(vox.ok && vox.solidCount > cryo::plate::MAX_SOLID_CELLS &&
-              vox.solidCount <= 8'000'000 && total <= cryo::plate::MAX_TOTAL_CELLS,
+    // E19 no-cap: 5,000,000 is the solid default of the cap branch, removed since; the grid stays
+    // at or under the interactive bound, so the card's check below voxelizes it.
+    check(vox.ok && vox.solidCount > 5'000'000 &&
+              vox.solidCount <= 8'000'000 && total <= s.kInteractiveGridCells,
           "raised cap: at 0.18 mm the plate is over the default solid cap and under the raised one",
           std::to_string(vox.solidCount) + " solid of " + std::to_string(total));
     const auto status = s.coldPlateGeneratorStatus();
@@ -913,22 +916,6 @@ void voidCheckTakesTheCaps() {
     const auto status = s.coldPlateGeneratorStatus();
     check(status.matchesParameters && !status.voidRefusal,
           "structural cap: the void check passes the cap refusal on (no void message)",
-          status.voidRefusal.value_or(""));
-  }
-  {
-    AppState s;
-    s.engineReady({});
-    s.createColdPlate(ColdPlatePattern::Parallel);
-    s.plate.discretization = DiscretizationSpec{1, DiscretizationMode::Uniform, std::nullopt};
-    s.plate.voxelSize = 0.0001;
-    s.markPlateInputChanged();
-    const cryo::plate::VoxelizeOutcome vox =
-        cryo::plate::voxelize(*s.plate.mesh, s.plate.voxelSize, std::nullopt, std::nullopt);
-    check(!vox.ok && hasWarningCode(vox, "GRID_TOO_LARGE"),
-          "default caps: at 0.1 mm the plate is over the default total cap", vox.error);
-    const auto status = s.coldPlateGeneratorStatus();
-    check(status.matchesParameters && !status.voidRefusal,
-          "default caps: the void check passes the cap refusal on (no void message)",
           status.voidRefusal.value_or(""));
   }
 }

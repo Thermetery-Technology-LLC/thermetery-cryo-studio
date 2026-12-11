@@ -1775,7 +1775,7 @@ namespace {
 // expecting exactly one, through the wrapper below, unchanged.
 //
 // E19 cap amendment (docs/PLAN-v2.md, 2026-12-08): the check voxelizes with the design's own cell
-// caps (`maxTotalCells`, `maxSolidCells`; absent ⇒ the voxelize.hpp defaults), the caps the solve
+// caps (`maxTotalCells`, `maxSolidCells`; absent ⇒ no cap since E19 no-cap), the caps the solve
 // uses, so a raised cap is classified rather than refused. When the voxelizer refuses the grid for a
 // cap (GRID_TOO_LARGE, TOO_MANY_SOLID_CELLS or GRID_CAP_UNSUPPORTED) there is nothing to classify and
 // the check holds, so the solve refuses with its own cap message instead of a void message that asks
@@ -1881,24 +1881,13 @@ std::shared_ptr<PlateSimResult> plateRunRefusal(std::string error) {
 // E17 1D.9 ([F] ruling 52): the Waterblock template's Uniform voxel size, m. Its 542,720 solid
 // voxels sat about 10% under the default solid cap of that time, 600,000.
 constexpr double kWaterblockTemplateVoxelSize = 0.25e-3;
-// E17 1D.9: the Waterblock template's authored solid-cell cap, twice the default of that time
-// (600,000). D-V4-7 (docs/PLAN-v0.4-batch.md) records the 600,000 default as a latency guard of the
-// web era, not a correctness limit. The template's measured run at 542,720 solid voxels takes about
-// 2 s. Since the E19 cap amendment the default MAX_SOLID_CELLS (voxelize.hpp) is above this
-// authored value, which now lowers the template's cap; the amendment keeps it (dropping it is a
-// separate choice). The template does not depend on it: its 542,720 solid voxels sit under 600,000
-// as well. cryostudio::e16_defaults' default-cap case removes this cap; since E19 that runs the
-// template under MAX_SOLID_CELLS, so the case no longer checks the 600,000 margin.
-constexpr int64_t kWaterblockTemplateMaxSolidCells = 1'200'000;
+// E19 no-cap (2026-12-11): the template authors no cell cap. Its authored solid-cell cap of
+// 1,200,000 (E17 1D.9) was removed with the default caps; its 542,720 solid voxels never reached it.
 // E17 1D.11 ([F] ruling 61 (a)): the 404a pool template's Uniform voxel size, m.
 constexpr double k404aTemplateVoxelSize = 0.25e-3;
-// E17 1D.11: the 404a template's authored solid-cell cap. At 0.25 mm it has 1,484,800 solid voxels,
-// above the default solid cap of that time (600,000), so unlike the Waterblock it could not run
-// under the default cap. Ruling 61 (b): the default rose in E19 (MAX_SOLID_CELLS, voxelize.hpp),
-// and the template's voxels now fit under it; the amendment keeps this authored value, which now
-// lowers the template's cap. No total-cell cap is authored: the bounding box is 240 x 240 x 32 =
-// 1,843,200 cells, under MAX_TOTAL_CELLS.
-constexpr int64_t k404aTemplateMaxSolidCells = 2'000'000;
+// E19 no-cap (2026-12-11): the template authors no cell cap. Its authored solid-cell cap of
+// 2,000,000 (E17 1D.11) was removed with the default caps; its 1,484,800 solid voxels at 0.25 mm
+// never reached it.
 // E17 1D.9 (third part; ruling 55): the voxel size of a fresh state, which every plate design
 // preset other than the Waterblock created Uniform authors. Read from the member initializer so
 // the value is written once.
@@ -2012,18 +2001,15 @@ void AppState::loadPlateDesignPreset(const std::string& id,PlateCreationPolicy c
     if(input) {
       const auto method=nativePlateTemplateCreationMethod(*input,id);
       plate.discretization=method.discretization;plate.creationMethodNotice=method.notice;
-      // E17 1D.9 ([F] ruling 52): the Waterblock template runs Uniform at 0.25 mm. Its solid-cell
-      // cap is authored beside the voxel size (saved present-iff-set, part of the document key and
-      // of the undo snapshot like any user-set cap).
+      // E17 1D.9 ([F] ruling 52): the Waterblock template runs Uniform at 0.25 mm. E19 no-cap: it
+      // authors no cell cap.
       if(id=="waterblock" && plate.discretization->mode==DiscretizationMode::Uniform) {
         plate.voxelSize=kWaterblockTemplateVoxelSize;
-        plate.maxSolidCells=kWaterblockTemplateMaxSolidCells;
       }
-      // E17 1D.11 ([F] ruling 61 (a)): the 404a pool template runs Uniform at 0.25 mm with its own
-      // solid-cell cap, set the way the Waterblock's is.
+      // E17 1D.11 ([F] ruling 61 (a)): the 404a pool template runs Uniform at 0.25 mm. E19 no-cap:
+      // it authors no cell cap.
       if(id=="thermetery-2hp-404a-14900k" && plate.discretization->mode==DiscretizationMode::Uniform) {
         plate.voxelSize=k404aTemplateVoxelSize;
-        plate.maxSolidCells=k404aTemplateMaxSolidCells;
       }
     } else {
       plate.discretization=DiscretizationSpec{1,DiscretizationMode::Uniform,std::nullopt};
