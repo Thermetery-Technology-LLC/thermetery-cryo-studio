@@ -1845,8 +1845,9 @@ constexpr double kWaterblockTemplateVoxelSize = 0.25e-3;
 // web era, not a correctness limit. The template's measured run at 542,720 solid voxels takes about
 // 2 s. Since the E19 cap amendment the default MAX_SOLID_CELLS (voxelize.hpp) is above this
 // authored value, which now lowers the template's cap; the amendment keeps it (dropping it is a
-// separate choice). The template does not depend on it: its first run is also accepted at the
-// default (cryostudio::e16_defaults).
+// separate choice). The template does not depend on it: its 542,720 solid voxels sit under 600,000
+// as well. cryostudio::e16_defaults' default-cap case removes this cap; since E19 that runs the
+// template under MAX_SOLID_CELLS, so the case no longer checks the 600,000 margin.
 constexpr int64_t kWaterblockTemplateMaxSolidCells = 1'200'000;
 // E17 1D.11 ([F] ruling 61 (a)): the 404a pool template's Uniform voxel size, m.
 constexpr double k404aTemplateVoxelSize = 0.25e-3;

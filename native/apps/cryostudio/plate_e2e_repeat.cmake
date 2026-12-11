@@ -109,8 +109,13 @@ endif()
 file(READ "${OUT_DIR}/refused.json" refusedDump)
 string(JSON refusedError ERROR_VARIABLE jsonError GET "${refusedDump}" result error)
 if(jsonError OR NOT refusedError STREQUAL "Too many solid voxels")
-  message(FATAL_ERROR "plate_e2e_repeat: the proof run's error is '${refusedError}' ${jsonError}, "
-                      "expected 'Too many solid voxels'")
+  # string(JSON) sets jsonError to NOTFOUND when it read the key; name it only when it did not.
+  set(jsonNote "")
+  if(jsonError)
+    set(jsonNote " (${jsonError})")
+  endif()
+  message(FATAL_ERROR "plate_e2e_repeat: the proof run's error is '${refusedError}'${jsonNote}, "
+                      "expected 'Too many solid voxels' (exit ${proof_RC})\n${proof_OUT}\n${proof_ERR}")
 endif()
 
 # ---- 2 and 3. the repeat runs at one thread and at the machine's width ------------------------
