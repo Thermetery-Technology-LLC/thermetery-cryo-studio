@@ -1,0 +1,9 @@
+mine keys ['T', 'Tsat', 'cp', 'fluid', 'h', 'k', 'knotHashFnv1a64', 'mu', 'n', 'pressure', 'rho']
+Tsat mine 393.3600913279718 dgx 393.3600913279718 equal True
+knotHash mine dccf66eed8569a70 dgx 042488112b13e5b5 n 64 64
+T: 0 of 64 differ, max 0 ULP
+rho: 2 of 64 differ, max 127 ULP; first index 38: mine 994.78716803474435 dgx 994.78716803472992
+cp: 2 of 64 differ, max 750 ULP; first index 38: mine 4179.137921519784 dgx 4179.1379215204661
+h: 2 of 64 differ, max 2730 ULP; first index 38: mine 137956.24183093029 dgx 137956.24183085083
+k: 14 of 64 differ, max 128 ULP; first index 2: mine 0.61005874831507223 dgx 0.61005874831507212
+mu: 2 of 64 differ, max 32 ULP; first index 38: mine 0.00075063175323220781 dgx 0.00075063175323220434
