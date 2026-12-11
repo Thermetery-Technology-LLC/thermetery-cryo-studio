@@ -1,0 +1,23 @@
+﻿tag e14-20m-gpu
+command: cryostudio.exe --open D:\thermetery-wt-e19-scratch\w4r2\e14-vs0p0001224.design.json --plate-use-sample --run-plate --cpu-threads 0 --plate-backend gpu --dump-plate-json D:\thermetery-wt-e19-scratch\w4r2\e14-20m-gpu.json
+env: CRYO_HOST_THREADS, CRYO_SOLVER_THREADS, CRYO_HOST_MEMORY_BYTES, CRYO_REPEAT_RUNS removed
+start 2026-12-11 22:21:17Z
+query session before:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+e14-20m-gpu exit 0 wall 10.99 s peakWorkingSet 4500602880 bytes maxPrivateSampled 7179972608 bytes
+query session after:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+stdout:
+Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+plate-e2e: run-plate ok=1 Tmax 293.43 K Rjc 0.1034 K/W 150 iters
+plate-e2e: wrote D:\thermetery-wt-e19-scratch\w4r2\e14-20m-gpu.json
+stderr:
+

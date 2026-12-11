@@ -1,0 +1,23 @@
+﻿tag e14-budget-0p02mm-sample
+command: cryostudio.exe --open D:\thermetery-wt-e19-scratch\w4r2\e14-vs0p00002.design.json --plate-use-sample --run-plate --dump-plate-json D:\thermetery-wt-e19-scratch\w4r2\e14-budget-0p02mm-sample.json
+env: CRYO_HOST_THREADS, CRYO_SOLVER_THREADS, CRYO_HOST_MEMORY_BYTES, CRYO_REPEAT_RUNS removed
+start 2026-12-11 22:22:07Z
+query session before:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+e14-budget-0p02mm-sample exit 1 wall 0.12 s peakWorkingSet 10907648 bytes maxPrivateSampled 8089600 bytes
+query session after:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+stdout:
+Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+plate-e2e: run-plate ok=0 Tmax nan K Rjc nan K/W 0 iters
+plate-e2e: wrote D:\thermetery-wt-e19-scratch\w4r2\e14-budget-0p02mm-sample.json
+stderr:
+plate-e2e: FAIL — solve degraded (ok=0 critical=1 channels expected=0 present=0)

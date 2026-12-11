@@ -1,0 +1,4 @@
+cpu grid 491 491 83 total 20009723 solid 13599360 iters 2133 residual 9.783637278347885e-07 Tmax 293.42980602295864 Rjc 0.1033912112951893 warnings []
+gpu grid 491 491 83 total 20009723 solid 13599360 iters 150 residual 6.997611068100122e-08 Tmax 293.4298273641243 Rjc 0.10339121690274113 warnings []
+max |T_cpu - T_gpu| K 0.0001678466796875
+keys only in gpu [] keys only in cpu []

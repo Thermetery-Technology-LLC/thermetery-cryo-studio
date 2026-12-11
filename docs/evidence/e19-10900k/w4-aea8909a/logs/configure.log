@@ -1,0 +1,7 @@
+﻿-- Including Win32 support
+-- cryo: glslang = D:/cryo-toolchain/glslang/bin/glslang.exe (spirv_current byte-compare enabled)
+-- cryo: CRYO_GIT_SHA = aea8909abdc9e7c9941942878b7d789b38d6bff4
+-- cryo: CRYO_APP_VERSION = dev
+-- Configuring done (1.6s)
+-- Generating done (0.4s)
+-- Build files have been written to: D:/thermetery-wt-e19/native/build/dev-w64devkit-full

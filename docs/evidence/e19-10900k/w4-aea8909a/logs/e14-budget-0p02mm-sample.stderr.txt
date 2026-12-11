@@ -1,0 +1,2 @@
+﻿plate-e2e: FAIL — solve degraded (ok=0 critical=1 channels expected=0 present=0)
+

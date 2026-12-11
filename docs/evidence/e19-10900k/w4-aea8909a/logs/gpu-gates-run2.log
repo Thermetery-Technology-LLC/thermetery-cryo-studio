@@ -1,0 +1,14 @@
+﻿[gpu-gates] running: ctest -L gpu  (build=native\build\dev-w64devkit-full)
+powershell : ctest.exe : Errors while running CTest
+At line:1 char:670
++ ... t=Get-Date; powershell -NoProfile -ExecutionPolicy Bypass -File scrip ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (ctest.exe : Errors while running CTest:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+At D:\thermetery-wt-e19\scripts\native\run-gpu-gates.ps1:88 char:13
++ $runLines = & ctest --test-dir $BuildDir -L gpu -V 2>&1
++             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Errors while running CTest:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 

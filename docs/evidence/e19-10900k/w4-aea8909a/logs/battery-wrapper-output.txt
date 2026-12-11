@@ -1,0 +1,21 @@
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+2026-12-11 22:00:35Z
+Total Tests: 326
+ctest exit 8 598.24 s
+2026-12-11 22:10:33Z
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+ 66/326 Test  #66: gpu::cg_buffer_guard ...............................***Failed    1.58 sec
+99% tests passed, 1 tests failed out of 326
+Total Test time (real) = 598.19 sec
+The following tests FAILED:
+	 66 - gpu::cg_buffer_guard (Failed)                     gpu
+
+[exited with code 1]
