@@ -1,0 +1,102 @@
+UpdateCTestConfiguration  from :D:/thermetery-wt-e19/native/build/dev-w64devkit-full/DartConfiguration.tcl
+Test project D:/thermetery-wt-e19/native/build/dev-w64devkit-full
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 30
+    Start  30: shader::fp_contract
+
+30: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\shader_fp_contract_test.exe
+30: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full
+30: Test timeout computed to be: 10000000
+30: Checked NoContraction in 24 CG/MG shader binaries
+1/7 Test  #30: shader::fp_contract ....................   Passed    0.00 sec
+test 31
+    Start  31: canary::fp_contract
+
+31: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\fp_contract_canary_test.exe
+31: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full
+31: Test timeout computed to be: 10000000
+31: FP contraction canary PASS: a*b+c uncontracted (bits=0x3e50000000000000)
+2/7 Test  #31: canary::fp_contract ....................   Passed    0.00 sec
+test 123
+    Start 123: gpu::plate_couple_parity
+
+123: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+123: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/plate
+123: Environment variables: 
+123:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+123: Test timeout computed to be: 10000000
+123: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+123:   couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+123:   couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+123:   0.5mm-synthetic                  |dT|inf=7.225e-04 K  dutyRel=6.263e-06  mdotRel=1.382e-05  dPRel=4.239e-05  outer(gpu=12,cpu=12)  headroom=1.384x
+123: perf 0.5mm (230k cells): GPU 3.45 s, CPU 3.94 s (gate: GPU <=25s, GPU not slower)
+3/7 Test #123: gpu::plate_couple_parity ...............   Passed   19.18 sec
+test 124
+    Start 124: gpu::plate_couple_cheb_parity
+
+124: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+124: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/plate
+124: Environment variables: 
+124:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+124:  CRYO_GPU_PRECOND=cheb
+124: Test timeout computed to be: 10000000
+124: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA TITAN RTX [precond=cheb k=3 a=30] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+124:   couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+124:   couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+124:   0.5mm-synthetic                  |dT|inf=5.514e-04 K  dutyRel=1.680e-06  mdotRel=1.095e-05  dPRel=3.024e-05  outer(gpu=12,cpu=12)  headroom=1.814x
+124: perf 0.5mm (230k cells): GPU 3.48 s, CPU 3.92 s (gate: GPU <=25s, GPU not slower)
+4/7 Test #124: gpu::plate_couple_cheb_parity ..........   Passed   19.35 sec
+test 129
+    Start 129: plate::singlephase_golden_test
+
+129: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\plate\plate_singlephase_golden_test.exe
+129: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/plate
+129: Environment variables: 
+129:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+129: Test timeout computed to be: 10000000
+129:   native-sp: plate-sp-waterblock: byte-match (699169 bytes)
+129:   native-sp: plate-sp-waterblock: engine e7-sp-native-1.1.0, Tmax 326.41790453979922 K, TbaseAvg 323.63453552822773 K, Rjc 0.11817267764113865 K/W, ch0 dP 64.340547297644662 Pa, ch0 hMean 1982.2163344459675 W/m2K, 0 warning(s)
+5/7 Test #129: plate::singlephase_golden_test .........   Passed    0.12 sec
+test 285
+    Start 285: cryostudio::plate_e2e_generator_mesh
+
+285: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/../validation/designs/plate-generated-serpentine.design.json" "-DEXPECTED=D:/thermetery-wt-e19/native/tests/fixtures/plate-generated-serpentine.windows-x86_64.sha256" "-DOUT1=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/plate_e2e_generator_mesh_1.json" "-DOUT2=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/plate_e2e_generator_mesh_2.json" "-DSOLVE=OFF" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_e2e_generator.cmake"
+285: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+285: Test timeout computed to be: 10000000
+285: -- plate_e2e_generator_mesh: PASS
+6/7 Test #285: cryostudio::plate_e2e_generator_mesh ...   Passed    0.42 sec
+test 286
+    Start 286: cryostudio::plate_e2e_generator
+
+286: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/../validation/designs/plate-generated-serpentine.design.json" "-DEXPECTED=D:/thermetery-wt-e19/native/tests/fixtures/plate-generated-serpentine.windows-x86_64.sha256" "-DOUT1=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/plate_e2e_generator_1.json" "-DOUT2=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/plate_e2e_generator_2.json" "-DSOLVE=ON" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_e2e_generator.cmake"
+286: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+286: Test timeout computed to be: 10000000
+286: -- plate_e2e_generator: PASS
+7/7 Test #286: cryostudio::plate_e2e_generator ........   Passed    2.79 sec
+
+The following tests passed:
+	shader::fp_contract
+	canary::fp_contract
+	gpu::plate_couple_parity
+	gpu::plate_couple_cheb_parity
+	plate::singlephase_golden_test
+	cryostudio::plate_e2e_generator_mesh
+	cryostudio::plate_e2e_generator
+
+100% tests passed, 0 tests failed out of 7
+
+Label Time Summary:
+app            =   3.20 sec*proc (2 tests)
+coolprop       =   2.91 sec*proc (2 tests)
+cpu            =   0.54 sec*proc (2 tests)
+determinism    =   0.01 sec*proc (2 tests)
+gpu            =  38.53 sec*proc (2 tests)
+plate          =  41.86 sec*proc (5 tests)
+shader         =   0.00 sec*proc (1 test)
+
+Total Test time (real) =  41.88 sec

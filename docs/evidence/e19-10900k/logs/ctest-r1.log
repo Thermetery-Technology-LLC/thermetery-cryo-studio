@@ -1,0 +1,41 @@
+Test project D:/thermetery-wt-e19/native/build/dev-w64devkit-full
+    Start 224: cryostudio::plate_panel_model
+1/4 Test #224: cryostudio::plate_panel_model ....   Passed    0.87 sec
+    Start 243: cryostudio::document_session
+2/4 Test #243: cryostudio::document_session .....   Passed    5.41 sec
+    Start 244: cryostudio::crash_dump
+3/4 Test #244: cryostudio::crash_dump ...........***Failed    0.09 sec
+FAIL: [filtered] C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-11284-1128267062\filtered\CryoStudio\crashes\crash-20261210-081805-20368.dmp (31074 bytes): LEAK, the dump holds bytes 0 to 31 of the stack pattern S
+FAIL: [filtered] C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-11284-1128267062\filtered\CryoStudio\crashes\crash-20261210-081805-20368.dmp (31074 bytes): LEAK, the dump holds bytes 32 to 63 of the stack pattern S
+FAIL: [filtered] C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-11284-1128267062\filtered\CryoStudio\crashes\crash-20261210-081805-20368.dmp (31074 bytes): LEAK, the dump holds bytes 64 to 95 of the stack pattern S
+FAIL: [filtered] C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-11284-1128267062\filtered\CryoStudio\crashes\crash-20261210-081805-20368.dmp (31074 bytes): LEAK, the dump holds bytes 96 to 127 of the stack pattern S
+FAIL: [filtered] C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-11284-1128267062\filtered\CryoStudio\crashes\crash-20261210-081805-20368.dmp (31074 bytes): LEAK, the dump holds bytes 128 to 159 of the stack pattern S
+FAIL: [filtered] C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-11284-1128267062\filtered\CryoStudio\crashes\crash-20261210-081805-20368.dmp (31074 bytes): LEAK, the dump holds bytes 160 to 191 of the stack pattern S
+FAIL: [filtered] C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-11284-1128267062\filtered\CryoStudio\crashes\crash-20261210-081805-20368.dmp (31074 bytes): LEAK, the dump holds bytes 192 to 223 of the stack pattern S
+FAIL: [filtered] C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-11284-1128267062\filtered\CryoStudio\crashes\crash-20261210-081805-20368.dmp (31074 bytes): LEAK, the dump holds bytes 224 to 255 of the stack pattern S
+FAIL: [filtered] C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-11284-1128267062\filtered\CryoStudio\crashes\crash-20261210-081805-20368.dmp (31074 bytes): LEAK, the dump holds bytes 256 to 287 of the stack pattern S
+FAIL: [filtered] C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-11284-1128267062\filtered\CryoStudio\crashes\crash-20261210-081805-20368.dmp (31074 bytes): LEAK, the dump holds bytes 288 to 319 of the stack pattern S
+FAIL: [filtered] C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-11284-1128267062\filtered\CryoStudio\crashes\crash-20261210-081805-20368.dmp (31074 bytes): LEAK, the dump holds bytes 320 to 351 of the stack pattern S
+FAIL: [filtered] C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-11284-1128267062\filtered\CryoStudio\crashes\crash-20261210-081805-20368.dmp (31074 bytes): LEAK, the dump holds bytes 352 to 383 of the stack pattern S
+FAIL: [filtered] C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-11284-1128267062\filtered\CryoStudio\crashes\crash-20261210-081805-20368.dmp (31074 bytes): LEAK, the dump holds bytes 384 to 415 of the stack pattern S
+FAIL: [filtered] C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-11284-1128267062\filtered\CryoStudio\crashes\crash-20261210-081805-20368.dmp (31074 bytes): LEAK, the dump holds bytes 416 to 447 of the stack pattern S
+FAIL: [filtered] C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-11284-1128267062\filtered\CryoStudio\crashes\crash-20261210-081805-20368.dmp (31074 bytes): LEAK, the dump holds bytes 448 to 479 of the stack pattern S
+FAIL: [filtered] C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-11284-1128267062\filtered\CryoStudio\crashes\crash-20261210-081805-20368.dmp (31074 bytes): LEAK, the dump holds bytes 480 to 511 of the stack pattern S
+crash_dump: filtered dump C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-11284-1128267062\filtered\CryoStudio\crashes\crash-20261210-081805-20368.dmp is 31074 bytes, flags 0x1028, 13 streams
+crash_dump: control dump C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-11284-1128267062\control\CryoStudio\crashes\crash-20261210-081805-21120.dmp is 103201 bytes, flags 0x1060, 13 streams
+
+    Start 268: gpu::window_lifecycle
+4/4 Test #268: gpu::window_lifecycle ............   Passed    8.49 sec
+
+75% tests passed, 1 tests failed out of 4
+
+Label Time Summary:
+app    =  14.86 sec*proc (4 tests)
+cpu    =   6.37 sec*proc (3 tests)
+gpu    =   8.49 sec*proc (1 test)
+
+Total Test time (real) =  15.13 sec
+
+The following tests FAILED:
+	244 - cryostudio::crash_dump (Failed)                   app cpu
+Errors while running CTest

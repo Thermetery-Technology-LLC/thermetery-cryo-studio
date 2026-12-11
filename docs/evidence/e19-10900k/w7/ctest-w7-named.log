@@ -1,0 +1,145 @@
+UpdateCTestConfiguration  from :D:/thermetery-wt-e19/native/build/dev-w64devkit-full/DartConfiguration.tcl
+Test project D:/thermetery-wt-e19/native/build/dev-w64devkit-full
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 253
+    Start 253: cryostudio::run_fingerprint
+
+253: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio_run_fingerprint_test.exe
+253: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+253: Environment variables: 
+253:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+253: Test timeout computed to be: 10000000
+253: pin plate-e0-sample-200w.design.json: fnv1a64:dd6c7aaf95a8d61b
+253: pin plate-e1-sample-r134a.design.json: fnv1a64:c5a347c6a8e349ab
+253: pin plate-flooded.design.json: fnv1a64:cb88fc52347d5595
+253: pin demo1 cycle: fnv1a64:a612d24e0a612af5
+253: pin E0 loop: fnv1a64:5158a79f0bd0559c
+253: plate-e0-sample-200w.design.json: ledger fnv1a64:dd6c7aaf95a8d61b, current fnv1a64:dd6c7aaf95a8d61b
+253: plate-e1-sample-r134a.design.json: ledger fnv1a64:c5a347c6a8e349ab, current fnv1a64:c5a347c6a8e349ab
+253: plate-flooded.design.json: ledger fnv1a64:cb88fc52347d5595, current fnv1a64:cb88fc52347d5595
+253: run_fingerprint: 145 checks, 0 failures
+1/6 Test #253: cryostudio::run_fingerprint ..................   Passed    0.01 sec
+test 262
+    Start 262: cryostudio::e16_defaults
+
+262: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio_e16_defaults_test.exe
+262: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+262: Test timeout computed to be: 900
+262: [solver] plate conduction engine: cpu (auto threads)
+262: ln2-pot minCellSize=0.000125 ok=1 seconds=10.0766 poolConverged=1 outerIterations=7 outerCap=12 wallResidualK=0.0412936 energyRel=5.73408e-13 cells=14236 levels=5 resolution=1 reason=Physical observables meet the inter-level target warning=BATH_OPEN_ATMOSPHERE message=[LN2 pot is open to atmosphere: the vapor space is adiabatic and boil-off leaves the system — time-to-dry is a quasi-static snapshot, not a burn-time countdown.]
+262:   Tmax=86.280711635697017 TbaseAvg=85.653599415713671 source0.mean=85.653599415713671 source0.peak=86.458774313758056 minCellSize=0.00024999999999999675
+262:   level pass=1 cells=1076 maxIndicator=1.2647249757877552 marked=352 plate.maximum=85.148276054602519 plate.sourceMean=86.13941900962844 source:0.mean=86.13941900962844 source:0.peak=86.57277747910878 wettedArea=0.002800000000000042
+262:   level pass=2 cells=3540 maxIndicator=0.95641448988870137 marked=828 plate.maximum=85.75144554570322 plate.sourceMean=85.831782463544968 source:0.mean=85.831782463544968 source:0.peak=86.463696257955831 wettedArea=0.0028000000000000321
+262:   level pass=3 cells=7488 maxIndicator=0.48461260566491893 marked=1440 plate.maximum=86.098826500073017 plate.sourceMean=85.698002951663824 source:0.mean=85.698002951663824 source:0.peak=86.454951856197894 wettedArea=0.0027999999999999475
+262:   level pass=4 cells=11772 maxIndicator=0.24359393002760962 marked=1792 plate.maximum=86.280710994046288 plate.sourceMean=85.659926130508993 source:0.mean=85.659926130508993 source:0.peak=86.45877367210943 wettedArea=0.0027999999999999475
+262:   level pass=5 cells=14236 maxIndicator=0.1221261644505665 marked=2176 plate.maximum=86.280711635697017 plate.sourceMean=85.653599415713671 source:0.mean=85.653599415713671 source:0.peak=86.458774313758056 wettedArea=0.0027999999999999475 peakWorkingSetBytes=134688768 processCases=10 qualified=1
+262: dry-ice-pot minCellSize=0.000125 ok=1 seconds=4.96077 poolConverged=1 outerIterations=13 outerCap=24 wallResidualK=0.0262344 energyRel=1.48693e-12 cells=6364 levels=3 resolution=1 reason=Physical observables meet the inter-level target warning=BATH_SLURRY_UNCERTAINTY message=[dry-ice/IPA slurry: the bath temperature (default 194.7 K, the CO₂ sublimation point) is an idealization — a real crushed-dry-ice slurry sits slightly warmer and is spatially non-uniform; the tabulated properties carry that uncertainty.]
+262:   Tmax=246.17170433118918 TbaseAvg=245.76328432589807 source0.mean=245.76328432589807 source0.peak=246.26785817733972 minCellSize=0.00099999999999999395
+262:   level pass=1 cells=1569 maxIndicator=0.50618583698011987 marked=297 plate.maximum=245.96037389270742 plate.sourceMean=245.89480420632302 source:0.mean=245.89480420632302 source:0.peak=246.34498927733108 wettedArea=0.0042240000000000402
+262:   level pass=2 cells=3648 maxIndicator=0.26163731896696085 marked=537 plate.maximum=246.07444335272547 plate.sourceMean=245.78987934802501 source:0.mean=245.78987934802501 source:0.peak=246.26675104503531 wettedArea=0.004224000000000061
+262:   level pass=3 cells=6364 maxIndicator=0.13200818301713421 marked=697 plate.maximum=246.17170433118918 plate.sourceMean=245.76328432589807 source:0.mean=245.76328432589807 source:0.peak=246.26785817733972 wettedArea=0.0042240000000000159 peakWorkingSetBytes=134688768 processCases=10 qualified=1
+262: waterblock uniform voxelSize=0.00025 ok=1 seconds=1.83316 channelConverged=1 outerIterations=2 energyRel=4.27086e-06 duty=199.999145827662 mixedExitT=302.392336720858 exitRiseK=2.392336720858 totalPower=200 grid=240x80x32 solidVoxels=542720
+262:   Tmax=364.74753536918234 TbaseAvg=357.91553719021755 peakWorkingSetBytes=134688768 processCases=10 qualified=1
+262: waterblock-default-solid-cap uniform voxelSize=0.00025 ok=1 seconds=1.80457 channelConverged=1 outerIterations=2 energyRel=4.27086e-06 grid=240x80x32 solidVoxels=542720
+262:   Tmax=364.74753536918234 TbaseAvg=357.91553719021755 peakWorkingSetBytes=134688768 processCases=10 qualified=1
+262: novec-immersion minCellSize=0.000125 ok=1 seconds=2.98765 poolConverged=1 outerIterations=7 outerCap=12 wallResidualK=0.0449026 energyRel=3.24398e-12 cells=5164 levels=4 resolution=1 reason=Physical observables meet the inter-level target warning=COOPER_RANGE message=[pool state outside the Cooper envelope (pr 0.001-0.9, M 2-200 g/mol) — extrapolated] warning=BATH_CONDENSER_ASSUMED message=[closed loop: an ideal condenser returns the vapor as saturated condensate at pool pressure — condenser duty equals pool duty by definition; the boil-off rate is the vapor-generation rate, and there is no time-to-dry (the loop does not deplete).]
+262:   Tmax=335.3564026565482 TbaseAvg=335.12084648222941 source0.mean=335.12084648222941 source0.peak=335.53446533460692 minCellSize=0.00049999999999999697
+262:   level pass=1 cells=1076 maxIndicator=0.656876203129799 marked=200 plate.maximum=334.89557028774351 plate.sourceMean=335.37454458664303 source:0.mean=335.37454458664303 source:0.peak=335.60782099999568 wettedArea=0.002800000000000042
+262:   level pass=2 cells=2476 maxIndicator=0.47686554287317912 marked=352 plate.maximum=335.18194754440947 plate.sourceMean=335.20137464931094 source:0.mean=335.20137464931094 source:0.peak=335.53807290053788 wettedArea=0.0028000000000000368
+262:   level pass=3 cells=4156 maxIndicator=0.24240589449579925 marked=496 plate.maximum=335.35625851375113 plate.sourceMean=335.13364683078845 source:0.mean=335.13364683078845 source:0.peak=335.53432119181321 wettedArea=0.002799999999999957
+262:   level pass=4 cells=5164 maxIndicator=0.12195086852014304 marked=688 plate.maximum=335.3564026565482 plate.sourceMean=335.12084648222941 source:0.mean=335.12084648222941 source:0.peak=335.53446533460692 wettedArea=0.002799999999999957 peakWorkingSetBytes=134688768 processCases=10 qualified=1
+262: water-vacuum-bath minCellSize=0.000125 ok=1 seconds=13.0244 poolConverged=1 outerIterations=8 outerCap=12 wallResidualK=0.0397808 energyRel=3.33968e-11 cells=15496 levels=5 resolution=1 reason=Physical observables meet the inter-level target warning=COOPER_RANGE message=[pool state outside the Cooper envelope (pr 0.001-0.9, M 2-200 g/mol) — extrapolated] warning=BATH_SUBAMBIENT_PUMPED message=[sub-ambient pot (5.00 kPa): a sealed, pump-evacuated pool — boil-off leaves through the vacuum pump. The pressure is a quasi-static boundary; pump capacity is not modeled.] warning=BATH_LOWPR_COOPER message=[nucleate pool: reduced pressure pr = 2.27e-4 is below the Cooper correlation floor (1.00e-3) — the boiling coefficient is an extrapolation below the fitted database and is reported as such.]
+262:   Tmax=321.87347394912433 TbaseAvg=321.21904526011025 source0.mean=321.21904526011025 source0.peak=322.05153662719135 minCellSize=0.00024999999999999675
+262:   level pass=1 cells=1076 maxIndicator=1.2747959506339945 marked=408 plate.maximum=320.77628679608443 plate.sourceMean=321.74534570233999 source:0.mean=321.74534570233999 source:0.peak=322.20078822058622 wettedArea=0.002800000000000042
+262:   level pass=2 cells=3932 maxIndicator=0.95575620843987474 marked=932 plate.maximum=321.35211253152193 plate.sourceMean=321.40507953308662 source:0.mean=321.40507953308662 source:0.peak=322.06436324377091 wettedArea=0.0028000000000000355
+262:   level pass=3 cells=8216 maxIndicator=0.48463563776049756 marked=1620 plate.maximum=321.69443487250874 plate.sourceMean=321.26517842067415 source:0.mean=321.26517842067415 source:0.peak=322.05056022863414 wettedArea=0.0027999999999999475
+262:   level pass=4 cells=13032 maxIndicator=0.24363078093234916 marked=1972 plate.maximum=321.87347821356667 plate.sourceMean=321.22538282047492 source:0.mean=321.22538282047492 source:0.peak=322.05154089162812 wettedArea=0.0027999999999999436
+262:   level pass=5 cells=15496 maxIndicator=0.1221419358103585 marked=2356 plate.maximum=321.87347394912433 plate.sourceMean=321.21904526011025 source:0.mean=321.21904526011025 source:0.peak=322.05153662719135 wettedArea=0.0027999999999999436 peakWorkingSetBytes=190193664 processCases=10 qualified=1
+262: thermetery-2hp-404a-14900k uniform voxelSize=0.00025 ok=1 seconds=26.7313 energyRel=1.4133e-06 warning=FLOODED_CHF_MARGIN message=[peak pool flux is 100.64% of Zuber CHF — fin-tip dryout risk (threshold check, not a prediction)] grid=240x240x32 solidVoxels=1484800
+262:   Tmax=268.33283625234759 TbaseAvg=261.68236211751719 peakWorkingSetBytes=299249664 processCases=10 qualified=1
+262: cold-plate-parallel uniform voxelSize=0.0005 ok=1 seconds=1.14592 channelConverged=1 outerIterations=5 energyRel=1.92252e-08 grid=160x120x20 solidVoxels=312320
+262:   Tmax=343.93205225741849 TbaseAvg=338.8007388946661 peakWorkingSetBytes=299249664 processCases=10 qualified=1
+262: waterblock-explicit-adaptive minCellSize=0.0005 ok=1 seconds=42.4656 channelConverged=1 outerIterations=24 transferRel=4.07567e-13 energyRel=4.66542e-12 cells=23670 levels=3 resolution=2 reason=Temperature change exceeds requested target warning=E16_RESOLUTION_UNMET message=[A complete field is available, but the requested inter-level temperature target was not established.]
+262:   Tmax=364.12404819088715 TbaseAvg=358.36436190927083 source0.mean=358.36436190927083 source0.peak=365.1924242592595 minCellSize=0.00049999999999999351
+262:   level pass=1 cells=668 maxIndicator=9.9989160711626255 marked=668 plate.maximum=357.63283999565465 plate.sourceMean=356.09041315184805 source:0.mean=356.09041315184805 source:0.peak=361.90634426916114 wettedArea=0.00092800000000000001
+262:   level pass=2 cells=4896 maxIndicator=3.6859305500358883 marked=3094 plate.maximum=368.26397272661563 plate.sourceMean=363.03107385641988 source:0.mean=363.03107385641988 source:0.peak=370.40072486337294 wettedArea=0.001168
+262:   level pass=3 cells=23670 maxIndicator=1.7261956954905673 marked=3752 plate.maximum=364.12404819088715 plate.sourceMean=358.36436190927083 source:0.mean=358.36436190927083 source:0.peak=365.1924242592595 wettedArea=0.0010479999999999992 peakWorkingSetBytes=299249664 processCases=10 qualified=1
+262: 404a-explicit-adaptive minCellSize=0.00025 ok=1 seconds=30.832 poolConverged=1 outerIterations=8 outerCap=12 wallResidualK=0.0349364 energyRel=5.33744e-12 cells=36262 levels=3 resolution=2 reason=Physical refinement request budget exhausted; all earlier requests and the latest completed level are retained. warning=THIN_FEATURE_UNRESOLVED message=[Thin wall under-resolved: a 2 mm wall at (1, 7.333, 3.333) mm spans fewer than 2 cells at a cell size of 2 mm. A cell size of 1 mm or finer resolves it (2 cells across).] warning=FLOODED_CHF_MARGIN message=[peak pool flux is 100.71% of Zuber CHF — fin-tip dryout risk (threshold check, not a prediction)] warning=E16_RESOURCE_LIMIT message=[Physical refinement request budget exhausted; all earlier requests and the latest completed level are retained.]
+262:   Tmax=268.38995050063363 TbaseAvg=262.20014435834656 source0.mean=262.20014435834656 source0.peak=268.95307372001218 minCellSize=0.00049999999999999351
+262:   level pass=1 cells=2088 maxIndicator=6.322955084120176 marked=1250 plate.maximum=266.63752721248403 plate.sourceMean=262.58840119124386 source:0.mean=262.58840119124386 source:0.peak=268.8900200899734 wettedArea=0.0055199999999999312
+262:   level pass=2 cells=11230 maxIndicator=3.4303338162623898 marked=4826 plate.maximum=268.47362654388303 plate.sourceMean=262.62453233764205 source:0.mean=262.62453233764205 source:0.peak=269.59987298263252 wettedArea=0.0055200000000001168
+262:   level pass=3 cells=36262 maxIndicator=2.1098804518672374 marked=8192 plate.maximum=268.38995050063363 plate.sourceMean=262.20014435834656 source:0.mean=262.20014435834656 source:0.peak=268.95307372001218 wettedArea=0.0055200000000000752 peakWorkingSetBytes=299249664 processCases=10 qualified=1
+262: thermetery-2hp-404a-14900k default-solid-cap refused=1 error=Too many solid voxels
+2/6 Test #262: cryostudio::e16_defaults .....................   Passed  135.99 sec
+test 264
+    Start 264: cryostudio::solver_thread
+
+264: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio_solver_thread_test.exe
+264: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+264: Test timeout computed to be: 10000000
+264: [solver] plate conduction engine: cpu (auto threads) — gpu unavailable (requested device ffffffffffffffffffffffffffffffff): requested Vulkan device is missing or no longer eligible
+264: [solver] plate conduction engine: cpu (auto threads) — gpu unavailable (requested device eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee): requested Vulkan device is missing or no longer eligible
+264: [solver] plate conduction engine: cpu (auto threads)
+264: [solver] plate conduction engine: cpu (auto threads)
+264: [solver] plate conduction engine: cpu
+264: [solver] plate conduction engine: cpu (auto threads)
+264: [solver] plate conduction engine: cpu (1 threads)
+264: [solver] plate conduction engine: cpu (2 threads)
+264: [solver] plate conduction engine: cpu
+264: [solver] plate conduction engine: cpu (auto threads)
+264: [solver] plate conduction engine: cpu (auto threads)
+3/6 Test #264: cryostudio::solver_thread ....................   Passed    6.96 sec
+test 305
+    Start 305: cryostudio::plate_e2e_loop_secondary_ua
+
+305: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/tests/fixtures/plate-e15-loop-secondary-ua.design.json" "-DOUT1=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/plate_e2e_loop_secondary_ua_t1.json" "-DOUT2=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/plate_e2e_loop_secondary_ua_t4.json" "-DEXPECT_ITER=3" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_e2e_loop_secondary_ua.cmake"
+305: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+305: Environment variables: 
+305:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+305: Test timeout computed to be: 10000000
+305: -- plate_e2e_loop_secondary_ua: PASS (byte-replay threads 1 vs 4 = MATCH, closureIterations == 3) run-plate-loop ok=1 stations=1 dPCommon 39204.4 Pa totalDuty 200.0 W split it=0 spread 0.000e+00 solves=3
+4/6 Test #305: cryostudio::plate_e2e_loop_secondary_ua ......   Passed    0.33 sec
+test 306
+    Start 306: cryostudio::plate_e2e_loop_secondary_cycle
+
+306: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/tests/fixtures/plate-e15-loop-secondary-cycle.design.json" "-DOUT1=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/plate_e2e_loop_secondary_cycle_t1.json" "-DOUT2=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/plate_e2e_loop_secondary_cycle_t4.json" "-DEXPECT_ITER=6" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_e2e_loop_secondary_cycle.cmake"
+306: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+306: Environment variables: 
+306:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+306: Test timeout computed to be: 10000000
+306: -- plate_e2e_loop_secondary_cycle: PASS (byte-replay threads 1 vs 4 = MATCH, closureIterations == 6) plate-e2e: cycle re-solve ok=1 Te=251.89650777850864 K COP=2.5374238193266265 Qevap=199.99897289061533 W sinkDuty=199.99895910145301 W supplyT=252.86560198852908 K seam=6.895e-08 OK ledger=2.098e-16 OK closureIterations=6
+5/6 Test #306: cryostudio::plate_e2e_loop_secondary_cycle ...   Passed    0.97 sec
+test 307
+    Start 307: cryostudio::plate_e2e_loop_secondary_curve
+
+307: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/tests/fixtures/plate-e15-loop-secondary-curve.design.json" "-DSETPOINT=D:/thermetery-wt-e19/native/tests/fixtures/plate-e15-loop-secondary-setpoint.design.json" "-DOUT1=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/plate_e2e_loop_secondary_curve_t1.json" "-DOUT2=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/plate_e2e_loop_secondary_curve_t4.json" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_e2e_loop_secondary_curve.cmake"
+307: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+307: Environment variables: 
+307:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+307: Test timeout computed to be: 900
+307: -- plate_e2e_loop_secondary_curve: clamp arm refuses, led by PUMP_CURVE_NO_INTERSECTION (floor-boundary residual guard)
+307: -- plate_e2e_loop_secondary_curve: PASS (byte-replay threads 1 vs 4 = MATCH, rerun = MATCH) run-plate-loop ok=1 stations=1 dPCommon 30010.6 Pa totalDuty 200.0 W split it=0 spread 0.000e+00 solves=40
+6/6 Test #307: cryostudio::plate_e2e_loop_secondary_curve ...   Passed   13.89 sec
+
+The following tests passed:
+	cryostudio::run_fingerprint
+	cryostudio::e16_defaults
+	cryostudio::solver_thread
+	cryostudio::plate_e2e_loop_secondary_ua
+	cryostudio::plate_e2e_loop_secondary_cycle
+	cryostudio::plate_e2e_loop_secondary_curve
+
+100% tests passed, 0 tests failed out of 6
+
+Label Time Summary:
+adaptive    = 135.99 sec*proc (1 test)
+app         = 158.15 sec*proc (6 tests)
+coolprop    = 151.17 sec*proc (4 tests)
+cpu         = 142.96 sec*proc (3 tests)
+
+Total Test time (real) = 158.16 sec

@@ -1,0 +1,49 @@
+UpdateCTestConfiguration  from :D:/thermetery-wt-e19/native/build/dev-w64devkit-full/DartConfiguration.tcl
+Test project D:/thermetery-wt-e19/native/build/dev-w64devkit-full
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 123
+    Start 123: gpu::plate_couple_parity
+
+123: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+123: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/plate
+123: Environment variables: 
+123:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+123: Test timeout computed to be: 10000000
+123: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+123:   couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+123:   couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+123:   0.5mm-synthetic                  |dT|inf=7.225e-04 K  dutyRel=6.263e-06  mdotRel=1.382e-05  dPRel=4.239e-05  outer(gpu=12,cpu=12)  headroom=1.384x
+123: perf 0.5mm (230k cells): GPU 3.50 s, CPU 3.93 s (gate: GPU <=25s, GPU not slower)
+1/2 Test #123: gpu::plate_couple_parity .........   Passed   19.28 sec
+test 124
+    Start 124: gpu::plate_couple_cheb_parity
+
+124: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+124: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/plate
+124: Environment variables: 
+124:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+124:  CRYO_GPU_PRECOND=cheb
+124: Test timeout computed to be: 10000000
+124: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA TITAN RTX [precond=cheb k=3 a=30] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+124:   couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+124:   couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+124:   0.5mm-synthetic                  |dT|inf=5.514e-04 K  dutyRel=1.680e-06  mdotRel=1.095e-05  dPRel=3.024e-05  outer(gpu=12,cpu=12)  headroom=1.814x
+124: perf 0.5mm (230k cells): GPU 3.69 s, CPU 3.93 s (gate: GPU <=25s, GPU not slower)
+2/2 Test #124: gpu::plate_couple_cheb_parity ....   Passed   19.56 sec
+
+The following tests passed:
+	gpu::plate_couple_parity
+	gpu::plate_couple_cheb_parity
+
+100% tests passed, 0 tests failed out of 2
+
+Label Time Summary:
+gpu      =  38.85 sec*proc (2 tests)
+plate    =  38.85 sec*proc (2 tests)
+
+Total Test time (real) =  38.86 sec
