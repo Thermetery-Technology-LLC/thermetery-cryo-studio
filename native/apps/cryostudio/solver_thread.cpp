@@ -1095,22 +1095,46 @@ cryo::plate::TransientResult outOfMemoryTransientResult() {
   r.lastStep = outOfMemoryPlateResult();
   return r;
 }
+
+// E19 run window: installs a solve monitor on a backend for one simulatePlate call and clears it
+// when the scope ends. Declared INSIDE the lane's try, so it is destroyed during unwinding before
+// any catch runs: a backend that a bad_alloc catch resets never holds a monitor, and the monitor
+// (which captures lane locals declared before the try) never outlives them.
+class MonitorScope {
+ public:
+  MonitorScope(cryo::conduction::ConductionBackend* backend, cryo::conduction::SolveMonitor monitor)
+      : backend_(backend) {
+    if (backend_ != nullptr) backend_->setSolveMonitor(std::move(monitor));
+  }
+  ~MonitorScope() {
+    if (backend_ != nullptr) backend_->setSolveMonitor({});
+  }
+  MonitorScope(const MonitorScope&) = delete;
+  MonitorScope& operator=(const MonitorScope&) = delete;
+
+ private:
+  cryo::conduction::ConductionBackend* backend_;
+};
 }  // namespace
 
 SolverThread::SolverThread() { worker_ = std::thread([this] { run(); }); }
 
 SolverThread::~SolverThread() {
-  // Cancel any in-flight march BEFORE asking the worker to stop. `stop_` is only read by run()'s
-  // wait predicate — i.e. at the top of the NEXT batch — so a running transient march has exactly
-  // one exit: the per-step `transientCancelSeq_` poll (D-E9-12). Without this call, closing the
-  // window mid-march blocked the UI thread inside the join() below for the remainder of the
-  // schedule, with the GLFW/Vulkan window still mapped and no message pump — a "Not Responding"
-  // freeze whose length is the user's chosen horizon. (`gpu` is declared before `ShellState` in
-  // window_app.cpp, so the window outlives this destructor.) The in-flight result is discarded
-  // either way; this bounds the wait to one backward-Euler step rather than N of them.
-  //
-  // Steady jobs are unaffected — solver_thread.hpp records that mid-solve cancellation is not
-  // offered for those, and this is idempotent for a worker with nothing in flight.
+  // Cancel everything in flight BEFORE asking the worker to stop. `stop_` is only read by run()'s
+  // wait predicate — i.e. at the top of the NEXT batch — so a running job has only its own
+  // cancel polls as an exit. Without them, closing the window mid-run blocked the UI thread
+  // inside the join() below for the rest of the run, with the GLFW/Vulkan window still mapped
+  // and no message pump — a "Not Responding" freeze. (`gpu` is declared before `ShellState` in
+  // window_app.cpp, so the window outlives this destructor.) The in-flight results are discarded
+  // either way. E19 run window: every known plate-family token is cancelled, so a plate-auto job
+  // stops at its next stage mark, CG iteration or GPU chunk and the others at their own
+  // checkpoints; the loop and transient sequences are cancelled as well (a march stops after its
+  // current backward-Euler step). Idempotent for a worker with nothing in flight.
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    cancelledPlateTokens_ = knownPlateTokens_;
+  }
+  requestPlateLoopCancel();
   requestTransientCancel();
   {
     std::lock_guard<std::mutex> lk(m_);
@@ -1135,6 +1159,10 @@ bool SolverThread::requestPlateCancel(const cryo::app::EngineJobToken& token) {
   if (std::find(cancelledPlateTokens_.begin(), cancelledPlateTokens_.end(), token) == cancelledPlateTokens_.end())
     cancelledPlateTokens_.push_back(token);
   return true;
+}
+bool SolverThread::plateJobLive(const cryo::app::EngineJobToken& token) const {
+  std::lock_guard<std::mutex> lock(m_);
+  return std::find(knownPlateTokens_.begin(), knownPlateTokens_.end(), token) != knownPlateTokens_.end();
 }
 bool SolverThread::plateCancellationRequested(std::optional<cryo::app::EngineJobToken> token) const {
   if (!token) return false;
@@ -1460,8 +1488,31 @@ void SolverThread::publishProgress(
     crash::setBreadcrumb(bc);
   }
   std::lock_guard<std::mutex> lk(progressM_);
-  if (!phase && progress_.token == token) phase = progress_.phase;
-  progress_ = ProgressSnapshot{pct, std::move(note), token, phase};
+  const bool sameToken = progress_.token == token;
+  if (!phase && sameToken) phase = progress_.phase;
+  progress_.pct = pct;
+  progress_.note = std::move(note);
+  progress_.token = token;
+  progress_.phase = phase;
+  if (!sameToken) progress_.solve.reset();  // the solve in progress belongs to its own token
+}
+
+void SolverThread::publishSolve(std::optional<cryo::app::EngineJobToken> token,
+                                const SolveProgress& solve) {
+  // Called per CG iteration or GPU chunk: no breadcrumb here (publishProgress keeps the stage).
+  std::lock_guard<std::mutex> lk(progressM_);
+  if (progress_.token != token) {
+    progress_.pct.reset();
+    progress_.note.clear();
+    progress_.token = token;
+    progress_.phase.reset();
+  }
+  progress_.solve.emplace(solve);
+}
+
+void SolverThread::releaseAfterCancel() {
+  if (backend_) backend_->releaseRetained();
+  if (auto* injected = injectedBackend_.load(std::memory_order_acquire)) injected->releaseRetained();
 }
 
 // Reuse the worker's backend while the requested engine, GPU identity and CPU width match.
@@ -1838,8 +1889,24 @@ void SolverThread::run() {
     // ---- plate-auto: sat table built on the worker (channelsPrep), then simulatePlate ---------
     if (doAuto && admitPlateToken(autoToken)) {
       publishProgress(std::nullopt, {}, autoToken, cryo::app::PlateBackendJobPhase::Preparing);
-      auto onProgress = [this, autoToken](std::optional<double> pct, const std::string& msg) {
-        if (!plateCancellationRequested(autoToken)) publishProgress(pct, msg, autoToken);
+      // E19 run window: once autoToken is cancelled, every stage mark (onProgress) and every CG
+      // iteration or GPU chunk (the backend's monitor) throws SolveCancelled; both run on this
+      // thread. An untokened job (the CLI's --plate-async) never throws, so its monitored path
+      // is byte-compared against the synchronous solve. These locals are declared before the
+      // try blocks below, so the MonitorScope inside each try dies first.
+      SolveTracker tracker;
+      std::string lastNote;  // the engine's last stage note (decides SolveProgress::singleSolve)
+      bool solveCancelled = false;
+      auto onProgress = [this, autoToken, &lastNote](std::optional<double> pct, const std::string& msg) {
+        if (plateCancellationRequested(autoToken)) throw cryo::conduction::SolveCancelled{};
+        lastNote = msg;
+        publishProgress(pct, msg, autoToken);
+      };
+      const auto monitor = [this, autoToken, &tracker, &lastNote](const cryo::conduction::SolveIteration& report) {
+        if (plateCancellationRequested(autoToken)) throw cryo::conduction::SolveCancelled{};
+        if (const std::optional<SolveProgress> solve =
+                tracker.onReport(report, lastNote == cryo::plate::kSingleSolveProgressNote))
+          publishSolve(autoToken, *solve);
       };
 
       // A prep (and thus props) is needed when channels are present, OR a flooded pool spec
@@ -1875,9 +1942,15 @@ void SolverThread::run() {
           publishProgress(std::nullopt, "solving plate", autoToken, cryo::app::PlateBackendJobPhase::Solving);
           cryo::PlateSimResult res;
           try {
-            res = cryo::plate::simulatePlate(prep.input, prep.table, conductionBackend(engines.autoPlate), onProgress,
+            cryo::conduction::ConductionBackend* be = conductionBackend(engines.autoPlate);
+            const MonitorScope scope(be, monitor);
+            res = cryo::plate::simulatePlate(prep.input, prep.table, be, onProgress,
                                              prep.liquidTable, prep.scTable,
                                              [this,autoToken]{return plateCancellationRequested(autoToken);});
+          } catch (const cryo::conduction::SolveCancelled&) {
+            releaseAfterCancel();
+            solveCancelled = true;
+            res = errorPlateResult("cancelled");  // placeholder; never published
           } catch (const std::bad_alloc&) {
             resetBackendAfterOutOfMemory();
             res = outOfMemoryPlateResult();
@@ -1916,9 +1989,15 @@ void SolverThread::run() {
         publishProgress(std::nullopt, "solving plate", autoToken, cryo::app::PlateBackendJobPhase::Solving);
         cryo::PlateSimResult res;
         try {
-          res = cryo::plate::simulatePlate(autoJob, std::nullopt, conductionBackend(engines.autoPlate), onProgress,
+          cryo::conduction::ConductionBackend* be = conductionBackend(engines.autoPlate);
+          const MonitorScope scope(be, monitor);
+          res = cryo::plate::simulatePlate(autoJob, std::nullopt, be, onProgress,
                                            std::nullopt,std::nullopt,
                                            [this,autoToken]{return plateCancellationRequested(autoToken);});
+        } catch (const cryo::conduction::SolveCancelled&) {
+          releaseAfterCancel();
+          solveCancelled = true;
+          res = errorPlateResult("cancelled");  // placeholder; never published
         } catch (const std::bad_alloc&) {
           resetBackendAfterOutOfMemory();
           res = outOfMemoryPlateResult();
@@ -1930,7 +2009,9 @@ void SolverThread::run() {
       }
 
       std::lock_guard<std::mutex> lk(m_);
-      if (finishPlateTokenLocked(autoToken)) {
+      // A SolveCancelled is thrown only for a cancelled token, which finishPlateTokenLocked drops;
+      // solveCancelled keeps the placeholder unpublished even if that token was retired meanwhile.
+      if (finishPlateTokenLocked(autoToken) && !solveCancelled) {
         doneAutoResult_ = std::move(result);
         doneAutoBackend_ = std::move(actualBackend);
         doneAutoToken_ = autoToken;

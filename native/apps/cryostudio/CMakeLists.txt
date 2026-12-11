@@ -1170,7 +1170,7 @@ if(CRYO_BUILD_TESTS)
   set_tests_properties("cryostudio::determinism_guard" PROPERTIES LABELS "determinism;app")
 
   if(CRYO_BUILD_COOLPROP)
-    add_executable(cryostudio_e16_defaults_test tests/e16_defaults_test.cpp solver_thread.cpp crash_handler.cpp transient_pool_context.cpp)
+    add_executable(cryostudio_e16_defaults_test tests/e16_defaults_test.cpp solver_thread.cpp run_progress.cpp crash_handler.cpp transient_pool_context.cpp)
     target_include_directories(cryostudio_e16_defaults_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")
     target_link_libraries(cryostudio_e16_defaults_test PRIVATE cryo_plate cryo_app cryo_props cryo_coupled)
     target_compile_definitions(cryostudio_e16_defaults_test PRIVATE CRYO_HAVE_COOLPROP)
@@ -1189,7 +1189,7 @@ if(CRYO_BUILD_TESTS)
     # presenter (loop_panel_model needs cryo_coolant and cryo_core's private src headers).
     # E18 2F.6: loop_panel_model's presentEvaporatorApplyStatus reuses presentPlateApplyStatus,
     # so the results presenter (with the plate_panel_model it reads its bath title from) links too.
-    add_executable(cryostudio_coolant_preview_test tests/coolant_preview_test.cpp solver_thread.cpp
+    add_executable(cryostudio_coolant_preview_test tests/coolant_preview_test.cpp solver_thread.cpp run_progress.cpp
       crash_handler.cpp transient_pool_context.cpp ui/platelab/loop_panel_model.cpp
       ui/platelab/number_field_model.cpp
       ui/platelab/plate_lab_view_model.cpp ui/platelab/results_panel_model.cpp
@@ -1208,6 +1208,7 @@ if(CRYO_BUILD_TESTS)
   add_executable(cryostudio_solver_thread_test
     tests/solver_thread_test.cpp
     solver_thread.cpp
+    run_progress.cpp              # E19 run window: the worker's SolveTracker
     crash_handler.cpp             # solver_thread.cpp publishes crash-report breadcrumbs
     transient_pool_context.cpp)  # E9/β: the worker's dynamic-pool run-context builder
   # TEMPORARY WP-B link stub — deleted at the WP-A merge (solver_thread.cpp's loop mailbox
