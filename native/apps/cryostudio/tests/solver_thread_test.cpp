@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <new>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -1630,6 +1632,89 @@ void checkPlatePublicationCancellation() {
         "E16 cancelled completion is suppressed while the newer generation publishes normally");
   check(!worker.requestPlateCancel(old),"E16 retired cancellation token cannot touch a later generation");
 }
+
+// E19 no-cap (S5): a std::bad_alloc that escapes an admitted run is published as a failed run
+// with HOST_MEMORY_EXCEEDED, the worker survives, and the next job builds a new backend (the
+// factory counts the backends the worker builds; every odd-numbered one throws from solve()).
+class OutOfMemoryBackend final : public cryo::conduction::ConductionBackend {
+ public:
+  explicit OutOfMemoryBackend(bool throws) : throws_(throws) {}
+  std::unique_ptr<cryo::conduction::ConductionBackend> cpu =
+      cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Cpu, 1);
+  cryo::conduction::ConductionSolution solve(const cryo::conduction::ConductionProblem& problem,
+                                             int threads) override {
+    if (throws_) throw std::bad_alloc();
+    return cpu->solve(problem, threads);
+  }
+  const char* kind() const override { return "cpu"; }
+  const std::string& fallbackReason() const override { return cpu->fallbackReason(); }
+
+ private:
+  bool throws_;
+};
+
+bool outOfMemoryShape(const cryo::PlateSimResult& r) {
+  return !r.ok && r.error == std::optional<std::string>("Out of memory during the run") &&
+         r.warnings.size() == 1 && r.warnings[0].code == "HOST_MEMORY_EXCEEDED" &&
+         r.warnings[0].severity == cryo::WarningSeverity::Critical &&
+         r.warnings[0].message ==
+             "The run ran out of memory after it was admitted. Use a coarser voxel size.";
+}
+
+void checkOutOfMemoryRecovery() {
+  std::atomic<int> built{0};
+  cryostudio::SolverThread worker;
+  worker.setBackendFactoryForTesting([&built]() -> std::unique_ptr<cryo::conduction::ConductionBackend> {
+    const int n = ++built;
+    return std::make_unique<OutOfMemoryBackend>(n % 2 == 1);
+  });
+  // Backend 1 throws during the plate job.
+  worker.submit(sampleInput(), std::nullopt);
+  std::optional<cryostudio::SolverThread::Done> plate;
+  for (int i = 0; i < 4000 && !plate; ++i) {
+    plate = worker.takeResult();
+    if (!plate) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(plate && plate->result && outOfMemoryShape(*plate->result),
+        "E19: bad_alloc in a plate job publishes ok=false with HOST_MEMORY_EXCEEDED");
+  // Backend 2 (built anew after the reset) does not throw: the plate-auto job solves.
+  worker.submitPlateAuto(sampleInput());
+  std::optional<cryostudio::SolverThread::Done> autoDone;
+  for (int i = 0; i < 4000 && !autoDone; ++i) {
+    autoDone = worker.takePlateAutoResult();
+    if (!autoDone) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(autoDone && autoDone->result && autoDone->result->ok && built.load() == 2,
+        "E19: after a bad_alloc the next job builds a new backend and solves");
+  // The transient lane: a backend that throws is reset too (backend 3 after a forced rebuild).
+  worker.setCpuThreadCount(2);  // new settings: the worker builds backend 3, which throws
+  cryo::plate::TransientInput tin;
+  tin.plate = sampleInput();
+  tin.plate.material = cryo::PlateMaterial{"copper", 390, 8960.0, 385.0};
+  cryo::plate::TransientSpec spec;
+  spec.durationS = 5;
+  spec.step.dtMaxS = 1;
+  worker.submitTransient(tin, spec);
+  std::optional<cryostudio::SolverThread::TransientDone> march;
+  for (int i = 0; i < 4000 && !march; ++i) {
+    march = worker.takeTransientResult();
+    if (!march) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(march && march->result && !march->result->ok &&
+            march->result->error == std::optional<std::string>("Out of memory during the run") &&
+            march->result->warnings.size() == 1 &&
+            march->result->warnings[0].code == "HOST_MEMORY_EXCEEDED" &&
+            outOfMemoryShape(march->result->lastStep) && built.load() == 3,
+        "E19: bad_alloc in a transient march publishes ok=false with HOST_MEMORY_EXCEEDED");
+  worker.submitPlateAuto(sampleInput());
+  autoDone.reset();
+  for (int i = 0; i < 4000 && !autoDone; ++i) {
+    autoDone = worker.takePlateAutoResult();
+    if (!autoDone) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(autoDone && autoDone->result && autoDone->result->ok && built.load() == 4,
+        "E19: after the transient's bad_alloc the next job builds backend 4 and solves");
+}
 }  // namespace
 
 void checkWorkerDeviceSelection() {
@@ -1739,6 +1824,7 @@ int main() {
           "completed Adaptive worker disclosure uses actual operator metadata while preserving generation token");
   }
   checkPlatePublicationCancellation();
+  checkOutOfMemoryRecovery();  // E19 no-cap (S5)
   cryostudio::SolverThread solver;
   check(!solver.busy(), "a new solver is idle");
 

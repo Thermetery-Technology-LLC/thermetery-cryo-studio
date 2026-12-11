@@ -42,6 +42,12 @@ ChannelPortLayers channelPortLayers(bool bodiesActive, std::int64_t addedLayers,
 /// Method/schema refusal before geometry or property work; absent/explicit Uniform returns nullopt.
 std::optional<cryo::PlateSimResult> plateDiscretizationRefusal(const cryo::PlateSimInput& input);
 
+/// E19 no-cap: stage A of the host memory admission alone, for a caller that must refuse before
+/// its own work on the grid (the app's Run). The refusal preparePlate gives before voxelize, or
+/// nullopt: no budget, an invalid size or box, a grid past the structural ceiling, or a lower
+/// bound that fits. Uniform only: an Adaptive caller does not ask.
+std::optional<cryo::PlateSimResult> hostMemoryStageARefusal(const cryo::PlateSimInput& input);
+
 /// `liquidTable` (E7β) is present-IFF the input carries `channels.phase == 'singlePhase'`; the
 /// single-phase branch consumes it (mirror of runPlateSim's 4th arg). `scTable` (E7ζ) is
 /// present-IFF `channels.phase == 'supercritical'` AND the caller's prep validated P > Pcrit and

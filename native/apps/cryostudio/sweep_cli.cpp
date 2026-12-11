@@ -21,6 +21,7 @@
 
 #include "cli_options.hpp"
 #include "cryo/app/app_state.hpp"
+#include "cryo/app/host_memory.hpp"  // E19 no-cap: the per-run host memory budget
 #include "cryo/app/run_record.hpp"
 #include "cryo/conduction.hpp"
 #include "cryo/plate/design_lower.hpp"  // kSampleMeshName
@@ -153,6 +154,8 @@ int runSweepCommand(const Options& opts) {
 
   // ---- the design: the plate-e2e prologue (open, then the sample or an imported STL) ----------
   cryo::app::AppState app;
+  // E19 no-cap: this machine's per-run budget (CRYO_HOST_MEMORY_BYTES overrides it).
+  app.hostMemoryBudget = cryo::app::hostRunBudgetFromEnvironment();
   std::string loadError;
   if (!loadHeadlessAppSource(app, /*demoId=*/{}, opts.openPath, loadError)) {
     std::fprintf(stderr, "sweep: %s\n", loadError.c_str());

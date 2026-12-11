@@ -809,7 +809,9 @@ class AppState {
   /// Derived from the current state alone (no cache, no history), so the card and Run agree after
   /// undo, redo and a change of the cell size or method. Generates the plate when a readable block
   /// is set and voxelizes it when the invariant applies. All false and empty without a generator.
-  ColdPlateGeneratorStatus coldPlateGeneratorStatus() const;
+  /// E19 no-cap: `atRun` is a Run's check (Run, the sweep, the window's transient Run): a grid
+  /// over hostMemoryBudget holds, so the solve gives the memory refusal.
+  ColdPlateGeneratorStatus coldPlateGeneratorStatus(bool atRun = false) const;
   /// Explicitly acknowledge a source-body remap (empty id acknowledges revised visibility).
   void resolveGeometryBinding(const std::string& bodyId);
   /// Preserve pending geometry review through an authored source-body rename or duplicate.

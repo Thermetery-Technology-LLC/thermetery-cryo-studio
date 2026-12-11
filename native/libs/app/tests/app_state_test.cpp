@@ -3050,6 +3050,44 @@ void beginRunPlateFloodedAssembly() {
     check(s.serializeDesign() == saved, "E19: the budget is not saved in the design");
   }
 
+  // E19 no-cap (S5): Run's stage A at the app boundary. A budget the grid's lower bound does not
+  // fit refuses Run with the solve's own error and HOST_MEMORY_EXCEEDED text, and takes no claim;
+  // with no budget the same plate is admitted.
+  {
+    AppState s;
+    s.setPlateMesh(std::make_shared<TriangleMesh>(
+                       cryo::plate::makeBoxMesh({0, 0, 0}, {0.01, 0.01, 0.01})),
+                   std::string("box.stl"));
+    s.engineReady({});
+    s.hostMemoryBudget = 1;
+    const WorkerStatus before = s.workerStatus();
+    const std::optional<PlateSimInput> input = s.plateInput();
+    const std::optional<PlateSimResult> engine =
+        input ? cryo::plate::hostMemoryStageARefusal(*input) : std::nullopt;
+    check(engine.has_value(), "E19: the engine's stage A refuses budget 1");
+    check(!s.beginRunPlate().has_value() && !s.plate.running,
+          "E19: budget 1: beginRunPlate returns nullopt and starts nothing");
+    const auto& r = s.plate.result;
+    check(r && !r->ok && r->error == std::optional<std::string>("Not enough memory for this run"),
+          "E19: budget 1: the result carries 'Not enough memory for this run'");
+    check(r && r->warnings.size() == 1 && r->warnings[0].code == "HOST_MEMORY_EXCEEDED" &&
+              r->warnings[0].severity == WarningSeverity::Critical &&
+              r->warnings[0].message.rfind("This run needs at least ", 0) == 0 &&
+              r->warnings[0].message.find(" grid cells; this machine can give one run 0.0 GB. "
+                                          "Use a coarser voxel size or Adaptive meshing.") !=
+                  std::string::npos,
+          "E19: budget 1: one HOST_MEMORY_EXCEEDED with the 'at least' text");
+    check(r && engine && r->warnings.size() == 1 && engine->warnings.size() == 1 &&
+              r->warnings[0].message == engine->warnings[0].message && r->error == engine->error,
+          "E19: budget 1: the app's texts are the engine's, byte for byte");
+    check(s.workerStatus() == before, "E19: budget 1: the engine is not claimed");
+    s.hostMemoryBudget.reset();
+    const auto run = s.beginRunPlate();
+    check(run.has_value() && s.plate.running && !run->input.hostMemoryBudgetBytes,
+          "E19: no budget: the same plate is admitted");
+    if (run) s.cancelRunPlate(run->token);
+  }
+
   // manual source with an explicit refrigerant + positive pressure → flooded set.
   {
     AppState s;
@@ -4693,6 +4731,23 @@ void plateLoopRunPhases() {
     meshed(s);  // the same mesh beginRunPlate needs: the slot was never claimed by the refusal
     check(s.beginRunPlate().has_value(),
           "a refused loop run never claimed the Plate slot (beginRunPlate still can)");
+  }
+  // E19 no-cap (S5): the loop's Run takes the same stage A. Budget 1 refuses with the memory
+  // texts and claims nothing; no budget admits the same loop.
+  {
+    AppState s;
+    meshed(s);
+    s.plate.loop = manualLoopUi(1, 1);
+    s.hostMemoryBudget = 1;
+    check(!s.beginRunPlateLoop().has_value() && !s.plate.running,
+          "E19: budget 1: beginRunPlateLoop returns nullopt and starts nothing");
+    check(s.plate.result && !s.plate.result->ok &&
+              s.plate.result->error == std::optional<std::string>("Not enough memory for this run") &&
+              s.plate.result->warnings.size() == 1 &&
+              s.plate.result->warnings[0].code == "HOST_MEMORY_EXCEEDED",
+          "E19: budget 1: the loop's refusal carries the memory texts");
+    s.hostMemoryBudget.reset();
+    check(s.beginRunPlateLoop().has_value(), "E19: no budget: the same loop is admitted");
   }
   // The 2 × 2 assembly: ids, scaled rects, per-station provenance, the revision capture.
   {

@@ -30,6 +30,8 @@
 #include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed/labelComponents (F10 load guard)
 #include "cryo/plate/design_lower.hpp"    // kSampleMeshName (the E12β pool presets' sentinel mesh)
 #include "cryo/plate/adaptive_plate.hpp"
+#include "cryo/plate/simulate.hpp"     // E19 no-cap: hostMemoryStageARefusal (Run)
+#include "cryo/conduction_memory.hpp"  // E19 no-cap: uniformHostBytes (the Run-time cavity check)
 #include "cryo/plate/sample.hpp"    // generateBathPotMesh (E7δ design presets)
 #include "cryo/plate/stl.hpp"       // rotateMesh90/translateMesh/splitComponents (deriveImportedMesh)
 #include "cryo/plate/voxelize.hpp"  // voxelize (F10 load-path void-classification guard)
@@ -1778,10 +1780,15 @@ namespace {
 // cap (GRID_TOO_LARGE, TOO_MANY_SOLID_CELLS or GRID_CAP_UNSUPPORTED) there is nothing to classify and
 // the check holds, so the solve refuses with its own cap message instead of a void message that asks
 // for another voxel size. Any other voxelization failure does not hold.
+//
+// E19 no-cap: `budget` is the run's host memory budget (AppState::hostMemoryBudget). At Run
+// (`atRun`), a grid whose memory estimate (cryo/conduction_memory.hpp) is over the budget holds
+// after voxelize and before classification, so the solve reports the memory refusal.
 bool voidClassificationHolds(const TriangleMesh& mesh, double voxelSize,
                              std::optional<int64_t> maxTotalCells,
                              std::optional<int64_t> maxSolidCells, const PortRegion& sealA,
-                             const PortRegion& sealB, int expectedComponents, bool sealed) {
+                             const PortRegion& sealB, int expectedComponents, bool sealed,
+                             std::optional<std::uint64_t> budget, bool atRun) {
   const cryo::plate::VoxelizeOutcome vox =
       cryo::plate::voxelize(mesh, voxelSize, maxTotalCells, maxSolidCells);
   if (!vox.ok) {
@@ -1790,6 +1797,14 @@ bool voidClassificationHolds(const TriangleMesh& mesh, double voxelSize,
           w.code == "GRID_CAP_UNSUPPORTED")
         return true;  // a cap refusal: the solve refuses with its own message
     return false;
+  }
+  if (atRun && budget) {
+    const std::uint64_t total = static_cast<std::uint64_t>(vox.grid.nx) *
+                                static_cast<std::uint64_t>(vox.grid.ny) *
+                                static_cast<std::uint64_t>(vox.grid.nz);
+    if (cryo::conduction::memory::uniformHostBytes(
+            total, static_cast<std::uint64_t>(vox.solidCount)) > *budget)
+      return true;  // the solve refuses with the memory refusal
   }
   const std::vector<std::uint8_t> cls = cryo::plate::classifyVoidsSealed(vox.grid, sealA, sealB);
   int internal = 0;
@@ -1810,14 +1825,15 @@ bool presetVoidClassificationHolds(const PlateDesignPreset& preset, const Triang
   if (isBath) {
     const PortRegion seal = bathPotSeal(preset.px, preset.py, preset.pz, preset.wall);
     return voidClassificationHolds(mesh, voxelSize, maxTotalCells, maxSolidCells, seal, seal, 1,
-                                   true);
+                                   true, std::nullopt, false);
   }
   return voidClassificationHolds(mesh, voxelSize, maxTotalCells, maxSolidCells, preset.chInlet,
-                                 preset.chOutlet, 1, false);
+                                 preset.chOutlet, 1, false, std::nullopt, false);
 }
 
 // A refused plate run has no field or operating point. Preserve the reason for the Results pane.
-std::shared_ptr<PlateSimResult> plateRunRefusal(std::string error) {
+std::shared_ptr<PlateSimResult> plateRunRefusal(std::string error,
+                                                std::vector<SimWarning> warnings) {
   constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
   auto r = std::make_shared<PlateSimResult>();
   r->ok = false;
@@ -1832,7 +1848,12 @@ std::shared_ptr<PlateSimResult> plateRunRefusal(std::string error) {
   r->iterations = 0;
   r->residual = kNaN;
   r->error = std::move(error);
+  r->warnings = std::move(warnings);
   return r;
+}
+
+std::shared_ptr<PlateSimResult> plateRunRefusal(std::string error) {
+  return plateRunRefusal(std::move(error), {});
 }
 
 }  // namespace
@@ -2248,7 +2269,9 @@ static void installGeneratedColdPlate(AppState& st, const cryo::plate::ColdPlate
 // refusal at once, as the spec says, and coldPlateGeneratorStatus() re-derives it for the card
 // and for Run, so undo, redo and a later change of the cell size or method are checked again.
 static std::optional<std::string> generatedVoidRefusal(const PlateLabState& plate,
-                                                       const cryo::plate::ColdPlateSpec& spec) {
+                                                       const cryo::plate::ColdPlateSpec& spec,
+                                                       std::optional<std::uint64_t> budget,
+                                                       bool atRun) {
   const bool uniform =
       !plate.discretization || plate.discretization->mode == DiscretizationMode::Uniform;
   if (!uniform || plate.wettedMode != WettedMode::InternalChannels || !plate.mesh ||
@@ -2258,7 +2281,7 @@ static std::optional<std::string> generatedVoidRefusal(const PlateLabState& plat
       spec.pattern == cryo::plate::ColdPlatePattern::Parallel ? spec.channelCount : 1;
   if (voidClassificationHolds(*plate.mesh, plate.voxelSize, plate.maxTotalCells,
                               plate.maxSolidCells, *plate.channels.inlet, *plate.channels.outlet,
-                              expected, false))
+                              expected, false, budget, atRun))
     return std::nullopt;
   const std::string cavities = expected == 1 ? std::string("one enclosed channel")
                                              : std::to_string(expected) + " enclosed channels";
@@ -2268,11 +2291,12 @@ static std::optional<std::string> generatedVoidRefusal(const PlateLabState& plat
 }
 
 static void checkGeneratedVoids(AppState& st, const cryo::plate::ColdPlateSpec& spec) {
-  if (std::optional<std::string> refusal = generatedVoidRefusal(st.plate, spec))
+  if (std::optional<std::string> refusal =
+          generatedVoidRefusal(st.plate, spec, st.hostMemoryBudget, false))
     st.plate.result = plateRunRefusal(std::move(*refusal));
 }
 
-AppState::ColdPlateGeneratorStatus AppState::coldPlateGeneratorStatus() const {
+AppState::ColdPlateGeneratorStatus AppState::coldPlateGeneratorStatus(bool atRun) const {
   ColdPlateGeneratorStatus out;
   if (!plate.generator || !plate.generator->spec) return out;
   out.readable = true;
@@ -2283,7 +2307,7 @@ AppState::ColdPlateGeneratorStatus AppState::coldPlateGeneratorStatus() const {
   out.matchesParameters = true;
   // Only the plate the parameters build is held to their channel count: an embedded mesh that
   // differs (or the sample a design names) is solved as it stands, like any other mesh.
-  out.voidRefusal = generatedVoidRefusal(plate, *plate.generator->spec);
+  out.voidRefusal = generatedVoidRefusal(plate, *plate.generator->spec, hostMemoryBudget, atRun);
   return out;
 }
 
@@ -2355,9 +2379,24 @@ std::optional<cryo::plate::ColdPlateSpecError> AppState::applyColdPlateGenerator
 // no claim on the engine. Absent generator: nothing is generated or voxelized.
 static bool refuseGeneratedVoidsAtRun(AppState& st) {
   if (!st.plate.generator) return false;
-  std::optional<std::string> refusal = st.coldPlateGeneratorStatus().voidRefusal;
+  std::optional<std::string> refusal = st.coldPlateGeneratorStatus(true).voidRefusal;
   if (!refusal) return false;
   st.plate.result = plateRunRefusal(std::move(*refusal));
+  st.plate.resultPresentationProvenance.reset();
+  return true;
+}
+
+// E19 no-cap: Run's stage A of the host memory admission (the lower bound of the grid the solve
+// would build, against AppState::hostMemoryBudget), before the cavity check voxelizes on this
+// thread. Uniform only. A refusal is published as the failed result, with the solve's own error
+// and HOST_MEMORY_EXCEEDED warning, and the caller takes no claim on the engine.
+static bool refuseHostMemoryAtRun(AppState& st, const PlateSimInput& input) {
+  if (input.discretization && input.discretization->mode != DiscretizationMode::Uniform)
+    return false;
+  std::optional<PlateSimResult> refusal = cryo::plate::hostMemoryStageARefusal(input);
+  if (!refusal) return false;
+  st.plate.result = plateRunRefusal(refusal->error.value_or(std::string()),
+                                    std::move(refusal->warnings));
   st.plate.resultPresentationProvenance.reset();
   return true;
 }
@@ -2994,6 +3033,7 @@ std::optional<PlateRunRequest> AppState::beginPlateJob(bool preparing) {
     return std::nullopt;
   }
   PlateSimInput& input = run->input;
+  if (!preparing && refuseHostMemoryAtRun(*this, input)) return std::nullopt;  // E19: no claim
   if (refuseGeneratedVoidsAtRun(*this)) return std::nullopt;  // E18 2A.4: the claim is not taken
   engineCoordinator = started->coordinator;
   plate.running = true;
@@ -3622,6 +3662,7 @@ std::optional<PlateLoopRunRequest> AppState::beginRunPlateLoop() {
   if (!input.has_value()) return std::nullopt;
   const auto started = startEngineJob(engineCoordinator, EngineJobKind::Plate);
   if (!started.has_value()) return std::nullopt;
+  if (refuseHostMemoryAtRun(*this, *input)) return std::nullopt;  // E19: no claim
   if (refuseGeneratedVoidsAtRun(*this)) return std::nullopt;  // E18 2A.4: the claim is not taken
   engineCoordinator = started->coordinator;
   plate.running = true;

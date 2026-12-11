@@ -1573,6 +1573,19 @@ if(CRYO_BUILD_TESTS)
     PASS_REGULAR_EXPRESSION "hidden or tagged as a source body, so no plate geometry remains"
     FAIL_REGULAR_EXPRESSION "pass --plate-use-sample")
 
+  # E19 no-cap (S5): --run-plate under CRYO_HOST_MEMORY_BYTES = 1 MiB, a budget no run fits. The
+  # CLI reads the budget, refuses at the app boundary, prints the result's own error ('Not enough
+  # memory for this run', never the generic 'no mesh or engine busy' line) and exits 1
+  # (run_plate_host_memory.cmake). COOLPROP-free.
+  add_test(NAME "cryostudio::run_plate_host_memory"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-six-faces.design.json"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/run_plate_host_memory.cmake")
+  set_tests_properties("cryostudio::run_plate_host_memory" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_HOST_MEMORY_BYTES=1048576")
+
   # The same refusal through the transient entry point (its own copy of the branch). The
   # "transient:" prefix in the pass pattern also proves the transient runner, not plate-e2e, ran.
   add_test(NAME "cryostudio::component_no_plate_refusal_transient"

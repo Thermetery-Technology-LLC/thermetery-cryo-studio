@@ -208,7 +208,7 @@ std::optional<std::string> plateSweepRefusal(const AppState& app, SweepField fie
   // and no point is submitted. The status generates and voxelizes the plate; create() calls this
   // once per sweep, never per frame.
   if (app.plate.generator.has_value()) {
-    if (std::optional<std::string> voids = app.coldPlateGeneratorStatus().voidRefusal)
+    if (std::optional<std::string> voids = app.coldPlateGeneratorStatus(true).voidRefusal)
       return voids;
   }
   const bool hasChannels = in.channels.has_value();

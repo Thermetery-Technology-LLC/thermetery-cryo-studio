@@ -44,6 +44,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -494,6 +495,13 @@ class SolverThread {
   void setInjectedBackend(cryo::conduction::ConductionBackend* b) {
     injectedBackend_.store(b, std::memory_order_release);
   }
+
+  /// Test seam (E19 no-cap): the worker builds its own backends with `factory` instead of
+  /// makeConductionBackend. Call BEFORE the first plate submit.
+  void setBackendFactoryForTesting(
+      std::function<std::unique_ptr<cryo::conduction::ConductionBackend>()> factory) {
+    backendFactory_ = std::move(factory);
+  }
  private:
   struct EngineSettings {
     cryo::conduction::BackendPreference preference{cryo::conduction::BackendPreference::Cpu};
@@ -508,6 +516,9 @@ class SolverThread {
   // Lazily create the worker-confined conduction backend for the claimed work. Called ONLY from
   // run(); logs the engine + any degradation reason to stderr once.
   cryo::conduction::ConductionBackend* conductionBackend(const EngineSettings& settings);
+  // E19 no-cap: after a std::bad_alloc escaped a run, drop the backend (its caches may be half
+  // built) so the next job builds a new one; an injected backend releases what it retains.
+  void resetBackendAfterOutOfMemory();
   // Re-publish engineDesc_ after a job completes (worker only) — describe() is per-solve-dynamic
   // on the GPU engine (mid-session degradation must reach the UI disclosure line).
   void publishEngineDesc(const cryo::PlateSimResult* completed = nullptr, bool adaptiveRequested = false);
@@ -679,6 +690,7 @@ class SolverThread {
   std::string engineDesc_;  // guarded by engineDescM_; written by the worker at backend build
   std::atomic<cryo::conduction::ConductionBackend*> injectedBackend_{nullptr};
   std::shared_ptr<cryo::conduction::ConductionBackend> backend_;
+  std::function<std::unique_ptr<cryo::conduction::ConductionBackend>()> backendFactory_;  // tests
 
   std::atomic<bool> busy_{false};
   mutable std::mutex progressM_;

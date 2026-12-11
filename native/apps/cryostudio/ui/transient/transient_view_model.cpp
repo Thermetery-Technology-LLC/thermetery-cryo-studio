@@ -614,7 +614,7 @@ TransientSubmitInput transientSubmitInput(const cryo::app::AppState& app) {
   TransientSubmitInput out;
   if ((out.refusal = app.singlePhaseChannelSetupBlocker(true))) return out;
   if (app.plate.generator.has_value()) {
-    if (std::optional<std::string> refusal = app.coldPlateGeneratorStatus().voidRefusal) {
+    if (std::optional<std::string> refusal = app.coldPlateGeneratorStatus(true).voidRefusal) {
       out.refusal = std::move(refusal);
       return out;
     }

@@ -46,6 +46,7 @@
 #include "ui/platelab/loadmap_editor.hpp"  // N7: drawLoadMapEditor
 #include "cryo/app/loadmap.hpp"
 #include "cryo/app/project_file_io.hpp"
+#include "cryo/app/host_memory.hpp"  // E19 no-cap: the per-run host memory budget
 #include "ui/platelab/loop_panel.hpp"      // E13/P2: the native-only Loop card + results section
 #include "ui/platelab/plate_panels.hpp"    // N7: PlateLabUiState + the four plate-lab cards
 #include "ui/platelab/plate_viewport.hpp"
@@ -3226,6 +3227,8 @@ int runWindowSession(const Options& opts) {
   ShellState app;
   ShellSessionLifetime shellLifetime{app, gpu->device()};
   app.cpuThreads = opts.cpuThreads;
+  // E19 no-cap: this machine's per-run host memory budget (CRYO_HOST_MEMORY_BYTES overrides it).
+  app.app.hostMemoryBudget = cryo::app::hostRunBudgetFromEnvironment();
   const std::filesystem::path stateDirectory =
       cryostudio::resolveStateDirectory(opts.stateDir, opts.frameLimited);
   app.recentFiles.load(stateDirectory);

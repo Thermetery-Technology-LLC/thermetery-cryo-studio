@@ -626,6 +626,11 @@ std::optional<cryo::PlateSimResult> plateDiscretizationRefusal(const cryo::Plate
   return simprep::discretizationRefusal(input);
 }
 
+std::optional<cryo::PlateSimResult> hostMemoryStageARefusal(const cryo::PlateSimInput& input) {
+  std::vector<cryo::SimWarning> warnings;
+  return simprep::memoryStageARefusal(input, simprep::AdmissionExtras{}, warnings);
+}
+
 cryo::PlateSimResult simulatePlate(
     const cryo::PlateSimInput& input, const std::optional<cryo::SatTable>& table,
     cc::ConductionBackend* backend,

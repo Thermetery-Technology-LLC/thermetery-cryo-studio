@@ -22,6 +22,7 @@
 #include "bath_fluids.hpp"  // cryo::plate::bathFluidUsesTable (libs/plate/src, reached via CMake)
 #include "cli_options.hpp"
 #include "cryo/app/app_state.hpp"
+#include "cryo/app/host_memory.hpp"  // E19 no-cap: the per-run host memory budget
 #include "cryo/app/project_file_io.hpp"
 #include "cryo/conduction.hpp"
 #include "cryo/plate/design_lower.hpp"
@@ -178,6 +179,8 @@ int runPlateE2eCommand(const Options& opts) {
   const std::string designBytes = stream.str();
 
   cryo::app::AppState app;
+  // E19 no-cap: this machine's per-run budget (CRYO_HOST_MEMORY_BYTES overrides it).
+  app.hostMemoryBudget = cryo::app::hostRunBudgetFromEnvironment();
   cryo::app::AppState::LoadResult loaded = app.loadDesign(designBytes);
   if (!loaded.ok) {
     std::fprintf(stderr, "plate-e2e: design load: %s\n", loaded.error.c_str());
@@ -258,10 +261,15 @@ int runPlateE2eCommand(const Options& opts) {
                                    app.plate.loop->sink->kind == cryo::SinkKind::FromCycle;
     if (loopSinkFromCycle && !solveCycleForPlate(app)) return 1;
 #endif
+    const std::shared_ptr<const cryo::PlateSimResult> resultBeforeLoop = app.plate.result;
     std::optional<cryo::app::PlateLoopRunRequest> loopRun = app.beginRunPlateLoop();
     if (!loopRun.has_value()) {
+      // E19 no-cap: a refused claim published its reason as the failed result; name it.
+      const bool refused = app.plate.result != resultBeforeLoop && app.plate.result &&
+                           app.plate.result->error.has_value();
       std::fprintf(stderr, "plate-e2e: --run-plate-loop: %s\n",
-                   app.loopRunBlocker().value_or("engine busy").c_str());
+                   refused ? app.plate.result->error->c_str()
+                           : app.loopRunBlocker().value_or("engine busy").c_str());
       return 1;
     }
     const cryo::app::EngineJobToken loopToken = loopRun->token;
@@ -474,6 +482,7 @@ int runPlateE2eCommand(const Options& opts) {
         !solveCycleForPlate(app)) return 1;
 #endif
   }
+  const std::shared_ptr<const cryo::PlateSimResult> resultBeforeRun = app.plate.result;
   std::optional<cryo::app::PlateRunRequest> plateRun = app.beginRunPlate();
   if (!plateRun) {
     if (const auto blocker = app.platePowerSearchBlocker()) {
@@ -486,6 +495,14 @@ int runPlateE2eCommand(const Options& opts) {
     if (!emptyImport.empty()) {
       std::fprintf(stderr, "plate-e2e: beginRunPlate returned nullopt: %s\n",
                    emptyImport.c_str());
+      return 1;
+    }
+    // E19 no-cap: a refused claim published its reason as the failed result (the memory
+    // admission, the cavity check, a blocker); name it.
+    if (app.plate.result != resultBeforeRun && app.plate.result &&
+        app.plate.result->error.has_value()) {
+      std::fprintf(stderr, "plate-e2e: beginRunPlate returned nullopt: %s\n",
+                   app.plate.result->error->c_str());
       return 1;
     }
     // E18 2A.4: a generated plate that fails the void invariant is refused at Run; name it.

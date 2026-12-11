@@ -23,6 +23,7 @@
 #include "bath_fluids.hpp"  // cryo::plate::bathFluidUsesTable
 #include "cli_options.hpp"
 #include "cryo/app/app_state.hpp"
+#include "cryo/app/host_memory.hpp"  // E19 no-cap: the per-run host memory budget
 #include "cryo/app/plate_material.hpp"  // E9 (D-E9-6) catalog resolution at the transient seam
 #include "cryo/conduction.hpp"
 #include "cryo/plate/design_lower.hpp"  // kSampleMeshName
@@ -770,6 +771,8 @@ int runTransientCommand(const Options& opts) {
   const std::string designBytes = stream.str();
 
   cryo::app::AppState app;
+  // E19 no-cap: this machine's per-run budget (CRYO_HOST_MEMORY_BYTES overrides it).
+  app.hostMemoryBudget = cryo::app::hostRunBudgetFromEnvironment();
   const cryo::app::AppState::LoadResult loaded = app.loadDesign(designBytes);
   if (!loaded.ok) {
     std::fprintf(stderr, "transient: design load: %s\n", loaded.error.c_str());
@@ -794,6 +797,7 @@ int runTransientCommand(const Options& opts) {
     std::fprintf(stderr, "transient: %s\n", reason->c_str());
     return 1;
   }
+  const std::shared_ptr<const cryo::PlateSimResult> resultBeforeRun = app.plate.result;
   std::optional<cryo::app::PlateRunRequest> plateRun = app.beginRunPlate();
   if (!plateRun) {
     // E14 (D-E14-18): name an import that left no plate geometry instead of "no mesh".
@@ -801,6 +805,13 @@ int runTransientCommand(const Options& opts) {
     if (!emptyImport.empty()) {
       std::fprintf(stderr, "transient: beginRunPlate returned nullopt: %s\n",
                    emptyImport.c_str());
+      return 1;
+    }
+    // E19 no-cap: a refused claim published its reason as the failed result; name it.
+    if (app.plate.result != resultBeforeRun && app.plate.result &&
+        app.plate.result->error.has_value()) {
+      std::fprintf(stderr, "transient: beginRunPlate returned nullopt: %s\n",
+                   app.plate.result->error->c_str());
       return 1;
     }
     // E18 2A.4: a generated plate that fails the void invariant is refused at Run; name it.

@@ -21,15 +21,18 @@
 #include <variant>
 #include <vector>
 
+#include "cryo/conduction_memory.hpp"  // E19 no-cap: uniformHostBytes
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/loadmap.hpp"
 #include "cryo/plate/cold_plate_generator.hpp"
 #include "cryo/plate/design_lower.hpp"  // kSampleMeshName
 #include "cryo/plate/sample.hpp"
-#include "cryo/plate/simulate.hpp"  // E19: the solve's own cap refusal
+#include "cryo/plate/simulate.hpp"
+#include "cryo/plate/stl.hpp"  // E19: meshBounds  // E19: the solve's own cap refusal
 #include "cryo/plate/voxelize.hpp"  // E19: MAX_SOLID_CELLS, the grid behind the raised-cap case
 #include "design_file.hpp"  // DesignFile, for lowerDesign (E18 2A.7)
 #include "golden.hpp"
+#include "../../plate/tests/address_space_limit.hpp"  // E19: refusal before allocation
 
 #include <nlohmann/json.hpp>
 
@@ -677,6 +680,62 @@ void voidInvariantFollowsState() {
   check(s.redoPlateEdit() && s.plate.voxelSize == 0.0025, "invariant: redo restores 2.5 mm");
   check(s.coldPlateGeneratorStatus().voidRefusal.has_value() && !s.beginRunPlate(),
         "invariant: after redo the status and Run both refuse");
+  // E19 no-cap (S5): a budget the grid cannot fit is refused at Run before the cavity check, so
+  // the coarse plate shows the memory text, not the void text, and no claim is taken.
+  s.hostMemoryBudget = 1;
+  check(!s.beginRunPlate() && !s.plate.running, "E19: budget 1: Run refuses the coarse plate");
+  check(s.plate.result && !s.plate.result->ok &&
+            s.plate.result->error == std::optional<std::string>("Not enough memory for this run") &&
+            s.plate.result->warnings.size() == 1 &&
+            s.plate.result->warnings[0].code == "HOST_MEMORY_EXCEEDED" &&
+            s.plate.result->error != coarse.voidRefusal,
+        "E19: budget 1: Run shows the memory text, not the void text");
+  // The order: Run's memory check comes before the cavity check voxelizes. Explicit keys at the
+  // structural ceiling let voxelize build a grid of about 1.5e9 cells; under an address-space
+  // limit of the current size + 1 GiB, a cavity check run first would throw std::bad_alloc
+  // instead of refusing. Linux only (elsewhere the limit is not set and this is skipped).
+  {
+    AppState big;
+    big.engineReady({});
+    big.createColdPlate(ColdPlatePattern::Parallel);
+    big.plate.discretization = DiscretizationSpec{1, DiscretizationMode::Uniform, std::nullopt};
+    big.plate.maxTotalCells = cryo::plate::MAX_STRUCTURAL_CELLS;
+    big.plate.maxSolidCells = cryo::plate::MAX_STRUCTURAL_CELLS;
+    const cryo::plate::MeshBounds bb = cryo::plate::meshBounds(*big.plate.mesh);
+    const double volume = (bb.max[0] - bb.min[0]) * (bb.max[1] - bb.min[1]) * (bb.max[2] - bb.min[2]);
+    big.plate.voxelSize = std::cbrt(volume / 1.5e9);
+    big.markPlateInputChanged();
+    big.hostMemoryBudget = 1;
+    bool threw = false;
+    bool refused = false;
+    if (cryo::testing::runUnderAddressSpaceLimit(1ull << 30, [&] { refused = !big.beginRunPlate(); },
+                                                 &threw)) {
+      check(!threw && refused && big.plate.result &&
+                big.plate.result->error ==
+                    std::optional<std::string>("Not enough memory for this run"),
+            "E19: Run refuses for memory before the cavity check voxelizes a 1.5e9-cell grid");
+    }
+  }
+  // A budget stage A passes but the voxelized grid's estimate does not: at Run the cavity check
+  // holds (the solve gives the memory refusal), while the card's check still classifies.
+  {
+    const cryo::plate::VoxelizeOutcome vox =
+        cryo::plate::voxelize(*s.plate.mesh, s.plate.voxelSize, std::nullopt, std::nullopt);
+    const auto total = static_cast<std::uint64_t>(vox.grid.nx) *
+                       static_cast<std::uint64_t>(vox.grid.ny) *
+                       static_cast<std::uint64_t>(vox.grid.nz);
+    s.hostMemoryBudget = cryo::conduction::memory::uniformHostBytes(
+                             total, static_cast<std::uint64_t>(vox.solidCount)) - 1;
+    check(s.coldPlateGeneratorStatus().voidRefusal.has_value(),
+          "E19: the card's check still refuses the coarse plate under the budget");
+    check(!s.coldPlateGeneratorStatus(true).voidRefusal,
+          "E19: at Run, a grid over the budget holds the cavity check");
+    const auto run = s.beginRunPlate();
+    check(run.has_value() && s.plate.running && run->input.hostMemoryBudgetBytes == s.hostMemoryBudget,
+          "E19: Run is submitted with the budget, for the solve to refuse");
+    if (run) s.cancelRunPlate(run->token);
+  }
+  s.hostMemoryBudget.reset();
   // A plate that does not match its parameters is not held to their count.
   s.plate.voxelSize = 0.0005;
   s.markPlateInputChanged();

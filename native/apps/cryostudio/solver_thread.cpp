@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <exception>
 #include <limits>
+#include <new>  // std::bad_alloc (E19 no-cap)
 #include <utility>
 
 #include "crash_handler.hpp"  // solver-progress breadcrumb for crash reports
@@ -1072,6 +1073,28 @@ cryo::PlateLoopResult errorPlateLoopResult(const std::string& message,
   r.warnings = std::move(warnings);
   return r;
 }
+
+// E19 no-cap: a std::bad_alloc that escaped a run the host memory admission let through (the
+// estimate was short, or other programs took the memory). Published as a failed run.
+constexpr const char* kOutOfMemoryError = "Out of memory during the run";
+std::vector<cryo::SimWarning> outOfMemoryWarnings() {
+  return {cryo::SimWarning{"HOST_MEMORY_EXCEEDED", cryo::WarningSeverity::Critical,
+                           "The run ran out of memory after it was admitted. Use a coarser voxel "
+                           "size."}};
+}
+cryo::PlateSimResult outOfMemoryPlateResult() {
+  cryo::PlateSimResult r = errorPlateResult(kOutOfMemoryError);
+  r.warnings = outOfMemoryWarnings();
+  return r;
+}
+cryo::plate::TransientResult outOfMemoryTransientResult() {
+  cryo::plate::TransientResult r;
+  r.ok = false;
+  r.error = kOutOfMemoryError;
+  r.warnings = outOfMemoryWarnings();
+  r.lastStep = outOfMemoryPlateResult();
+  return r;
+}
 }  // namespace
 
 SolverThread::SolverThread() { worker_ = std::thread([this] { run(); }); }
@@ -1448,8 +1471,9 @@ cryo::conduction::ConductionBackend* SolverThread::conductionBackend(const Engin
   if (!builtEngine_ || (injected == nullptr && *builtEngine_ != settings)) {
     if (injected == nullptr) {
       backend_.reset();
-      backend_ = cryo::conduction::makeConductionBackend(
-          settings.preference, settings.cpuThreads, settings.deviceId);
+      backend_ = backendFactory_ ? backendFactory_()
+                                 : cryo::conduction::makeConductionBackend(
+                                       settings.preference, settings.cpuThreads, settings.deviceId);
     }
     builtEngine_ = settings;
     cryo::conduction::ConductionBackend* be = injected != nullptr ? injected : backend_.get();
@@ -1461,6 +1485,13 @@ cryo::conduction::ConductionBackend* SolverThread::conductionBackend(const Engin
     }
   }
   return injected != nullptr ? injected : backend_.get();
+}
+
+void SolverThread::resetBackendAfterOutOfMemory() {
+  if (backend_) backend_->releaseRetained();  // a retained transient may share it
+  backend_.reset();
+  builtEngine_.reset();
+  if (auto* injected = injectedBackend_.load(std::memory_order_acquire)) injected->releaseRetained();
 }
 
 // Re-publish the engine disclosure AFTER a job completes (worker thread only): describe() is
@@ -1784,9 +1815,15 @@ void SolverThread::run() {
         if (!plateCancellationRequested(plateToken)) publishProgress(pct, msg, plateToken);
       };
 
-      auto result = std::make_shared<cryo::PlateSimResult>(
-          cryo::plate::simulatePlate(plateJob, plateTable, conductionBackend(engines.plate), onProgress,
-              std::nullopt, std::nullopt, [this,plateToken]{return plateCancellationRequested(plateToken);}));
+      std::shared_ptr<cryo::PlateSimResult> result;
+      try {
+        result = std::make_shared<cryo::PlateSimResult>(
+            cryo::plate::simulatePlate(plateJob, plateTable, conductionBackend(engines.plate), onProgress,
+                std::nullopt, std::nullopt, [this,plateToken]{return plateCancellationRequested(plateToken);}));
+      } catch (const std::bad_alloc&) {
+        resetBackendAfterOutOfMemory();
+        result = std::make_shared<cryo::PlateSimResult>(outOfMemoryPlateResult());
+      }
       publishEngineDesc(result.get(),plateJob.discretization&&plateJob.discretization->mode==cryo::DiscretizationMode::Adaptive);
 
       std::lock_guard<std::mutex> lk(m_);
@@ -1836,10 +1873,15 @@ void SolverThread::run() {
           PlatePrepResult prep =
               preparePlateRun(*p, autoJob, autoFluid.has_value() ? &*autoFluid : nullptr);
           publishProgress(std::nullopt, "solving plate", autoToken, cryo::app::PlateBackendJobPhase::Solving);
-          cryo::PlateSimResult res =
-              cryo::plate::simulatePlate(prep.input, prep.table, conductionBackend(engines.autoPlate), onProgress,
-                                         prep.liquidTable, prep.scTable,
-                                         [this,autoToken]{return plateCancellationRequested(autoToken);});
+          cryo::PlateSimResult res;
+          try {
+            res = cryo::plate::simulatePlate(prep.input, prep.table, conductionBackend(engines.autoPlate), onProgress,
+                                             prep.liquidTable, prep.scTable,
+                                             [this,autoToken]{return plateCancellationRequested(autoToken);});
+          } catch (const std::bad_alloc&) {
+            resetBackendAfterOutOfMemory();
+            res = outOfMemoryPlateResult();
+          }
           remapCoolantWarnings(prep, res.warnings);  // E15/M0: no-op on the Water path
           for (cryo::SimWarning& w : prep.warnings) res.warnings.push_back(std::move(w));
           publishEngineDesc(&res,autoJob.discretization&&autoJob.discretization->mode==cryo::DiscretizationMode::Adaptive);
@@ -1872,10 +1914,15 @@ void SolverThread::run() {
       } else {
         // No prep needed ⇒ a plain solve; no props needed (works either build).
         publishProgress(std::nullopt, "solving plate", autoToken, cryo::app::PlateBackendJobPhase::Solving);
-        cryo::PlateSimResult res =
-            cryo::plate::simulatePlate(autoJob, std::nullopt, conductionBackend(engines.autoPlate), onProgress,
-                                      std::nullopt,std::nullopt,
-                                      [this,autoToken]{return plateCancellationRequested(autoToken);});
+        cryo::PlateSimResult res;
+        try {
+          res = cryo::plate::simulatePlate(autoJob, std::nullopt, conductionBackend(engines.autoPlate), onProgress,
+                                           std::nullopt,std::nullopt,
+                                           [this,autoToken]{return plateCancellationRequested(autoToken);});
+        } catch (const std::bad_alloc&) {
+          resetBackendAfterOutOfMemory();
+          res = outOfMemoryPlateResult();
+        }
         publishEngineDesc(&res,autoJob.discretization&&autoJob.discretization->mode==cryo::DiscretizationMode::Adaptive);
 
         actualBackend = engineDescription();
@@ -1920,8 +1967,14 @@ void SolverThread::run() {
         // to the sequential path (gated by coupled::coupled_parallel); a null aux (CoolProp off, or
         // the second backend failed to build) silently keeps the sequential stage 1.
         publishProgress(std::nullopt, "solving coupled plate", coupledToken, cryo::app::PlateBackendJobPhase::Solving);
-        cryo::PlateSimResult res = cryo::coupled::runCoupledPlate(cargs, *p, conductionBackend(engines.coupled),
-                                                                  onProgress, auxProps(), [this,coupledToken]{return plateCancellationRequested(coupledToken);});
+        cryo::PlateSimResult res;
+        try {
+          res = cryo::coupled::runCoupledPlate(cargs, *p, conductionBackend(engines.coupled),
+                                               onProgress, auxProps(), [this,coupledToken]{return plateCancellationRequested(coupledToken);});
+        } catch (const std::bad_alloc&) {
+          resetBackendAfterOutOfMemory();
+          res = outOfMemoryPlateResult();
+        }
         publishEngineDesc(&res,cargs.input.discretization&&cargs.input.discretization->mode==cryo::DiscretizationMode::Adaptive);
         actualBackend = engineDescription();
         result = std::make_shared<cryo::PlateSimResult>(std::move(res));
@@ -1982,12 +2035,17 @@ void SolverThread::run() {
                                  prep.spec.secondary->sink.kind == cryo::SinkKind::FromCycle &&
                                  loopCycleSpec.has_value();
           publishProgress(std::nullopt, "solving plate loop", loopToken, cryo::app::PlateBackendJobPhase::Solving);
-          cryo::PlateLoopResult res =
-              fromCycle ? cryo::coupled::runSecondaryLoop(prep.spec, prep.tables, *loopCycleSpec,
-                                                          *p, conductionBackend(engines.loop), onProgress,
-                                                          shouldCancel)
-                        : cryo::coupled::runPlateLoop(prep.spec, prep.tables, conductionBackend(engines.loop),
-                                                      onProgress, shouldCancel);
+          cryo::PlateLoopResult res;
+          try {
+            res = fromCycle ? cryo::coupled::runSecondaryLoop(prep.spec, prep.tables, *loopCycleSpec,
+                                                              *p, conductionBackend(engines.loop), onProgress,
+                                                              shouldCancel)
+                            : cryo::coupled::runPlateLoop(prep.spec, prep.tables, conductionBackend(engines.loop),
+                                                          onProgress, shouldCancel);
+          } catch (const std::bad_alloc&) {
+            resetBackendAfterOutOfMemory();
+            res = errorPlateLoopResult(kOutOfMemoryError, outOfMemoryWarnings());
+          }
           remapLoopCoolantWarnings(prep, res);  // E15/M1: no-op on a HEOS table
           // Prep warnings ride AFTER the lane's own (the prepareChannelsRun append discipline).
           for (cryo::SimWarning& w : prep.warnings) res.warnings.push_back(std::move(w));
@@ -2107,6 +2165,7 @@ void SolverThread::run() {
 
       cancelledDuringSetup = cancelledDuringSetup || cancellationRequested();
       cryo::plate::TransientResult res;
+      bool outOfMemory = false;
       if (cancelledDuringSetup) {
         // Setup has no completed seed/step to retain, but cancellation is still a successful
         // transport completion — never an error-shaped march failure.
@@ -2115,12 +2174,18 @@ void SolverThread::run() {
         publishProgress(std::nullopt, "cancelled during setup", transientToken);
       } else {
         publishProgress(0.0, "marching transient...", transientToken);
-        if (runInput.plate.discretization &&
-            runInput.plate.discretization->mode == cryo::DiscretizationMode::Adaptive)
-          res = cryo::plate::runAdaptivePlateTransient(runInput, transientSpec, onStep, cancellationRequested, seedTable,conductionBackend(engines.transient));
-        else
-          res = cryo::plate::runTransient(runInput, transientSpec, onStep, seedTable,
-                                          conductionBackend(engines.transient), 0, poolDyn, cancellationRequested);
+        try {
+          if (runInput.plate.discretization &&
+              runInput.plate.discretization->mode == cryo::DiscretizationMode::Adaptive)
+            res = cryo::plate::runAdaptivePlateTransient(runInput, transientSpec, onStep, cancellationRequested, seedTable,conductionBackend(engines.transient));
+          else
+            res = cryo::plate::runTransient(runInput, transientSpec, onStep, seedTable,
+                                            conductionBackend(engines.transient), 0, poolDyn, cancellationRequested);
+        } catch (const std::bad_alloc&) {
+          resetBackendAfterOutOfMemory();
+          res = outOfMemoryTransientResult();
+          outOfMemory = true;  // nothing to replay: no scrub context is retained
+        }
         publishEngineDesc(&res.lastStep,runInput.plate.discretization&&runInput.plate.discretization->mode==cryo::DiscretizationMode::Adaptive);
       }
 #ifdef CRYO_HAVE_COOLPROP
@@ -2134,7 +2199,7 @@ void SolverThread::run() {
       // rebuilds prep + frozen seed + schedule from these). The seed table rides along: pool
       // rigs re-run their frozen seed inside remarchFieldAtStep, and byte-equality requires the
       // SAME table the march used (Lane B's post-85d4d17 signature).
-      if (!cancelledDuringSetup) {
+      if (!cancelledDuringSetup && !outOfMemory) {
         lastTransientInput_ = std::move(runInput);
         lastWaterBackend_ = lastTransientInput_.liquidTable && !injectedBackend_.load() ? backend_ : nullptr;
         lastTransientSpec_ = transientSpec;
