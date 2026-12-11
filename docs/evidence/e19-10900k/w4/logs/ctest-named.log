@@ -1,0 +1,345 @@
+UpdateCTestConfiguration  from :D:/thermetery-wt-e19/native/build/dev-w64devkit-full/DartConfiguration.tcl
+Test project D:/thermetery-wt-e19/native/build/dev-w64devkit-full
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 33
+      Start  33: cpu::golden_support_test
+
+33: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\golden_support_test.exe
+33: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full
+33: Environment variables: 
+33:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+33: Test timeout computed to be: 10000000
+ 1/15 Test  #33: cpu::golden_support_test ...........   Passed    0.02 sec
+test 56
+      Start  56: cpu::conduction_golden
+
+56: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\conduction\conduction_golden_test.exe
+56: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/conduction
+56: Environment variables: 
+56:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+56: Test timeout computed to be: 10000000
+56: [golden] worst |dT| = 1.526e-05 K (index 2854); Rjc = 0.0502174331 (expected 0.0502174331, relErr 0.000e+00)
+56: [golden] iterations native = 220, fixture = 220 (report-only)
+56: [golden] final residual native = 9.722040e-07, fixture = 9.722040e-07
+ 2/15 Test  #56: cpu::conduction_golden .............   Passed    0.05 sec
+test 74
+      Start  74: cycle::cycle_golden_test
+
+74: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\cycle\cycle_golden_test.exe
+74: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/cycle
+74: Environment variables: 
+74:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+74: Test timeout computed to be: 10000000
+74: ==== cycle-cascade-r404a-r23-lines ====
+74: [iterations] cycle-cascade-r404a-r23-lines native=5 fixture=5 frac=0.000 (within 15%, REPORT-ONLY)
+74: ==== cycle-single-r134a-seg8-suction ====
+74: [iterations] cycle-single-r134a-seg8-suction native=3 fixture=3 frac=0.000 (within 15%, REPORT-ONLY)
+74: ==== cycle-single-r134a-txv-noline ====
+74: [iterations] cycle-single-r134a-txv-noline native=3 fixture=3 frac=0.000 (within 15%, REPORT-ONLY)
+74: ==== cycle-single-r290-captube-lines ====
+74: [iterations] cycle-single-r290-captube-lines native=3 fixture=3 frac=0.000 (within 15%, REPORT-ONLY)
+74: ==== cycle-single-r290-flooded ====
+74: [iterations] cycle-single-r290-flooded native=4 fixture=4 frac=0.000 (within 15%, REPORT-ONLY)
+74: 
+74: ---- Gate C1 worst-offender table ----
+74: [charge      ] worst: captube-r290.charge.suctionLine.mass     exp=0.00190200674 got=0.00190200674 relErr=2.716e-12 (tol 5.000e-04) case=cycle-single-r290-captube-lines
+74: [lineDrops   ] worst: captube-r290.lineDrops.liquid            exp=222.1228985 got=222.1228985 relErr=4.743e-12 (tol 1.000e-03) case=cycle-single-r290-captube-lines
+74: [scalar      ] worst: systemCOP                                exp=2.831821362 got=2.831821362 relErr=5.130e-12 (tol 5.000e-04) case=cycle-single-r134a-seg8-suction
+74: [stateHSRho  ] worst: captube-r290.sp1.rho                     exp=12.1038064 got=12.1038064 relErr=2.716e-12 (tol 5.000e-04) case=cycle-single-r290-captube-lines
+74: [stateT      ] worst: captube-r290.sp2.T                       exp=356.9676797 got=356.9676797 absErr=5.778e-10 (tol 2.000e-02) case=cycle-single-r290-captube-lines
+74: [stateX      ] worst: captube-r290.sp4.x                       exp=0.185701025 got=0.185701025 absErr=1.177e-13 (tol 1.000e-03) case=cycle-single-r290-captube-lines
+ 3/15 Test  #74: cycle::cycle_golden_test ...........   Passed    0.71 sec
+test 83
+      Start  83: plate::voxelize
+
+83: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\plate\plate_voxelize_test.exe
+83: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/plate
+83: Environment variables: 
+83:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+83: Test timeout computed to be: 10000000
+83: [m3] replay child w=1 width=1 blocks=1
+83: [m3] replay child w=4 width=4 blocks=4
+ 4/15 Test  #83: plate::voxelize ....................   Passed    0.15 sec
+test 104
+      Start 104: plate::flooded_golden
+
+104: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\plate\plate_flooded_golden_test.exe
+104: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/plate
+104: Environment variables: 
+104:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+104: Test timeout computed to be: 10000000
+ 5/15 Test #104: plate::flooded_golden ..............   Passed    0.00 sec
+test 128
+      Start 128: plate::bath_golden_test
+
+128: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\plate\plate_bath_golden_test.exe
+128: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/plate
+128: Environment variables: 
+128:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+128: Test timeout computed to be: 10000000
+ 6/15 Test #128: plate::bath_golden_test ............   Passed    0.39 sec
+test 129
+      Start 129: plate::singlephase_golden_test
+
+129: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\plate\plate_singlephase_golden_test.exe
+129: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/plate
+129: Environment variables: 
+129:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+129: Test timeout computed to be: 10000000
+129:   native-sp: plate-sp-waterblock: byte-match (699169 bytes)
+129:   native-sp: plate-sp-waterblock: engine e7-sp-native-1.1.0, Tmax 326.41790453979922 K, TbaseAvg 323.63453552822773 K, Rjc 0.11817267764113865 K/W, ch0 dP 64.340547297644662 Pa, ch0 hMean 1982.2163344459675 W/m2K, 0 warning(s)
+ 7/15 Test #129: plate::singlephase_golden_test .....   Passed    0.12 sec
+test 130
+      Start 130: plate::supercritical_golden_test
+
+130: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\plate\plate_supercritical_golden_test.exe
+130: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/plate
+130: Environment variables: 
+130:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+130: Test timeout computed to be: 10000000
+ 8/15 Test #130: plate::supercritical_golden_test ...   Passed    1.04 sec
+test 133
+      Start 133: plate::tec_golden_test
+
+133: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\plate\plate_tec_golden_test.exe
+133: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/plate
+133: Environment variables: 
+133:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+133: Test timeout computed to be: 10000000
+ 9/15 Test #133: plate::tec_golden_test .............   Passed    0.04 sec
+test 139
+      Start 139: coupled::coupled_golden
+
+139: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\coupled\coupled_golden_test.exe
+139: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/coupled
+139: Environment variables: 
+139:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+139: Test timeout computed to be: 10000000
+139: [coupled-parity] coupled-cascade-r404a-r1150-chf: binding native=loop web=loop | allowable native=269.296875 web=269.296875 | solves native=1 web=1 | poolPressure native=676073.930 web=676073.930
+139: [coupled-parity] coupled-loop-infeasible-at-zero: binding native=loop web=loop | allowable native=0.000000 web=0.000000 | solves native=1 web=1 | poolPressure native=1209334.828 web=1209335.302
+139: [coupled-parity] coupled-singlestage-loopgenerous-junction: binding native=junction web=junction | allowable native=39.110604 web=39.110605 | solves native=8 web=8 | poolPressure native=19627.331 web=19627.331
+139: [coupled-parity] coupled-singlestage-r290-jet-chf: binding native=chf web=chf | allowable native=510.000000 web=510.000000 | solves native=15 web=15 | poolPressure native=144793.897 web=144793.897
+139: [coupled-parity] coupled-singlestage-r290-jet-fromcycle-chf: binding native=chf web=chf | allowable native=376.250000 web=376.250000 | solves native=15 web=15 | poolPressure native=112738.997 web=112738.997
+139: [coupled-parity] coupled-sole-source-cascade: binding native=loop web=loop | allowable native=329.296875 web=329.296875 | solves native=1 web=1 | poolPressure native=676073.930 web=676073.930
+139: [coupled-parity] coupled-sole-source-defaultvapor: binding native=loop web=loop | allowable native=329.296875 web=329.296875 | solves native=1 web=1 | poolPressure native=676073.930 web=676073.930
+10/15 Test #139: coupled::coupled_golden ............   Passed   11.63 sec
+test 153
+      Start 153: app::app_state
+
+153: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\app\app_app_state_test.exe
+153: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/app
+153: Environment variables: 
+153:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+153: Test timeout computed to be: 10000000
+153: [design] WARNING: transient power profile 'second' matches no load-source label — it cannot be persisted and is OMITTED from this save (relabel a source 'second' or clear the profile to silence this).
+11/15 Test #153: app::app_state .....................   Passed    0.30 sec
+test 170
+      Start 170: app::voxel_advisor
+
+170: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\app\app_voxel_advisor_test.exe
+170: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/app
+170: Environment variables: 
+170:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+170: Test timeout computed to be: 10000000
+12/15 Test #170: app::voxel_advisor .................   Passed    0.00 sec
+test 224
+      Start 224: cryostudio::plate_panel_model
+
+224: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio_plate_panel_model_test.exe
+224: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+224: Test timeout computed to be: 10000000
+224: 1D.9 template waterblock: Uniform voxel 0.25 mm, grid estimate 614400 cells, caps 10000000/1200000, cap note []
+224: 1D.9 template tec-cold-plate: Uniform voxel 1 mm, grid estimate 38400 cells, caps 10000000/5000000, cap note []
+224: 1D.9 template sco2-block: Uniform voxel 1 mm, grid estimate 9600 cells, caps 10000000/5000000, cap note []
+224: 1D.9 template thermetery-2hp-404a-14900k: Uniform voxel 0.25 mm, grid estimate 1.8432e+06 cells, caps 10000000/2000000, cap note []
+224: 1D.9 template thermetery-2hp-404a-14900k-jet: Uniform voxel 1 mm, grid estimate 28800 cells, caps 10000000/5000000, cap note []
+224: 1D.9 template cold-plate-parallel: Uniform voxel 0.5 mm, grid estimate 384000 cells, caps 10000000/5000000, cap note []
+224: 1D.9 template cold-plate-serpentine: Uniform voxel 0.5 mm, grid estimate 384000 cells, caps 10000000/5000000, cap note []
+224: 1D.9 voxelAdvisorCard waterblock: visible=0 question=[] capLine=[]
+224: 1D.9 voxelAdvisorCard cold-plate-parallel: visible=0 question=[] capLine=[]
+224: 1D.9 ruling 55: waterblock then ln2-pot: plate section differs in: channels
+224: 1D.9 ruling 55: sco2-block then ln2-pot: plate section differs in: channels
+224: 1D.9 ruling 55: thermetery-2hp-404a-14900k then ln2-pot: plate section differs in: channels floodLevel floodVaporH
+224: 1D.9 ruling 55: thermetery-2hp-404a-14900k-jet then ln2-pot: plate section differs in: channels floodLevel floodVaporH
+224: 1D.9 ruling 55: cold-plate-parallel then ln2-pot: plate section differs in: channels
+224: 1D.9 ruling 55: cold-plate-serpentine then ln2-pot: plate section differs in: channels
+224: 1D.9 ruling 55: waterblock then dry-ice-pot: plate section differs in: channels
+224: 1D.9 ruling 55: sco2-block then dry-ice-pot: plate section differs in: channels
+224: 1D.9 ruling 55: thermetery-2hp-404a-14900k then dry-ice-pot: plate section differs in: channels floodLevel floodVaporH
+224: 1D.9 ruling 55: thermetery-2hp-404a-14900k-jet then dry-ice-pot: plate section differs in: channels floodLevel floodVaporH
+224: 1D.9 ruling 55: cold-plate-parallel then dry-ice-pot: plate section differs in: channels
+224: 1D.9 ruling 55: cold-plate-serpentine then dry-ice-pot: plate section differs in: channels
+224: 1D.9 ruling 55: ln2-pot then waterblock: plate section differs in: channels
+224: 1D.9 ruling 55: dry-ice-pot then waterblock: plate section differs in: channels
+224: 1D.9 ruling 55: novec-immersion then waterblock: plate section differs in: channels
+224: 1D.9 ruling 55: water-vacuum-bath then waterblock: plate section differs in: channels
+224: 1D.9 ruling 55: tec-cold-plate then waterblock: plate section differs in: channels
+224: 1D.9 ruling 55: thermetery-2hp-404a-14900k then waterblock: plate section differs in: channels floodLevel floodVaporH
+224: 1D.9 ruling 55: thermetery-2hp-404a-14900k-jet then waterblock: plate section differs in: channels floodLevel floodVaporH
+224: 1D.9 ruling 55: waterblock then novec-immersion: plate section differs in: channels
+224: 1D.9 ruling 55: sco2-block then novec-immersion: plate section differs in: channels
+224: 1D.9 ruling 55: thermetery-2hp-404a-14900k then novec-immersion: plate section differs in: channels floodLevel floodVaporH
+224: 1D.9 ruling 55: thermetery-2hp-404a-14900k-jet then novec-immersion: plate section differs in: channels floodLevel floodVaporH
+224: 1D.9 ruling 55: cold-plate-parallel then novec-immersion: plate section differs in: channels
+224: 1D.9 ruling 55: cold-plate-serpentine then novec-immersion: plate section differs in: channels
+224: 1D.9 ruling 55: waterblock then water-vacuum-bath: plate section differs in: channels
+224: 1D.9 ruling 55: sco2-block then water-vacuum-bath: plate section differs in: channels
+224: 1D.9 ruling 55: thermetery-2hp-404a-14900k then water-vacuum-bath: plate section differs in: channels floodLevel floodVaporH
+224: 1D.9 ruling 55: thermetery-2hp-404a-14900k-jet then water-vacuum-bath: plate section differs in: channels floodLevel floodVaporH
+224: 1D.9 ruling 55: cold-plate-parallel then water-vacuum-bath: plate section differs in: channels
+224: 1D.9 ruling 55: cold-plate-serpentine then water-vacuum-bath: plate section differs in: channels
+224: 1D.9 ruling 55: waterblock then tec-cold-plate: plate section differs in: channels
+224: 1D.9 ruling 55: sco2-block then tec-cold-plate: plate section differs in: channels
+224: 1D.9 ruling 55: thermetery-2hp-404a-14900k then tec-cold-plate: plate section differs in: channels floodLevel floodVaporH
+224: 1D.9 ruling 55: thermetery-2hp-404a-14900k-jet then tec-cold-plate: plate section differs in: channels floodLevel floodVaporH
+224: 1D.9 ruling 55: cold-plate-parallel then tec-cold-plate: plate section differs in: channels
+224: 1D.9 ruling 55: cold-plate-serpentine then tec-cold-plate: plate section differs in: channels
+224: 1D.9 ruling 55: ln2-pot then sco2-block: plate section differs in: channels
+224: 1D.9 ruling 55: dry-ice-pot then sco2-block: plate section differs in: channels
+224: 1D.9 ruling 55: novec-immersion then sco2-block: plate section differs in: channels
+224: 1D.9 ruling 55: water-vacuum-bath then sco2-block: plate section differs in: channels
+224: 1D.9 ruling 55: tec-cold-plate then sco2-block: plate section differs in: channels
+224: 1D.9 ruling 55: thermetery-2hp-404a-14900k then sco2-block: plate section differs in: channels floodLevel floodVaporH
+224: 1D.9 ruling 55: thermetery-2hp-404a-14900k-jet then sco2-block: plate section differs in: channels floodLevel floodVaporH
+224: 1D.9 ruling 55: ln2-pot then thermetery-2hp-404a-14900k: plate section differs in: channels
+224: 1D.9 ruling 55: dry-ice-pot then thermetery-2hp-404a-14900k: plate section differs in: channels
+224: 1D.9 ruling 55: waterblock then thermetery-2hp-404a-14900k: plate section differs in: channels
+224: 1D.9 ruling 55: novec-immersion then thermetery-2hp-404a-14900k: plate section differs in: channels
+224: 1D.9 ruling 55: water-vacuum-bath then thermetery-2hp-404a-14900k: plate section differs in: channels
+224: 1D.9 ruling 55: tec-cold-plate then thermetery-2hp-404a-14900k: plate section differs in: channels
+224: 1D.9 ruling 55: sco2-block then thermetery-2hp-404a-14900k: plate section differs in: channels
+224: 1D.9 ruling 55: cold-plate-parallel then thermetery-2hp-404a-14900k: plate section differs in: channels
+224: 1D.9 ruling 55: cold-plate-serpentine then thermetery-2hp-404a-14900k: plate section differs in: channels
+224: 1D.9 ruling 55: ln2-pot then thermetery-2hp-404a-14900k-jet: plate section differs in: channels
+224: 1D.9 ruling 55: dry-ice-pot then thermetery-2hp-404a-14900k-jet: plate section differs in: channels
+224: 1D.9 ruling 55: waterblock then thermetery-2hp-404a-14900k-jet: plate section differs in: channels
+224: 1D.9 ruling 55: novec-immersion then thermetery-2hp-404a-14900k-jet: plate section differs in: channels
+224: 1D.9 ruling 55: water-vacuum-bath then thermetery-2hp-404a-14900k-jet: plate section differs in: channels
+224: 1D.9 ruling 55: tec-cold-plate then thermetery-2hp-404a-14900k-jet: plate section differs in: channels
+224: 1D.9 ruling 55: sco2-block then thermetery-2hp-404a-14900k-jet: plate section differs in: channels
+224: 1D.9 ruling 55: cold-plate-parallel then thermetery-2hp-404a-14900k-jet: plate section differs in: channels
+224: 1D.9 ruling 55: cold-plate-serpentine then thermetery-2hp-404a-14900k-jet: plate section differs in: channels
+224: 1D.9 ruling 55: ln2-pot then cold-plate-parallel: plate section differs in: channels load
+224: 1D.9 ruling 55: dry-ice-pot then cold-plate-parallel: plate section differs in: channels load
+224: 1D.9 ruling 55: waterblock then cold-plate-parallel: plate section differs in: load
+224: 1D.9 ruling 55: novec-immersion then cold-plate-parallel: plate section differs in: channels load
+224: 1D.9 ruling 55: water-vacuum-bath then cold-plate-parallel: plate section differs in: channels load
+224: 1D.9 ruling 55: tec-cold-plate then cold-plate-parallel: the carried load changes the notice to [This new template uses Uniform/manual: Adaptive TEC operation is not qualified. Select Uniform/manual explicitly.]
+224: 1D.9 ruling 55: tec-cold-plate then cold-plate-parallel: plate section differs in: channels load
+224: 1D.9 ruling 55: sco2-block then cold-plate-parallel: plate section differs in: load
+224: 1D.9 ruling 55: thermetery-2hp-404a-14900k then cold-plate-parallel: plate section differs in: channels floodLevel floodVaporH load
+224: 1D.9 ruling 55: thermetery-2hp-404a-14900k-jet then cold-plate-parallel: plate section differs in: channels floodLevel floodVaporH jet load
+224: 1D.9 ruling 55: ln2-pot then cold-plate-serpentine: plate section differs in: channels load
+224: 1D.9 ruling 55: dry-ice-pot then cold-plate-serpentine: plate section differs in: channels load
+224: 1D.9 ruling 55: waterblock then cold-plate-serpentine: plate section differs in: load
+224: 1D.9 ruling 55: novec-immersion then cold-plate-serpentine: plate section differs in: channels load
+224: 1D.9 ruling 55: water-vacuum-bath then cold-plate-serpentine: plate section differs in: channels load
+224: 1D.9 ruling 55: tec-cold-plate then cold-plate-serpentine: the carried load changes the notice to [This new template uses Uniform/manual: Adaptive TEC operation is not qualified. Select Uniform/manual explicitly.]
+224: 1D.9 ruling 55: tec-cold-plate then cold-plate-serpentine: plate section differs in: channels load
+224: 1D.9 ruling 55: sco2-block then cold-plate-serpentine: plate section differs in: load
+224: 1D.9 ruling 55: thermetery-2hp-404a-14900k then cold-plate-serpentine: plate section differs in: channels floodLevel floodVaporH load
+224: 1D.9 ruling 55: thermetery-2hp-404a-14900k-jet then cold-plate-serpentine: plate section differs in: channels floodLevel floodVaporH jet load
+224: 1D.9 ruling 55: 121 ordered pairs, 41 with an identical serialized plate section
+224: plate_panel_model_test: ok
+13/15 Test #224: cryostudio::plate_panel_model ......   Passed    0.86 sec
+test 262
+      Start 262: cryostudio::e16_defaults
+
+262: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio_e16_defaults_test.exe
+262: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+262: Test timeout computed to be: 900
+262: [solver] plate conduction engine: cpu (auto threads)
+262: ln2-pot minCellSize=0.000125 ok=1 seconds=10.073 poolConverged=1 outerIterations=7 outerCap=12 wallResidualK=0.0412936 energyRel=5.73408e-13 cells=14236 levels=5 resolution=1 reason=Physical observables meet the inter-level target warning=BATH_OPEN_ATMOSPHERE message=[LN2 pot is open to atmosphere: the vapor space is adiabatic and boil-off leaves the system — time-to-dry is a quasi-static snapshot, not a burn-time countdown.]
+262:   Tmax=86.280711635697017 TbaseAvg=85.653599415713671 source0.mean=85.653599415713671 source0.peak=86.458774313758056 minCellSize=0.00024999999999999675
+262:   level pass=1 cells=1076 maxIndicator=1.2647249757877552 marked=352 plate.maximum=85.148276054602519 plate.sourceMean=86.13941900962844 source:0.mean=86.13941900962844 source:0.peak=86.57277747910878 wettedArea=0.002800000000000042
+262:   level pass=2 cells=3540 maxIndicator=0.95641448988870137 marked=828 plate.maximum=85.75144554570322 plate.sourceMean=85.831782463544968 source:0.mean=85.831782463544968 source:0.peak=86.463696257955831 wettedArea=0.0028000000000000321
+262:   level pass=3 cells=7488 maxIndicator=0.48461260566491893 marked=1440 plate.maximum=86.098826500073017 plate.sourceMean=85.698002951663824 source:0.mean=85.698002951663824 source:0.peak=86.454951856197894 wettedArea=0.0027999999999999475
+262:   level pass=4 cells=11772 maxIndicator=0.24359393002760962 marked=1792 plate.maximum=86.280710994046288 plate.sourceMean=85.659926130508993 source:0.mean=85.659926130508993 source:0.peak=86.45877367210943 wettedArea=0.0027999999999999475
+262:   level pass=5 cells=14236 maxIndicator=0.1221261644505665 marked=2176 plate.maximum=86.280711635697017 plate.sourceMean=85.653599415713671 source:0.mean=85.653599415713671 source:0.peak=86.458774313758056 wettedArea=0.0027999999999999475 peakWorkingSetBytes=134660096 processCases=10 qualified=1
+262: dry-ice-pot minCellSize=0.000125 ok=1 seconds=4.95422 poolConverged=1 outerIterations=13 outerCap=24 wallResidualK=0.0262344 energyRel=1.48693e-12 cells=6364 levels=3 resolution=1 reason=Physical observables meet the inter-level target warning=BATH_SLURRY_UNCERTAINTY message=[dry-ice/IPA slurry: the bath temperature (default 194.7 K, the CO₂ sublimation point) is an idealization — a real crushed-dry-ice slurry sits slightly warmer and is spatially non-uniform; the tabulated properties carry that uncertainty.]
+262:   Tmax=246.17170433118918 TbaseAvg=245.76328432589807 source0.mean=245.76328432589807 source0.peak=246.26785817733972 minCellSize=0.00099999999999999395
+262:   level pass=1 cells=1569 maxIndicator=0.50618583698011987 marked=297 plate.maximum=245.96037389270742 plate.sourceMean=245.89480420632302 source:0.mean=245.89480420632302 source:0.peak=246.34498927733108 wettedArea=0.0042240000000000402
+262:   level pass=2 cells=3648 maxIndicator=0.26163731896696085 marked=537 plate.maximum=246.07444335272547 plate.sourceMean=245.78987934802501 source:0.mean=245.78987934802501 source:0.peak=246.26675104503531 wettedArea=0.004224000000000061
+262:   level pass=3 cells=6364 maxIndicator=0.13200818301713421 marked=697 plate.maximum=246.17170433118918 plate.sourceMean=245.76328432589807 source:0.mean=245.76328432589807 source:0.peak=246.26785817733972 wettedArea=0.0042240000000000159 peakWorkingSetBytes=134660096 processCases=10 qualified=1
+262: waterblock uniform voxelSize=0.00025 ok=1 seconds=1.81604 channelConverged=1 outerIterations=2 energyRel=4.27086e-06 duty=199.999145827662 mixedExitT=302.392336720858 exitRiseK=2.392336720858 totalPower=200 grid=240x80x32 solidVoxels=542720
+262:   Tmax=364.74753536918234 TbaseAvg=357.91553719021755 peakWorkingSetBytes=134660096 processCases=10 qualified=1
+262: waterblock-default-solid-cap uniform voxelSize=0.00025 ok=1 seconds=1.79747 channelConverged=1 outerIterations=2 energyRel=4.27086e-06 grid=240x80x32 solidVoxels=542720
+262:   Tmax=364.74753536918234 TbaseAvg=357.91553719021755 peakWorkingSetBytes=134660096 processCases=10 qualified=1
+262: novec-immersion minCellSize=0.000125 ok=1 seconds=2.97112 poolConverged=1 outerIterations=7 outerCap=12 wallResidualK=0.0449026 energyRel=3.24398e-12 cells=5164 levels=4 resolution=1 reason=Physical observables meet the inter-level target warning=COOPER_RANGE message=[pool state outside the Cooper envelope (pr 0.001-0.9, M 2-200 g/mol) — extrapolated] warning=BATH_CONDENSER_ASSUMED message=[closed loop: an ideal condenser returns the vapor as saturated condensate at pool pressure — condenser duty equals pool duty by definition; the boil-off rate is the vapor-generation rate, and there is no time-to-dry (the loop does not deplete).]
+262:   Tmax=335.3564026565482 TbaseAvg=335.12084648222941 source0.mean=335.12084648222941 source0.peak=335.53446533460692 minCellSize=0.00049999999999999697
+262:   level pass=1 cells=1076 maxIndicator=0.656876203129799 marked=200 plate.maximum=334.89557028774351 plate.sourceMean=335.37454458664303 source:0.mean=335.37454458664303 source:0.peak=335.60782099999568 wettedArea=0.002800000000000042
+262:   level pass=2 cells=2476 maxIndicator=0.47686554287317912 marked=352 plate.maximum=335.18194754440947 plate.sourceMean=335.20137464931094 source:0.mean=335.20137464931094 source:0.peak=335.53807290053788 wettedArea=0.0028000000000000368
+262:   level pass=3 cells=4156 maxIndicator=0.24240589449579925 marked=496 plate.maximum=335.35625851375113 plate.sourceMean=335.13364683078845 source:0.mean=335.13364683078845 source:0.peak=335.53432119181321 wettedArea=0.002799999999999957
+262:   level pass=4 cells=5164 maxIndicator=0.12195086852014304 marked=688 plate.maximum=335.3564026565482 plate.sourceMean=335.12084648222941 source:0.mean=335.12084648222941 source:0.peak=335.53446533460692 wettedArea=0.002799999999999957 peakWorkingSetBytes=134660096 processCases=10 qualified=1
+262: water-vacuum-bath minCellSize=0.000125 ok=1 seconds=13.0049 poolConverged=1 outerIterations=8 outerCap=12 wallResidualK=0.0397808 energyRel=3.33968e-11 cells=15496 levels=5 resolution=1 reason=Physical observables meet the inter-level target warning=COOPER_RANGE message=[pool state outside the Cooper envelope (pr 0.001-0.9, M 2-200 g/mol) — extrapolated] warning=BATH_SUBAMBIENT_PUMPED message=[sub-ambient pot (5.00 kPa): a sealed, pump-evacuated pool — boil-off leaves through the vacuum pump. The pressure is a quasi-static boundary; pump capacity is not modeled.] warning=BATH_LOWPR_COOPER message=[nucleate pool: reduced pressure pr = 2.27e-4 is below the Cooper correlation floor (1.00e-3) — the boiling coefficient is an extrapolation below the fitted database and is reported as such.]
+262:   Tmax=321.87347394912433 TbaseAvg=321.21904526011025 source0.mean=321.21904526011025 source0.peak=322.05153662719135 minCellSize=0.00024999999999999675
+262:   level pass=1 cells=1076 maxIndicator=1.2747959506339945 marked=408 plate.maximum=320.77628679608443 plate.sourceMean=321.74534570233999 source:0.mean=321.74534570233999 source:0.peak=322.20078822058622 wettedArea=0.002800000000000042
+262:   level pass=2 cells=3932 maxIndicator=0.95575620843987474 marked=932 plate.maximum=321.35211253152193 plate.sourceMean=321.40507953308662 source:0.mean=321.40507953308662 source:0.peak=322.06436324377091 wettedArea=0.0028000000000000355
+262:   level pass=3 cells=8216 maxIndicator=0.48463563776049756 marked=1620 plate.maximum=321.69443487250874 plate.sourceMean=321.26517842067415 source:0.mean=321.26517842067415 source:0.peak=322.05056022863414 wettedArea=0.0027999999999999475
+262:   level pass=4 cells=13032 maxIndicator=0.24363078093234916 marked=1972 plate.maximum=321.87347821356667 plate.sourceMean=321.22538282047492 source:0.mean=321.22538282047492 source:0.peak=322.05154089162812 wettedArea=0.0027999999999999436
+262:   level pass=5 cells=15496 maxIndicator=0.1221419358103585 marked=2356 plate.maximum=321.87347394912433 plate.sourceMean=321.21904526011025 source:0.mean=321.21904526011025 source:0.peak=322.05153662719135 wettedArea=0.0027999999999999436 peakWorkingSetBytes=190017536 processCases=10 qualified=1
+262: thermetery-2hp-404a-14900k uniform voxelSize=0.00025 ok=1 seconds=26.7914 energyRel=1.4133e-06 warning=FLOODED_CHF_MARGIN message=[peak pool flux is 100.64% of Zuber CHF — fin-tip dryout risk (threshold check, not a prediction)] grid=240x240x32 solidVoxels=1484800
+262:   Tmax=268.33283625234759 TbaseAvg=261.68236211751719 peakWorkingSetBytes=298250240 processCases=10 qualified=1
+262: cold-plate-parallel uniform voxelSize=0.0005 ok=1 seconds=1.16186 channelConverged=1 outerIterations=5 energyRel=1.92252e-08 grid=160x120x20 solidVoxels=312320
+262:   Tmax=343.93205225741849 TbaseAvg=338.8007388946661 peakWorkingSetBytes=298250240 processCases=10 qualified=1
+262: waterblock-explicit-adaptive minCellSize=0.0005 ok=1 seconds=41.9212 channelConverged=1 outerIterations=24 transferRel=4.07567e-13 energyRel=4.66542e-12 cells=23670 levels=3 resolution=2 reason=Temperature change exceeds requested target warning=E16_RESOLUTION_UNMET message=[A complete field is available, but the requested inter-level temperature target was not established.]
+262:   Tmax=364.12404819088715 TbaseAvg=358.36436190927083 source0.mean=358.36436190927083 source0.peak=365.1924242592595 minCellSize=0.00049999999999999351
+262:   level pass=1 cells=668 maxIndicator=9.9989160711626255 marked=668 plate.maximum=357.63283999565465 plate.sourceMean=356.09041315184805 source:0.mean=356.09041315184805 source:0.peak=361.90634426916114 wettedArea=0.00092800000000000001
+262:   level pass=2 cells=4896 maxIndicator=3.6859305500358883 marked=3094 plate.maximum=368.26397272661563 plate.sourceMean=363.03107385641988 source:0.mean=363.03107385641988 source:0.peak=370.40072486337294 wettedArea=0.001168
+262:   level pass=3 cells=23670 maxIndicator=1.7261956954905673 marked=3752 plate.maximum=364.12404819088715 plate.sourceMean=358.36436190927083 source:0.mean=358.36436190927083 source:0.peak=365.1924242592595 wettedArea=0.0010479999999999992 peakWorkingSetBytes=298250240 processCases=10 qualified=1
+262: 404a-explicit-adaptive minCellSize=0.00025 ok=1 seconds=30.7491 poolConverged=1 outerIterations=8 outerCap=12 wallResidualK=0.0349364 energyRel=5.33744e-12 cells=36262 levels=3 resolution=2 reason=Physical refinement request budget exhausted; all earlier requests and the latest completed level are retained. warning=THIN_FEATURE_UNRESOLVED message=[Thin wall under-resolved: a 2 mm wall at (1, 7.333, 3.333) mm spans fewer than 2 cells at a cell size of 2 mm. A cell size of 1 mm or finer resolves it (2 cells across).] warning=FLOODED_CHF_MARGIN message=[peak pool flux is 100.71% of Zuber CHF — fin-tip dryout risk (threshold check, not a prediction)] warning=E16_RESOURCE_LIMIT message=[Physical refinement request budget exhausted; all earlier requests and the latest completed level are retained.]
+262:   Tmax=268.38995050063363 TbaseAvg=262.20014435834656 source0.mean=262.20014435834656 source0.peak=268.95307372001218 minCellSize=0.00049999999999999351
+262:   level pass=1 cells=2088 maxIndicator=6.322955084120176 marked=1250 plate.maximum=266.63752721248403 plate.sourceMean=262.58840119124386 source:0.mean=262.58840119124386 source:0.peak=268.8900200899734 wettedArea=0.0055199999999999312
+262:   level pass=2 cells=11230 maxIndicator=3.4303338162623898 marked=4826 plate.maximum=268.47362654388303 plate.sourceMean=262.62453233764205 source:0.mean=262.62453233764205 source:0.peak=269.59987298263252 wettedArea=0.0055200000000001168
+262:   level pass=3 cells=36262 maxIndicator=2.1098804518672374 marked=8192 plate.maximum=268.38995050063363 plate.sourceMean=262.20014435834656 source:0.mean=262.20014435834656 source:0.peak=268.95307372001218 wettedArea=0.0055200000000000752 peakWorkingSetBytes=298250240 processCases=10 qualified=1
+262: thermetery-2hp-404a-14900k default-solid-cap refused=1 error=Too many solid voxels
+14/15 Test #262: cryostudio::e16_defaults ...........   Passed  135.37 sec
+test 273
+      Start 273: cryostudio::transient_golden
+
+273: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--check-transient-goldens"
+273: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+273: Test timeout computed to be: 10000000
+273: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+273: transient-goldens: plate-e9-dynpool-pulse: byte-match (9989 bytes)
+273: transient-goldens: plate-e9-gamma-film: byte-match (43088 bytes)
+273: transient-goldens: plate-e9-pulse-keyframes: byte-match (8170 bytes)
+273: transient-goldens: plate-e9-step-junction: byte-match (9326 bytes)
+273: transient-goldens: plate-e9-tieback-constant: byte-match (4733 bytes)
+273: transient-goldens: plate-e9-tieback-constant: tie-back |dT|inf = 1.53e-05 K
+15/15 Test #273: cryostudio::transient_golden .......   Passed    0.78 sec
+
+The following tests passed:
+	cpu::golden_support_test
+	cpu::conduction_golden
+	cycle::cycle_golden_test
+	plate::voxelize
+	plate::flooded_golden
+	plate::bath_golden_test
+	plate::singlephase_golden_test
+	plate::supercritical_golden_test
+	plate::tec_golden_test
+	coupled::coupled_golden
+	app::app_state
+	app::voxel_advisor
+	cryostudio::plate_panel_model
+	cryostudio::e16_defaults
+	cryostudio::transient_golden
+
+100% tests passed, 0 tests failed out of 15
+
+Label Time Summary:
+adaptive    = 135.37 sec*proc (1 test)
+app         = 137.30 sec*proc (5 tests)
+coolprop    = 150.04 sec*proc (7 tests)
+coupled     =  11.63 sec*proc (1 test)
+cpu         = 150.67 sec*proc (14 tests)
+golden      =  12.39 sec*proc (3 tests)
+plate       =   2.52 sec*proc (7 tests)
+
+Total Test time (real) = 151.47 sec

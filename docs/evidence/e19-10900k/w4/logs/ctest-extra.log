@@ -1,0 +1,37 @@
+UpdateCTestConfiguration  from :D:/thermetery-wt-e19/native/build/dev-w64devkit-full/DartConfiguration.tcl
+Test project D:/thermetery-wt-e19/native/build/dev-w64devkit-full
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 159
+    Start 159: app::cold_plate_state
+
+159: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\app\app_cold_plate_state_test.exe
+159: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/app
+159: Environment variables: 
+159:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+159: Test timeout computed to be: 10000000
+159: app::cold_plate_state: all checks passed
+1/2 Test #159: app::cold_plate_state .............   Passed    0.77 sec
+test 221
+    Start 221: cryostudio::region_editor_model
+
+221: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio_region_editor_model_test.exe
+221: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+221: Test timeout computed to be: 10000000
+2/2 Test #221: cryostudio::region_editor_model ...   Passed    0.09 sec
+
+The following tests passed:
+	app::cold_plate_state
+	cryostudio::region_editor_model
+
+100% tests passed, 0 tests failed out of 2
+
+Label Time Summary:
+app    =   0.86 sec*proc (2 tests)
+cpu    =   0.86 sec*proc (2 tests)
+
+Total Test time (real) =   0.93 sec
