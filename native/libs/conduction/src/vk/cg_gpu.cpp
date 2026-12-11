@@ -615,6 +615,14 @@ ConductionSolution GpuBackend::solve(const ConductionProblem& problem, int threa
   guardMissed_ = false;
   AssembledSystem A = asmCache_.assemble(problem);
   if (A.earlyOut) return A.solution;
+  // E19 run window: the set-up poll (both residuals NaN). A SolveCancelled from the monitor,
+  // here or inside solveOnDevice(), leaves this function as it is: no CPU fallback, no field.
+  if (monitor_) {
+    SolveIteration setup;
+    setup.maxIterations = problem.maxIterations;
+    setup.tolerance = problem.tolerance;
+    monitor_(setup);
+  }
 
   ConductionSolution sol;
   std::string reason;
@@ -633,7 +641,7 @@ ConductionSolution GpuBackend::solve(const ConductionProblem& problem, int threa
     mgHierarchyTag_.reset();
     mgHierarchyTagN_ = 0;
   }
-  return solveAssembled(A, problem, threadCount);
+  return solveAssembled(A, problem, threadCount, monitor_ ? &monitor_ : nullptr);
 }
 
 bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem& problem,
@@ -710,6 +718,15 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
   // Rebuilt only when the assembly topology (or n) moves; a coupled ladder's ~100 same-topology
   // solves reuse everything and re-upload only x0/diag/b/SCAL below.
   if (!ensureArena(A, problem, reason)) return false;
+  // E19 run window: the set-up poll once the arena is ready, before the staging writes. No
+  // command buffer is pending; a throw here leaves arenaFreshlyBuilt_ as ensureArena() set it,
+  // so the next solve still submits the full init.
+  if (monitor_) {
+    SolveIteration ready;
+    ready.maxIterations = maxIterations;
+    ready.tolerance = tolerance;
+    monitor_(ready);
+  }
   const DeviceArena& ar = arena_;
   // ARENA facts, not solve facts: the recorded preconditioner's dispatch shape and the achieved
   // multigrid hierarchy belong to the arena, so they are republished after every ensureArena()
@@ -812,7 +829,20 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
     return rr;
   };
   double relRes = std::sqrt(readRr()) / bNorm;
+  const double rel0 = relRes;
+  // E19 run window: reports read copies of the host scalars at a point with no submission
+  // pending; nothing they do reaches the device or the chunk schedule.
+  auto report = [&](int64_t iteration, double residual) {
+    SolveIteration state;
+    state.iteration = iteration;
+    state.maxIterations = maxIterations;
+    state.initialResidual = rel0;
+    state.residual = residual;
+    state.tolerance = tolerance;
+    monitor_(state);
+  };
   sol.residualHistory.push_back(relRes);
+  if (monitor_) report(0, relRes);
   if (relRes <= tolerance) {
     // Converged at the initial guess (CPU parity: finish(true, 0, relRes)). X still holds x0.
     finish(A.x0.data(), true, 0, relRes, std::string());
@@ -856,6 +886,7 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
     }
     relRes = std::sqrt(readRr()) / bNorm;
     sol.residualHistory.push_back(relRes);
+    if (monitor_) report(it, relRes);
     if (!std::isfinite(relRes)) {  // SPD breakdown guard tripped into non-finite territory
       nonFinite = true;
       break;

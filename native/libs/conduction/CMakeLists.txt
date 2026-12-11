@@ -231,6 +231,10 @@ if(CRYO_BUILD_TESTS)
     # no-longer-frozen pin, warm rerun byte identity, the CRYO_GPU_CHUNK dev grammar + REJECT
     # fuzz, and cross-process latch inheritance.
     cryo_add_gpu_test(gpu_cg_chunk_test "gpu::cg_chunk" tests/gpu_cg_chunk_test.cpp)
+    # E19 run window: the solve monitor on the GPU engine (set-up polls, iteration 0 and the
+    # chunk boundaries, byte neutrality, cancel at every point with reuse of the same backend,
+    # and the CPU fallback's reports).
+    cryo_add_gpu_test(gpu_cg_monitor_test "gpu::cg_monitor" tests/gpu_cg_monitor_test.cpp)
     # ~500k-cell slab, timestamped coarse chunks (two-tier fine prefix excluded), ≤ 2 ms/iter.
     cryo_add_gpu_test(gpu_cg_perf_test "gpu::cg_perf" tests/gpu_cg_perf_test.cpp)
     # Per-context dispatch coexistence (the in-app GPU enabler): a volk-driven "window" device

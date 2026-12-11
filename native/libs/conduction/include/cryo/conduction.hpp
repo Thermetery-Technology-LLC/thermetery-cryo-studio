@@ -238,8 +238,9 @@ struct SolveIteration {
 };
 /// Report-and-poll hook. Called on the thread that called solve(), never inside a parallel
 /// pass; it must not alter solver state. It may stop the solve by throwing SolveCancelled,
-/// which solve() propagates with no CPU fallback, no published field and fallbackReason()
-/// empty. Absent => never called and nothing changes.
+/// which solve() propagates: a cancel never causes a CPU fallback and no field is published;
+/// fallbackReason() stays as that solve left it (empty, unless the solve had already fallen
+/// back to the CPU). Absent => never called and nothing changes.
 using SolveMonitor = std::function<void(const SolveIteration&)>;
 /// Thrown to stop a run (by a SolveMonitor or a progress callback; from round 2 also by an
 /// engine pass whose cancel predicate is true). Deliberately NOT a std::exception.

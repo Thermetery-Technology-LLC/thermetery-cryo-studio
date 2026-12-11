@@ -229,6 +229,12 @@ class GpuBackend final : public ConductionBackend {
   std::uint64_t retainedHostBytes() const override;
   /// Destroys the arena, the assembly and hierarchy caches and the published field.
   void releaseRetained() override;
+  /// E19 run window: the monitor of later solves (conduction.hpp SolveIteration). solve() polls
+  /// it once after assembly; solveOnDevice() polls it once after ensureArena(), reports
+  /// iteration 0 after the initial residual and then each chunk boundary, every report right
+  /// after residualHistory grows and before the exit tests; the internal-failure CPU fallback
+  /// passes it on. Never called while a command buffer is pending or being recorded.
+  void setSolveMonitor(SolveMonitor monitor) override { monitor_ = std::move(monitor); }
   /// The limits the guard reads: the device's own, unless lowered for a test.
   const memory::DeviceLimits& deviceLimits() const { return limits_; }
   /// Test seam: the guard reads the element-wise minimum of `limits` and the device's real
@@ -245,7 +251,9 @@ class GpuBackend final : public ConductionBackend {
   explicit GpuBackend(std::shared_ptr<CgContext> ctx);
 
   // Device-side PCG per CG_KERNELS.md. false = device-level failure (reason set) → caller
-  // falls back to the CPU engine for this solve (after destroyArena()). Never throws.
+  // falls back to the CPU engine for this solve (after destroyArena()). Throws only what the
+  // solve monitor throws (SolveCancelled), which leaves the arena reusable, publishes no
+  // field and never falls back.
   bool solveOnDevice(const AssembledSystem& A, const ConductionProblem& problem,
                      ConductionSolution& sol, std::string& reason);
 
@@ -440,6 +448,7 @@ class GpuBackend final : public ConductionBackend {
   std::optional<std::uint64_t> hostHeadroom_;
   bool guardMissed_{false};
   int64_t arenaBufferCreates_{0};
+  SolveMonitor monitor_;  ///< E19 run window (setSolveMonitor); empty: no reports.
   memory::DeviceLimits realDeviceLimits() const;
   std::mutex adaptiveExecutionMutex_;
   std::shared_ptr<adaptive::DiffusionExecutionBackend> adaptiveExecution_;
