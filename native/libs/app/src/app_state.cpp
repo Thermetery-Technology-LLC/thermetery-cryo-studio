@@ -1786,7 +1786,9 @@ namespace {
 // after voxelize and before classification, so the solve reports the memory refusal. Before Run
 // (the card, a preset load, apply), a grid estimated above `interactiveCells`
 // (AppState::kInteractiveGridCells) is not voxelized on the UI thread: the check is deferred to
-// Run, holds, and `*deferredCells` names the estimate.
+// Run, holds, and `*deferredCells` names the estimate. A grid the design's own cap keys refuse is
+// not deferred: voxelize refuses it before it allocates the mask, so the check holds with no
+// deferral text (no cavity check will run). Before Run the budget is not read (lead ruling 12).
 bool voidClassificationHolds(const TriangleMesh& mesh, double voxelSize,
                              std::optional<int64_t> maxTotalCells,
                              std::optional<int64_t> maxSolidCells, const PortRegion& sealA,
@@ -1802,7 +1804,10 @@ bool voidClassificationHolds(const TriangleMesh& mesh, double voxelSize,
     if (finiteBox) {
       const cryo::plate::VoxelGridEstimate e = cryo::plate::voxelGridEstimate(
           {bb.max[0] - bb.min[0], bb.max[1] - bb.min[1], bb.max[2] - bb.min[2]}, voxelSize);
-      if (e.total > interactiveCells) {
+      const bool keysRefuse = maxTotalCells.value_or(0) > cryo::plate::MAX_STRUCTURAL_CELLS ||
+                              maxSolidCells.value_or(0) > cryo::plate::MAX_STRUCTURAL_CELLS ||
+                              e.total > maxTotalCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS);
+      if (e.total > interactiveCells && !keysRefuse) {
         if (deferredCells != nullptr) *deferredCells = e.total;
         return true;  // the check runs when the run starts
       }
@@ -2298,8 +2303,7 @@ static std::optional<std::string> generatedVoidRefusal(
 
 static void checkGeneratedVoids(AppState& st, const cryo::plate::ColdPlateSpec& spec) {
   if (std::optional<std::string> refusal =
-          generatedVoidRefusal(st.plate, spec, st.hostMemoryBudget, false,
-                               st.kInteractiveGridCells))
+          generatedVoidRefusal(st.plate, spec, std::nullopt, false, st.kInteractiveGridCells))
     st.plate.result = plateRunRefusal(std::move(*refusal));
 }
 
@@ -2315,7 +2319,9 @@ AppState::ColdPlateGeneratorStatus AppState::coldPlateGeneratorStatus(bool atRun
   // Only the plate the parameters build is held to their channel count: an embedded mesh that
   // differs (or the sample a design names) is solved as it stands, like any other mesh.
   std::optional<std::int64_t> deferredCells;
-  out.voidRefusal = generatedVoidRefusal(plate, *plate.generator->spec, hostMemoryBudget, atRun,
+  // Only a Run's check reads the budget (lead ruling 12).
+  out.voidRefusal = generatedVoidRefusal(plate, *plate.generator->spec,
+                                         atRun ? hostMemoryBudget : std::nullopt, atRun,
                                          kInteractiveGridCells, &deferredCells);
   if (deferredCells)
     out.voidCheckDeferred = "Cavity check runs when the run starts: about " +

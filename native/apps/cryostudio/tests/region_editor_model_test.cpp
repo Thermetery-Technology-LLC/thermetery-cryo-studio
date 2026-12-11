@@ -1300,6 +1300,12 @@ void testPreviewSurvivesSolveCaps() {
     check(highKeys.ok&&highKeys.requestedVoxelSize&&highKeys.previewBoundOnly&&
               placementPreviewNote(&highKeys).find(boundNote)!=std::string::npos,
           "E19: keys above the bound: the preview is bounded, with the bound's note");
+    // The solid bound: 400 x 334 x 54 = 7,214,400 cells (under the total bound), all solid (over
+    // the 5,000,000-solid bound), no key: previewed coarser with the bound's note.
+    const auto solidBound=buildPlacementPreview(wide,0.00015,{},nullptr,nullptr,{},{});
+    check(solidBound.ok&&solidBound.requestedVoxelSize&&near(*solidBound.requestedVoxelSize,0.00015)&&
+              solidBound.previewBoundOnly,
+          "E19: a 7.2M-cell all-solid grid with no key is previewed coarser (the solid bound)");
     // A total key the grid is over: the solve refuses too, so today's note.
     const auto lowKey=buildPlacementPreview(wide,0.000125,{},nullptr,nullptr,11'000'000,{});
     check(lowKey.ok&&lowKey.requestedVoxelSize&&!lowKey.previewBoundOnly&&

@@ -738,6 +738,10 @@ void voidInvariantFollowsState() {
           "E19: the card's check still refuses the coarse plate under the budget");
     check(!s.coldPlateGeneratorStatus(true).voidRefusal,
           "E19: at Run, a grid over the budget holds the cavity check");
+    s.hostMemoryBudget = *s.hostMemoryBudget + 1;
+    check(s.coldPlateGeneratorStatus(true).voidRefusal.has_value(),
+          "E19: at Run, a grid whose estimate equals the budget is classified (refused for voids)");
+    s.hostMemoryBudget = *s.hostMemoryBudget - 1;
     const auto run = s.beginRunPlate();
     check(run.has_value() && s.plate.running && run->input.hostMemoryBudgetBytes == s.hostMemoryBudget,
           "E19: Run is submitted with the budget, for the solve to refuse");
@@ -761,6 +765,28 @@ void voidInvariantFollowsState() {
           "E19: above the interactive bound the card's check is deferred, with its text");
     check(!s.coldPlateGeneratorStatus(true).voidCheckDeferred,
           "E19: Run's check is never deferred");
+    // At the bound itself the card's check still voxelizes and classifies.
+    s.kInteractiveGridCells = e.total;
+    const auto atBound = s.coldPlateGeneratorStatus();
+    check(!atBound.voidCheckDeferred && atBound.voidRefusal == coarse.voidRefusal,
+          "E19: a grid exactly at the interactive bound is classified, not deferred");
+    s.kInteractiveGridCells = 1000;
+    // A grid the design's own keys refuse is not deferred: no cavity check will run (voxelize
+    // refuses it for the key before it allocates), so the card says nothing about one.
+    s.plate.maxTotalCells = e.total - 1;
+    const auto overKey = s.coldPlateGeneratorStatus();
+    check(!overKey.voidCheckDeferred && !overKey.voidRefusal,
+          "E19: a total key below the grid: no deferral text and no void refusal");
+    s.plate.maxTotalCells = cryo::plate::MAX_STRUCTURAL_CELLS + 1;
+    const auto unsupported = s.coldPlateGeneratorStatus();
+    check(!unsupported.voidCheckDeferred && !unsupported.voidRefusal,
+          "E19: a total key past the ceiling: no deferral text and no void refusal");
+    s.plate.maxTotalCells.reset();
+    s.plate.maxSolidCells = cryo::plate::MAX_STRUCTURAL_CELLS + 1;
+    const auto unsupportedSolid = s.coldPlateGeneratorStatus();
+    check(!unsupportedSolid.voidCheckDeferred && !unsupportedSolid.voidRefusal,
+          "E19: a solid key past the ceiling: no deferral text and no void refusal");
+    s.plate.maxSolidCells.reset();
     check(!s.beginRunPlate() && !s.plate.running && s.plate.result &&
               s.plate.result->error == coarse.voidRefusal,
           "E19: Run on the failing plate still gives the void refusal");
@@ -1197,6 +1223,14 @@ void presetLoadVoidCheck() {
       s.loadPlateDesignPreset(id);
       check(s.plate.maxTotalCells == std::optional<std::int64_t>(1) && !s.plate.result,
             "preset load: " + name + " with a total-cell cap of 1 holds (no preset refusal)");
+    }
+    {  // lead ruling 12: what a preset load shows does not depend on this machine's memory
+      AppState s;
+      s.plate.voxelSize = dx;
+      s.hostMemoryBudget = 1;
+      s.loadPlateDesignPreset(id);
+      check(presetRefused(s),
+            "preset load: " + name + " with a host budget of 1 is refused as with no budget");
     }
     {
       AppState s;
