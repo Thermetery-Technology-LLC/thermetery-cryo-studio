@@ -263,13 +263,17 @@ std::vector<DeviceCandidate> eligibleDevices(const VkFns& f, VkInstance instance
 
     DeviceCandidate c;
     c.handle = phys[i];
+    VkPhysicalDeviceMaintenance3Properties maintenance3{};
+    maintenance3.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES;
     VkPhysicalDeviceIDProperties identity{};
     identity.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+    identity.pNext = &maintenance3;
     VkPhysicalDeviceProperties2 properties{};
     properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
     properties.pNext = &identity;
     f.vkGetPhysicalDeviceProperties2(phys[i], &properties);
     c.props = properties.properties;
+    c.maxMemoryAllocationSize = maintenance3.maxMemoryAllocationSize;
     // VMA uses the Vulkan 1.2 API. The fixed CG kernels use 256 invocations and our
     // pipeline layout binds kNumBindings storage buffers in one compute-stage set.
     const auto& limits = c.props.limits;
@@ -388,6 +392,9 @@ std::unique_ptr<CgContext> CgContext::createImpl(std::string& reason, const std:
   ctx->physical_ = pick.handle;
   ctx->queueFamily_ = pick.queueFamily;
   ctx->maxStorageBufferRange_=pick.props.limits.maxStorageBufferRange;
+  ctx->maxMemoryAllocationSize_ = pick.maxMemoryAllocationSize;
+  ctx->unifiedMemory_ = pick.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ||
+                        pick.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
   ctx->deviceName_ = pick.props.deviceName;
   ctx->vendorID_ = pick.props.vendorID;
   ctx->deviceID_ = pick.props.deviceID;
@@ -435,6 +442,15 @@ std::unique_ptr<CgContext> CgContext::createImpl(std::string& reason, const std:
     reason = "vmaCreateAllocator failed (VkResult " + std::to_string(static_cast<int>(vr)) + ")";
     ctx->allocator_ = VK_NULL_HANDLE;
     return nullptr;
+  }
+  // E19 no-cap: the largest DEVICE_LOCAL heap, read from the properties VMA already fetched.
+  {
+    const VkPhysicalDeviceMemoryProperties* memProps = nullptr;
+    vmaGetMemoryProperties(ctx->allocator_, &memProps);
+    for (uint32_t h = 0; memProps != nullptr && h < memProps->memoryHeapCount; h++)
+      if ((memProps->memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0 &&
+          memProps->memoryHeaps[h].size > ctx->deviceLocalHeapBytes_)
+        ctx->deviceLocalHeapBytes_ = memProps->memoryHeaps[h].size;
   }
 
   // ---- descriptor set layout: CG_KERNELS.md (0..9) + CHEB (10) + the MG pools (11..20) ------

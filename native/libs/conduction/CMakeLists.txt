@@ -214,6 +214,12 @@ if(CRYO_BUILD_TESTS)
     # under the mg latch, a positive non-default latch-inheritance proof, the grammar REJECT
     # fuzz, the iteration improvement pin, and the degenerate (c = 0 ⇒ plain Chebyshev) path.
     cryo_add_gpu_test(gpu_cg_mg_test "gpu::cg_mg" tests/gpu_cg_mg_test.cpp)
+    # E19 no-cap: the Uniform GPU buffer guard — range, allocation size, device heap and host
+    # headroom checked before the arena allocates (and the MG pools after the hierarchy), a miss
+    # finishing on the CPU with T bitwise the CpuBackend's; limits lowered through
+    # setDeviceLimitsForTesting, so it runs on any device. Also retainedHostBytes/releaseRetained.
+    cryo_add_gpu_test(gpu_cg_buffer_guard_test "gpu::cg_buffer_guard"
+                      tests/gpu_cg_buffer_guard_test.cpp)
     # R3 two-tier chunk-schedule gate: ≥50-boundary preservation (byte-identical vs the uniform
     # rollback latch on a >100-iteration solve), fine-exit resolution on warm resumes, the rr0
     # no-longer-frozen pin, warm rerun byte identity, the CRYO_GPU_CHUNK dev grammar + REJECT

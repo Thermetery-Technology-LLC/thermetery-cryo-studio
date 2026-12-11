@@ -1586,6 +1586,21 @@ if(CRYO_BUILD_TESTS)
     LABELS "cpu;app"
     ENVIRONMENT "CRYO_HOST_MEMORY_BYTES=1048576")
 
+  # E19 no-cap (S9): a GPU solve that falls back to the CPU during the run (here the Uniform GPU
+  # buffer guard: a 256 MiB budget admits the ~74 MB CPU run but leaves less than the GPU path's
+  # 512 MiB + 128 B/unknown) SKIPs after the solve with exit 125, and its dump equals the cpu
+  # dump (plate_gpu_fallback_skip.cmake). Without a GPU the script reports SKIPPED-NO-GPU.
+  add_test(NAME "gpu::plate_gpu_fallback_skip"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-six-faces.design.json"
+                   "-DOUT=${CMAKE_CURRENT_BINARY_DIR}"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_gpu_fallback_skip.cmake")
+  set_tests_properties("gpu::plate_gpu_fallback_skip" PROPERTIES
+    LABELS "gpu;app"
+    SKIP_REGULAR_EXPRESSION "plate_gpu_fallback_skip: SKIPPED-NO-GPU"
+    ENVIRONMENT "CRYO_HOST_MEMORY_BYTES=268435456")
+
   # The same refusal through the transient entry point (its own copy of the branch). The
   # "transient:" prefix in the pass pattern also proves the transient runner, not plate-e2e, ran.
   add_test(NAME "cryostudio::component_no_plate_refusal_transient"
@@ -1746,6 +1761,20 @@ if(CRYO_BUILD_TESTS)
       set_tests_properties("cryostudio::plate_e2e_loop_series" PROPERTIES
         LABELS "app;coolprop"
         ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+      # E19 no-cap (S9): the post-solve SKIP of --run-plate-loop --plate-backend gpu, as
+      # gpu::plate_gpu_fallback_skip does for --run-plate (the same script, MODE=loop).
+      add_test(NAME "gpu::plate_loop_gpu_fallback_skip"
+               COMMAND "${CMAKE_COMMAND}"
+                       "-DEXE=$<TARGET_FILE:cryostudio>"
+                       "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e13-loop-2x1.design.json"
+                       "-DOUT=${CMAKE_CURRENT_BINARY_DIR}"
+                       "-DMODE=loop"
+                       -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_gpu_fallback_skip.cmake")
+      set_tests_properties("gpu::plate_loop_gpu_fallback_skip" PROPERTIES
+        LABELS "gpu;app;coolprop"
+        SKIP_REGULAR_EXPRESSION "plate_gpu_fallback_skip: SKIPPED-NO-GPU"
+        ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR};CRYO_HOST_MEMORY_BYTES=268435456")
     endif()
 
     # E15/M1 (D-E15-16): the secondary-loop CLI gate — the MEG-30 % setpoint-sink fixture through

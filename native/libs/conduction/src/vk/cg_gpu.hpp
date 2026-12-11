@@ -54,6 +54,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -61,6 +62,7 @@
 #include "../mg_hierarchy.hpp"
 #include "context.hpp"
 #include "cryo/conduction.hpp"
+#include "cryo/conduction_memory.hpp"
 
 namespace cryo::conduction {
 
@@ -214,6 +216,28 @@ class GpuBackend final : public ConductionBackend {
   /// unchanged" scenario the R5 hierarchy cache exists for. No production caller needs this:
   /// every real teardown site already reaches destroyArena() as part of a larger failure path.
   void forceArenaTeardownForTest() { destroyArena(); }
+
+  // ---- E19 no-cap: the Uniform GPU buffer guard ----------------------------------------------
+  /// ensureArena() checks the planned arena (memory::uniformGpuBuffers) against these limits and
+  /// the host headroom BEFORE it allocates, and the multigrid pools again once the hierarchy is
+  /// known. A miss is a fallback, never a refusal: the solve finishes on the CPU and
+  /// fallbackReason() names the buffer and the limit.
+  void setHostHeadroom(std::optional<std::uint64_t> bytes) override { hostHeadroom_ = bytes; }
+  /// Host bytes held from earlier solves: the assembly topology cache, the host staging, the
+  /// multigrid hierarchies (the cache and the arena's copy) and, on a unified device, the
+  /// arena's device buffers and the published field.
+  std::uint64_t retainedHostBytes() const override;
+  /// Destroys the arena, the assembly and hierarchy caches and the published field.
+  void releaseRetained() override;
+  /// The limits the guard reads: the device's own, unless lowered for a test.
+  const memory::DeviceLimits& deviceLimits() const { return limits_; }
+  /// Test seam: the guard reads the element-wise minimum of `limits` and the device's real
+  /// limits (unified: both must say so), so a test can lower a limit but never raise one. Tears
+  /// the arena down, so the next solve is checked against the new limits.
+  void setDeviceLimitsForTesting(const memory::DeviceLimits& limits);
+  /// Diagnostic only: buffers ensureArena() has created over this backend's life. A guard miss
+  /// creates none, which is how the tests see that the check runs before any allocation.
+  int64_t arenaBufferCreateCount() const { return arenaBufferCreates_; }
 
  private:
   friend std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::string& spvDir,
@@ -408,6 +432,15 @@ class GpuBackend final : public ConductionBackend {
   /// rides in GpuSolveStats::mgLevels/mgLevelN, which is what the gates assert on.
   std::string degenerateNote_;
   GpuSolveStats stats_;
+  /// E19 no-cap guard state: the device limits it reads (realDeviceLimits() unless a test lowered
+  /// them), the host headroom of the next solve (setHostHeadroom), whether the last
+  /// ensureArena() failed on the guard (solve() then also clears the hierarchy cache), and the
+  /// diagnostic buffer count.
+  memory::DeviceLimits limits_;
+  std::optional<std::uint64_t> hostHeadroom_;
+  bool guardMissed_{false};
+  int64_t arenaBufferCreates_{0};
+  memory::DeviceLimits realDeviceLimits() const;
   std::mutex adaptiveExecutionMutex_;
   std::shared_ptr<adaptive::DiffusionExecutionBackend> adaptiveExecution_;
 };

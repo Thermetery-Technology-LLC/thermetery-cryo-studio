@@ -374,6 +374,13 @@ int runPlateE2eCommand(const Options& opts) {
       if (!exportPlateTables(opts.exportDir, *app.plate.result, provenance, stamp)) return 1;
     }
 
+    // E19 no-cap: a loop whose last plate solve fell back to the CPU (the Uniform GPU buffer
+    // guard, or a device failure) is not GPU evidence: SKIP after the dump, as the plain path.
+    if (opts.plateBackend == "gpu" && !loopBackend->fallbackReason().empty()) {
+      std::fprintf(stderr, "plate-e2e: SKIP — %s\n", loopBackend->fallbackReason().c_str());
+      return 125;
+    }
+
     bool loopCritical = false;
     for (const cryo::SimWarning& w : shared->warnings) {
       loopCritical = loopCritical || w.severity == cryo::WarningSeverity::Critical;
@@ -717,6 +724,14 @@ int runPlateE2eCommand(const Options& opts) {
         app.plate.resultPresentationProvenance ? &*app.plate.resultPresentationProvenance
                                                 : nullptr;
     if (!exportPlateTables(opts.exportDir, *sync, provenance, stamp)) return 1;
+  }
+
+  // E19 no-cap: the backend sets its fallback reason DURING the solve (the Uniform GPU buffer
+  // guard, or a device failure), so this check comes after it. A run that finished on the CPU is
+  // not GPU evidence: SKIP (125). The dump above already holds its bytes, which are CPU bytes.
+  if (opts.plateBackend == "gpu" && !syncBackend->fallbackReason().empty()) {
+    std::fprintf(stderr, "plate-e2e: SKIP — %s\n", syncBackend->fallbackReason().c_str());
+    return 125;
   }
 
   bool critical = false;

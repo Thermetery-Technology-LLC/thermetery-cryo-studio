@@ -202,6 +202,9 @@ struct DeviceCandidate {
   bool timestamps{false};
   bool int64{false};
   uint32_t enumIndex{0};
+  /// VkPhysicalDeviceMaintenance3Properties::maxMemoryAllocationSize (chained into the
+  /// Properties2 query; core since Vulkan 1.1, and every eligible device is 1.2).
+  VkDeviceSize maxMemoryAllocationSize{0};
 };
 
 // The ordered candidates have already passed physical-device and queue eligibility checks.
@@ -223,6 +226,13 @@ class CgContext {
   static std::unique_ptr<CgContext> createCsr(std::string& reason, const std::string& spvDir = {},
                                               const std::string& preferredDeviceId = {});
   VkDeviceSize maxStorageBufferRange() const { return maxStorageBufferRange_; }
+  /// E19 no-cap (the Uniform GPU buffer guard): the device's largest single allocation
+  /// (VkPhysicalDeviceMaintenance3Properties::maxMemoryAllocationSize).
+  VkDeviceSize maxMemoryAllocationSize() const { return maxMemoryAllocationSize_; }
+  /// Size of the largest VK_MEMORY_HEAP_DEVICE_LOCAL_BIT heap, from vmaGetMemoryProperties.
+  VkDeviceSize deviceLocalHeapBytes() const { return deviceLocalHeapBytes_; }
+  /// The device shares host memory: deviceType INTEGRATED_GPU (the GB10) or CPU (llvmpipe).
+  bool unifiedMemory() const { return unifiedMemory_; }
 
   ~CgContext();
   CgContext(const CgContext&) = delete;
@@ -272,6 +282,9 @@ class CgContext {
                                                bool csr, const std::string& preferredDeviceId);
 
   VkDeviceSize maxStorageBufferRange_{0};
+  VkDeviceSize maxMemoryAllocationSize_{0};
+  VkDeviceSize deviceLocalHeapBytes_{0};
+  bool unifiedMemory_{false};
   VkFns fns_{};
   VkInstance instance_{VK_NULL_HANDLE};
   VkPhysicalDevice physical_{VK_NULL_HANDLE};
