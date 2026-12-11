@@ -54,6 +54,10 @@ class SteadinessMonitor {
   /// Number of sign changes of successive significant probe differences over the last window,
   /// per probe (for the report).
   std::array<int, 3> lastWindowSignChanges() const;
+  /// Per probe, max - min over the rows of one window of W rows counted from the end (back = 0:
+  /// the last W rows, back = 1: the W rows before them); row 0 (the step-0 field) is never used.
+  /// -1 when the rows do not exist.
+  std::array<double, 3> probeSwing(int back) const;
 
  private:
   MonitorControls c_;
@@ -126,8 +130,26 @@ struct FlowRun {
   // V8
   MatrixViolations mMatrix;
   int64_t outletBackflowFaces{0};
+  double rContStepMax{0};                       ///< max over steps n >= 1 of rCont (0 when no step ran)
   std::array<double, 3> probesFinal{};
   double stallLastRatio{-1};
+  /// Swing (max - min) of each probe over the last complete window and over the window before
+  /// it (-1 when that window does not exist): tells a shrinking overshoot from a sustained
+  /// oscillation in a run classified "oscillating" (recorded, not a rule).
+  std::array<double, 3> probeSwingLast{{-1, -1, -1}}, probeSwingPrev{{-1, -1, -1}};
+};
+
+/// Test hook of the one-step projection identity check (check `proj`); null in every production
+/// path. runProjection copies, for each of its first `steps` pseudo-steps n, the field before the
+/// step (m^n, p^n), the predictor after the outflow extrapolation (m*, with p^n), and the field
+/// after the correction (m^{n+1}, p^{n+1}).
+struct ProjectionStepRecord {
+  int n{0};
+  Flow before, star, after;
+};
+struct ProjectionTestHook {
+  int steps{0};
+  std::vector<ProjectionStepRecord> rec;
 };
 
 /// The three probe faces of 6.2 (the nearest x-face to each point; ties to the lower face index).
@@ -136,9 +158,10 @@ std::array<int32_t, 3> probeFaces(const Geometry& g, const Mac& mac);
 /// The history columns of 6.2.
 const std::vector<std::string>& historyHeader();
 
-/// Step 0 then pseudo-steps until a stop (2.10). history may be null (no file).
+/// Step 0 then pseudo-steps until a stop (2.10). history may be null (no file). hook: test only.
 FlowRun runProjection(Pool& pool, const Geometry& g, const Mac& mac, const Props& props, double mdotTotal,
-                      const FlowControls& c, PoissonWrapper& pw, TsvWriter* history);
+                      const FlowControls& c, PoissonWrapper& pw, TsvWriter* history,
+                      ProjectionTestHook* hook = nullptr);
 
 // ---- pressure outputs (2.6: shifted per bore at output) ----------------------------------------------
 /// Area mean per bore of the extrapolated face pressure p_P + (p_P - p_P')/2 on the inflow

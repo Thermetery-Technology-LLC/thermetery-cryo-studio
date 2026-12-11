@@ -47,7 +47,7 @@ $E geometry --case serp --cpm 2 --out DIR     # counts, ports and Robin order as
 $E check --which v1,geom,mac,v2,v3,v4-lite    # analytic checks; --out DIR writes check.txt (+ JSON)
 ```
 
-Checks built so far (build steps B1 to B5): `v1` (writer, fixed-block reductions at widths 1, 3,
+Checks built so far (build steps B1 to B10): `v1` (writer, fixed-block reductions at widths 1, 3,
 8, 20), `geom` (the nine rows of the plan's counts table, port faces, Robin order), `mac` (face
 spaces), `v2` (BiCGStab), `v3` (Poisson operator identity), `v4` (Poisson manufactured solution
 on `bore` at cpm 2, 3, 4; cpm 4 has 921,600 total cells and belongs to the repeat set),
@@ -78,6 +78,31 @@ step 300), not "two windows after the plateau starts" at step 121.
 stages against the 2-D discrete Poiseuille problem and the series; V8 is checked on its three runs.
 With `--out` it writes `v7.json` and one `history.tsv` per grid. cpm 4 has 921,600 total cells
 (repeat set, label V47c4).
+
+Checks added after the review of build steps B0 to B10 (each one fails on a wrong operator that the
+plan's checks passed):
+
+- `v4` and `v4-lite` also solve a second field, `(1 + \cos\cos)\sin`, which adds the section-mean
+  mode to the plan's field; the same `p_2` band applies. The plan's field is one transverse
+  eigenmode, screened about 0.9 mm from the outflow plane, so a wrong outflow half-cell Dirichlet
+  factor (`h = 1/\Delta x` instead of `2/\Delta x`) passes it and fails the added field.
+- `v5` also solves its problem with the flow along `-x`, `\pm y` and `\pm z` (the box rotated or
+  reflected) and requires L1, L2 and Linf equal to the `+x` frame to `10^{-8}` relative; the plan's
+  `+x` frame has no lateral or negative fluxes, so a sign error there passed it.
+- `v7` gates V8's mass bound `\max_P\frac{|\sum_f m_f|}{\dot m_b} \leq 10^{-9}` at every step
+  `n \geq 1`, not only at convergence.
+- `proj` (new): the one-step projection identity of plan 2.6 steps 2 to 4, through a test hook in
+  `runProjection` (null in every production path), on `bore cpm 2` (3 steps) and `serp cpm 2` at
+  3 g/s (2 steps): the outflow extrapolation from the Interior face one cell upstream, bit for bit;
+  inflow faces unchanged; `m^{n+1} - m^{*} = -\Delta\tau\,\Delta x\,(\delta p_{hi} - \delta p_{lo})` on
+  Interior faces and `s\,2\Delta\tau\,\Delta x\,\delta p_P` on outflow faces with
+  `\delta p = p^{n+1} - p^n`; `\sum_f m^{n+1}_f = -\Delta\tau\,r_P`; and mass closed at the step.
+
+The flow mode's `result.json` gains three keys in `extra`: `rContStepMax` (the largest per-step
+continuity residual after step 0), and `probeSwingLast`, `probeSwingPrev` (per probe, max minus min
+over the last 50 rows and the 50 rows before them), so that a run classified `oscillating` because a
+probe overshot while `r_{mom}` was still falling can be told from a sustained oscillation. The
+classification rule itself is the plan's and is unchanged.
 
 `v9` writes a synthetic field of `bore cpm 2` to `field.bin` (version 2, header written field by
 field, little-endian), loads it and writes it again: the two files are byte-identical and the

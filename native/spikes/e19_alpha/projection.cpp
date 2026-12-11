@@ -60,6 +60,24 @@ std::array<int, 3> SteadinessMonitor::lastWindowSignChanges() const {
   return out;
 }
 
+std::array<double, 3> SteadinessMonitor::probeSwing(int back) const {
+  std::array<double, 3> out{{-1.0, -1.0, -1.0}};
+  const int64_t rows = static_cast<int64_t>(probes_.size());
+  const int64_t W = c_.window;
+  const int64_t end = rows - static_cast<int64_t>(back) * W;  // one past the last row of the window
+  const int64_t begin = end - W;
+  if (W <= 0 || begin < 1) return out;
+  for (int q = 0; q < 3; ++q) {
+    double lo = probes_[static_cast<std::size_t>(begin)][static_cast<std::size_t>(q)], hi = lo;
+    for (int64_t r = begin + 1; r < end; ++r) {
+      lo = std::min(lo, probes_[static_cast<std::size_t>(r)][static_cast<std::size_t>(q)]);
+      hi = std::max(hi, probes_[static_cast<std::size_t>(r)][static_cast<std::size_t>(q)]);
+    }
+    out[static_cast<std::size_t>(q)] = hi - lo;
+  }
+  return out;
+}
+
 std::string SteadinessMonitor::classify(MonitorDecision stop) const {
   if (stop == MonitorDecision::Converged) return "converged";
   const std::array<int, 3> sc = lastWindowSignChanges();
@@ -218,7 +236,7 @@ double maxChange(Pool& pool, const Flow& a, const Flow& b) {
 }  // namespace
 
 FlowRun runProjection(Pool& pool, const Geometry& g, const Mac& mac, const Props& props, double mdotTotal,
-                      const FlowControls& c, PoissonWrapper& pw, TsvWriter* history) {
+                      const FlowControls& c, PoissonWrapper& pw, TsvWriter* history, ProjectionTestHook* hook) {
   const int64_t nF = g.fluidCells();
   const double dx = g.dx;
   const double rdx2 = props.rho * dx * dx;
@@ -337,6 +355,13 @@ FlowRun runProjection(Pool& pool, const Geometry& g, const Mac& mac, const Props
       for (const auto& e : bk.extrap[static_cast<std::size_t>(a)])
         star.m[static_cast<std::size_t>(a)][static_cast<std::size_t>(e.first)] =
             star.m[static_cast<std::size_t>(a)][static_cast<std::size_t>(e.second)];
+    const bool keep = hook != nullptr && n <= hook->steps;
+    if (keep) {
+      hook->rec.emplace_back();
+      hook->rec.back().n = n;
+      hook->rec.back().before = flow;
+      hook->rec.back().star = star;
+    }
     // 3. Poisson
     cellDivergence(pool, g, mac, star, div);
     Q.resize(div.size());
@@ -361,12 +386,14 @@ FlowRun runProjection(Pool& pool, const Geometry& g, const Mac& mac, const Props
     forEach(pool, nF, [&](int64_t lo, int64_t hi) {
       for (int64_t i = lo; i < hi; ++i) star.p[static_cast<std::size_t>(i)] += phi[static_cast<std::size_t>(i)];
     });
+    if (keep) hook->rec.back().after = star;
     const double dm = maxChange(pool, star, flow) / mb;
     flow = std::move(star);
     // record
     rMom = steadyMomentumResidual(pool, g, mac, topo, props, flow, c.scheme, &per);
     ms = massState(pool, g, mac, bk, flow, mb);
     R.telescopeMaxRel = std::max(R.telescopeMaxRel, ms.telescopeMaxRel);
+    R.rContStepMax = std::max(R.rContStepMax, ms.rCont);
     probes = probeValues(flow, pf, rdx2);
     nonFinite = !std::isfinite(rMom) || !std::isfinite(ms.rCont);
     dec = nonFinite ? MonitorDecision::Cap : mon.push(n, rMom, ms.rCont, probes);
@@ -377,6 +404,8 @@ FlowRun runProjection(Pool& pool, const Geometry& g, const Mac& mac, const Props
   R.status = nonFinite ? "nonfinite" : mon.classify(dec);
   R.firstStallStep = mon.firstStallStep();
   R.stallLastRatio = mon.lastRatio();
+  R.probeSwingLast = mon.probeSwing(0);
+  R.probeSwingPrev = mon.probeSwing(1);
   R.rMomFinal = rMom;
   R.rMomNormFinal = rMom / normScale;
   R.rContFinal = ms.rCont;
@@ -596,6 +625,9 @@ std::string flowResultJson(const Geometry& g, const Mac& mac, const Props& props
   j.kv("maxSteps", c.maxSteps);
   j.kv("bNormFinal", r.bNormFinal);
   j.kv("telescopeMaxRel", r.telescopeMaxRel);
+  j.kv("rContStepMax", r.rContStepMax);
+  j.kvArray("probeSwingLast", std::vector<double>(r.probeSwingLast.begin(), r.probeSwingLast.end()));
+  j.kvArray("probeSwingPrev", std::vector<double>(r.probeSwingPrev.begin(), r.probeSwingPrev.end()));
   j.kv("mMatrixRows", r.mMatrix.rows);
   j.kv("mMatrixMinRelMargin", r.mMatrix.minRelMargin);
   j.kv("poissonWarmTotal", r.warmTotal);

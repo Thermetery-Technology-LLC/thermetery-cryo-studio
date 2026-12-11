@@ -467,7 +467,10 @@ struct V4Level {
   bool ok;
 };
 
-V4Level v4Solve(int cpm, int threads) {
+/// meanMode false: the plan's field cos cos sin. meanMode true (added after the B0-B10 review):
+/// (1 + cos cos) sin, which adds the section-mean mode sin(pi (x1 - x) / 2L); that mode is not
+/// screened by a transverse wavenumber, so the outflow half-cell Dirichlet face sets its error.
+V4Level v4Solve(int cpm, int threads, bool meanMode = false) {
   const Geometry g = buildCase({CaseKind::Bore, cpm});
   const int64_t nF = g.fluidCells();
   // the bore's extent from its cells: x0 <= x <= x1, y0 <= y <= y0 + W, z0 <= z <= z0 + H
@@ -493,9 +496,17 @@ V4Level v4Solve(int cpm, int threads) {
     g.ijk(g.cellOf[static_cast<std::size_t>(P)], i, j, k);
     const double x = (static_cast<double>(i) + 0.5) * dx, y = (static_cast<double>(j) + 0.5) * dx,
                  z = (static_cast<double>(k) + 0.5) * dx;
-    const double ph = std::cos(pi * (y - y0) / W) * std::cos(pi * (z - z0) / H) * std::sin(pi * (x1 - x) / (2.0 * L));
-    exact[static_cast<std::size_t>(P)] = ph;
-    Q[static_cast<std::size_t>(P)] = dx * dx * dx * k2 * ph;  // -dx^3 lap(phi)
+    if (!meanMode) {
+      const double ph = std::cos(pi * (y - y0) / W) * std::cos(pi * (z - z0) / H) * std::sin(pi * (x1 - x) / (2.0 * L));
+      exact[static_cast<std::size_t>(P)] = ph;
+      Q[static_cast<std::size_t>(P)] = dx * dx * dx * k2 * ph;  // -dx^3 lap(phi)
+    } else {
+      const double sx = std::sin(pi * (x1 - x) / (2.0 * L));
+      const double cc = std::cos(pi * (y - y0) / W) * std::cos(pi * (z - z0) / H);
+      exact[static_cast<std::size_t>(P)] = (1.0 + cc) * sx;
+      const double kx2 = (pi / (2.0 * L)) * (pi / (2.0 * L));
+      Q[static_cast<std::size_t>(P)] = dx * dx * dx * (k2 * cc * sx + kx2 * sx);  // -dx^3 lap(phi)
+    }
   }
   PoissonWrapper pw(g, threads);
   std::vector<double> phi;
@@ -509,13 +520,15 @@ V4Level v4Solve(int cpm, int threads) {
   return {cpm, nF, o.iterations, o.relRes, eInf, std::sqrt(sum2 / static_cast<double>(nF)), o.ok};
 }
 
-void checkV4Levels(Reporter& rep, const CheckOptions& opt, const std::vector<int>& cpms, const std::string& name) {
-  rep.line("== " + name + " Poisson manufactured solution (bore cpm " + fmtArray(cpms) + ")");
+/// One field of V4 on the levels cpms: a PASS line per level, the p2 band per pair, pInf as INFO;
+/// the numbers go into the JSON object j (keys prefixed by `key`).
+void v4Field(Reporter& rep, const CheckOptions& opt, const std::vector<int>& cpms, const std::string& tag, bool meanMode,
+             JsonWriter& j) {
   std::vector<V4Level> lv;
   for (const int c : cpms) {
-    lv.push_back(v4Solve(c, opt.threads));
+    lv.push_back(v4Solve(c, opt.threads, meanMode));
     const V4Level& l = lv.back();
-    rep.expect(l.ok, name + " cpm " + fmt(l.cpm) + " (" + fmt(l.fluid) + " fluid cells): PCG iterations " +
+    rep.expect(l.ok, tag + " cpm " + fmt(l.cpm) + " (" + fmt(l.fluid) + " fluid cells): PCG iterations " +
                          fmt(l.iterations) + ", relRes " + fmt(l.relRes) + ", eInf " + fmt(l.eInf) + ", e2 " + fmt(l.e2));
   }
   std::vector<double> p2s, pInfs;
@@ -527,31 +540,41 @@ void checkV4Levels(Reporter& rep, const CheckOptions& opt, const std::vector<int
     p2s.push_back(p2);
     pInfs.push_back(pInf);
     const std::string pair = "(" + fmt(4 * lv[q].cpm) + "," + fmt(4 * lv[q + 1].cpm) + ")";
-    rep.expect(p2 >= 1.8 && p2 <= 2.2, name + " order p2 " + pair + " = " + fmt(p2) + " (1.8 to 2.2)");
-    rep.line("INFO " + name + " order pInf " + pair + " = " + fmt(pInf) + " (reported; expected >= 1.8)");
+    rep.expect(p2 >= 1.8 && p2 <= 2.2, tag + " order p2 " + pair + " = " + fmt(p2) + " (1.8 to 2.2)");
+    rep.line("INFO " + tag + " order pInf " + pair + " = " + fmt(pInf) + " (reported; expected >= 1.8)");
   }
-  if (!opt.outDir.empty()) {
-    JsonWriter j;
-    j.kv("schema", "e19-alpha-check-v4-1");
-    j.kvArray("cpm", cpms);
-    std::vector<int64_t> fl, its;
-    std::vector<double> rr, ei, e2;
-    for (const V4Level& l : lv) {
-      fl.push_back(l.fluid);
-      its.push_back(l.iterations);
-      rr.push_back(l.relRes);
-      ei.push_back(l.eInf);
-      e2.push_back(l.e2);
-    }
-    j.kvArray("fluidCells", fl);
-    j.kvArray("pcgIterations", its);
-    j.kvArray("relRes", rr);
-    j.kvArray("eInf", ei);
-    j.kvArray("e2", e2);
-    j.kvArray("p2", p2s);
-    j.kvArray("pInf", pInfs);
-    writeFile(opt.outDir + "/" + name + ".json", j.finish());
+  std::vector<int64_t> fl, its;
+  std::vector<double> rr, ei, e2;
+  for (const V4Level& l : lv) {
+    fl.push_back(l.fluid);
+    its.push_back(l.iterations);
+    rr.push_back(l.relRes);
+    ei.push_back(l.eInf);
+    e2.push_back(l.e2);
   }
+  j.kvArray("fluidCells", fl);
+  j.kvArray("pcgIterations", its);
+  j.kvArray("relRes", rr);
+  j.kvArray("eInf", ei);
+  j.kvArray("e2", e2);
+  j.kvArray("p2", p2s);
+  j.kvArray("pInf", pInfs);
+}
+
+void checkV4Levels(Reporter& rep, const CheckOptions& opt, const std::vector<int>& cpms, const std::string& name) {
+  rep.line("== " + name + " Poisson manufactured solution (bore cpm " + fmtArray(cpms) + ")");
+  JsonWriter j;
+  j.kv("schema", "e19-alpha-check-v4-2");
+  j.kvArray("cpm", cpms);
+  v4Field(rep, opt, cpms, name, false, j);
+  // Added after the B0-B10 review: the plan's field is one transverse eigenmode, screened about
+  // 0.9 mm from the outflow plane, so a wrong outflow half-cell Dirichlet factor barely moves its
+  // e2. The same band on the field with the section-mean mode added catches it.
+  rep.line("== " + name + " mean-mode field (1 + cos cos) sin (added after the B0-B10 review)");
+  j.beginObject("meanMode");
+  v4Field(rep, opt, cpms, name + " mean-mode", true, j);
+  j.endObject();
+  if (!opt.outDir.empty()) writeFile(opt.outDir + "/" + name + ".json", j.finish());
 }
 
 void checkV4(Reporter& rep, const CheckOptions& opt) { checkV4Levels(rep, opt, {2, 3, 4}, "v4"); }
@@ -686,6 +709,95 @@ V5Level v5Solve(int cpmm, Scheme scheme, int threads) {
   return lv;
 }
 
+/// V5's problem in another frame (added after the B0-B10 review): the box long along axis `ax`
+/// (16 mm), the plug flux along +ax (rev false) or -ax (rev true), inflow on the upstream end,
+/// outflow on the downstream end, theta = cos(pi s / L) cos(pi t1 / W) cos(pi t2 / H) in the
+/// local coordinates (s along the flow from the inflow plane). Every frame is a rotation or
+/// reflection of V5's +x frame, so its L1, L2 and Linf must equal the +x frame's to round-off:
+/// this exercises the lateral (y, z) and negative-direction convective fluxes that V5 does not.
+/// The frames are solved tighter than V5 (BiCGStab 1e-13, sweeps to 1e-13 K) so that the
+/// comparison sees the operator, not where the default solve stopped. `ok` reports a solve
+/// without BiCGStab failure and without the sweep cap.
+NormErr v5SolveFrame(int cpmm, Scheme scheme, int threads, int ax, bool rev, bool& ok) {
+  const Props props;
+  const double dx = 1e-3 / static_cast<double>(cpmm);
+  int64_t n3[3] = {4 * cpmm, 4 * cpmm, 4 * cpmm};
+  double Ld[3] = {4e-3, 4e-3, 4e-3};
+  n3[ax] = 16 * cpmm;
+  Ld[ax] = 16e-3;
+  const int din = 2 * ax + (rev ? 1 : 0), dout = 2 * ax + (rev ? 0 : 1);
+  const Geometry g = makeBoxGeometry(n3[0], n3[1], n3[2], dx, {din}, {dout});
+  const Mac mac = buildMac(g);
+  const double U = 10.0 * props.kf / (props.rho * props.cp * 0.5e-3);
+  const double pi = 3.14159265358979323846;
+  Flow flow;
+  for (int a = 0; a < 3; ++a) flow.m[static_cast<std::size_t>(a)].assign(static_cast<std::size_t>(mac.F[static_cast<std::size_t>(a)].size()), 0.0);
+  const double mx = props.rho * U * dx * dx;
+  for (double& v : flow.m[static_cast<std::size_t>(ax)]) v = rev ? -mx : mx;
+  // the two lateral axes in ascending order
+  const int t1 = ax == 0 ? 1 : 0, t2 = ax == 2 ? 1 : 2;
+  const double ks = pi / Ld[ax], k1 = pi / Ld[t1], k2 = pi / Ld[t2];
+  const auto local = [&](const double* x, double& s, double& y1, double& y2) {
+    s = rev ? Ld[ax] - x[ax] : x[ax];
+    y1 = x[t1];
+    y2 = x[t2];
+  };
+  const int64_t n = g.fluidCells();
+  std::vector<double> exact(static_cast<std::size_t>(n)), src(static_cast<std::size_t>(n));
+  for (int64_t P = 0; P < n; ++P) {
+    int64_t c[3] = {0, 0, 0};
+    g.ijk(P, c[0], c[1], c[2]);
+    double x[3];
+    for (int q = 0; q < 3; ++q) x[q] = (static_cast<double>(c[q]) + 0.5) * dx;
+    double sv = 0.0, y1 = 0.0, y2 = 0.0;
+    local(x, sv, y1, y2);
+    const double cs = std::cos(ks * sv), c1 = std::cos(k1 * y1), c2 = std::cos(k2 * y2);
+    const double th = cs * c1 * c2;
+    exact[static_cast<std::size_t>(P)] = th;
+    const double dthds = -ks * std::sin(ks * sv) * c1 * c2;
+    const double lap = -(ks * ks + k1 * k1 + k2 * k2) * th;
+    src[static_cast<std::size_t>(P)] = (props.rho * props.cp * U * dthds - props.kf * lap) * dx * dx * dx;
+  }
+  std::array<std::vector<double>, 3> thIn;
+  for (int a = 0; a < 3; ++a) thIn[static_cast<std::size_t>(a)].assign(static_cast<std::size_t>(mac.F[static_cast<std::size_t>(a)].size()), 0.0);
+  const FaceSpace& Fa = mac.F[static_cast<std::size_t>(ax)];
+  for (int64_t f = 0; f < Fa.size(); ++f) {
+    if (Fa.kind[static_cast<std::size_t>(f)] != FaceKind::Inflow) continue;
+    const int32_t P = Fa.lo[static_cast<std::size_t>(f)] >= 0 ? Fa.lo[static_cast<std::size_t>(f)] : Fa.hi[static_cast<std::size_t>(f)];
+    int64_t c[3] = {0, 0, 0};
+    g.ijk(P, c[0], c[1], c[2]);
+    double x[3];
+    for (int q = 0; q < 3; ++q) x[q] = (static_cast<double>(c[q]) + 0.5) * dx;
+    double sv = 0.0, y1 = 0.0, y2 = 0.0;
+    local(x, sv, y1, y2);
+    thIn[static_cast<std::size_t>(ax)][static_cast<std::size_t>(f)] = std::cos(k1 * y1) * std::cos(k2 * y2);  // s = 0
+  }
+  EnergyExtras ex;
+  ex.inflowTheta = &thIn;
+  ex.source = &src;
+  std::vector<double> Gsf(g.wettedSolid.size(), 0.0), wall(g.wettedSolid.size(), 0.0);
+  EnergyControls ec;
+  ec.scheme = scheme;
+  ec.energyTol = 1e-13;
+  ec.sweepTolK = 1e-13;
+  Pool pool(resolveWidth(threads, n));
+  std::vector<double> theta(static_cast<std::size_t>(n), 0.0);
+  const EnergyResult er = solveEnergy(pool, g, mac, props, flow, Gsf, wall, ec, theta, &ex);
+  ok = !er.sweepCapReached && er.bicgFailures == 0;
+  NormErr e;
+  double s1 = 0.0, s2 = 0.0, smax = 0.0;
+  for (int64_t P = 0; P < n; ++P) {
+    const double d = std::fabs(theta[static_cast<std::size_t>(P)] - exact[static_cast<std::size_t>(P)]);
+    s1 += d;
+    s2 += d * d;
+    smax = std::max(smax, d);
+  }
+  e.l1 = s1 / static_cast<double>(n);
+  e.l2 = std::sqrt(s2 / static_cast<double>(n));
+  e.linf = smax;
+  return e;
+}
+
 std::string energyLine(const EnergyResult& r) {
   return "sweeps " + fmt(r.sweeps) + (r.sweepCapReached ? " (cap)" : "") + ", BiCGStab iterations " +
          fmt(r.bicgIterations) + ", BiCGStab failures " + fmt(r.bicgFailures) + ", last change " + fmt(r.lastChange);
@@ -695,7 +807,7 @@ void checkV5(Reporter& rep, const CheckOptions& opt) {
   rep.line("== v5 energy operator, manufactured solution (4 x 4 x 16 mm box, dx 0.5, 0.25, 0.125 mm)");
   const int cpmms[3] = {2, 4, 8};
   JsonWriter j;
-  j.kv("schema", "e19-alpha-check-v5-1");
+  j.kv("schema", "e19-alpha-check-v5-2");
   j.kvArray("cellsPerMm", std::vector<int>{2, 4, 8});
   for (const Scheme s : {Scheme::Upwind, Scheme::VanLeer}) {
     const std::string sn = schemeName(s);
@@ -740,6 +852,29 @@ void checkV5(Reporter& rep, const CheckOptions& opt) {
     j.kvArray("pLinf", pis);
     j.kvArray("sweeps", sw);
     j.kvArray("bicgIterations", its);
+    // the rotated and reversed frames against the +x frame (added after the B0-B10 review)
+    std::vector<double> worstPerLevel;
+    for (std::size_t q = 0; q < 3; ++q) {
+      bool allOk = true, ok = true;
+      const NormErr ref = v5SolveFrame(cpmms[q], s, opt.threads, 0, false, ok);
+      allOk = allOk && ok;
+      double worst = 0.0;
+      std::string l;
+      for (int ax = 0; ax < 3; ++ax)
+        for (const bool rev : {false, true}) {
+          if (ax == 0 && !rev) continue;
+          const NormErr e = v5SolveFrame(cpmms[q], s, opt.threads, ax, rev, ok);
+          allOk = allOk && ok;
+          worst = std::max({worst, std::fabs(e.l1 / ref.l1 - 1.0), std::fabs(e.l2 / ref.l2 - 1.0),
+                            std::fabs(e.linf / ref.linf - 1.0)});
+          l += std::string(l.empty() ? "" : ", ") + (rev ? "-" : "+") + "xyz"[ax] + " L1 " + fmt(e.l1);
+        }
+      worstPerLevel.push_back(worst);
+      rep.expect(allOk && worst <= 1e-8, "v5 " + sn + " frames dx 1/" + fmt(cpmms[q]) + " mm (solves " +
+                                             std::string(allOk ? "ok" : "FAILED") + "): +x L1 " + fmt(ref.l1) + "; " + l +
+                                             "; max relative difference of L1, L2, Linf to +x " + fmt(worst) + " (<= 1e-8)");
+    }
+    j.kvArray("framesMaxRelDiff", worstPerLevel);
     j.endObject();
   }
   if (!opt.outDir.empty()) writeFile(opt.outDir + "/v5.json", j.finish());
@@ -1347,6 +1482,12 @@ void checkV7(Reporter& rep, const CheckOptions& opt) {
     rep.expect(r.status == "converged" && imb && r.rContFinal <= 1e-9,
                tag + " v8 at convergence: |in - out| / mdot_b " + fmtArray(r.massImbalanceRel) +
                    " (<= 1e-10), max |div| / mdot_b " + fmt(r.rContFinal) + " (<= 1e-9)");
+    // Added after the B0-B10 review: plan 2.6 step 4 closes the mass of every step to the
+    // Poisson tolerance, so the G6 bound holds at every step n >= 1, not only at convergence
+    // (a projection that leaves part of the divergence each step converges with every other
+    // condition passing).
+    rep.expect(r.steps >= 1 && r.rContStepMax <= 1e-9, tag + " v8 every step n >= 1: max over steps of max |div| / mdot_b " +
+                                                         fmt(r.rContStepMax) + " (<= 1e-9)");
     rep.expect(r.mMatrix.interior == 0, tag + " v8 momentum rows after step 0: " + violationsLine(r.mMatrix) +
                                             ", outlet backflow faces " + fmt(r.outletBackflowFaces));
   }
@@ -1408,6 +1549,145 @@ void checkV7(Reporter& rep, const CheckOptions& opt) {
     j.kvArray("momFloorMargin", margin);
     writeFile(opt.outDir + "/v7.json", j.finish());
   }
+}
+
+// ---- proj: the one-step projection identity (plan 2.6 steps 2 to 4; added after the B0-B10 review) --
+/// Outward-signed flux sum of every fluid cell, written here from cellFace (independent of
+/// cellDivergence).
+std::vector<double> handDivergence(const Mac& mac, const Flow& flow, int64_t nF) {
+  std::vector<double> div(static_cast<std::size_t>(nF), 0.0);
+  for (int64_t P = 0; P < nF; ++P) {
+    double s = 0.0;
+    for (int d = 0; d < 6; ++d) {
+      const int32_t f = mac.cellFace[static_cast<std::size_t>(6 * P + d)];
+      if (f < 0) continue;
+      const double m = flow.m[static_cast<std::size_t>(d / 2)][static_cast<std::size_t>(f)];
+      s += d % 2 == 1 ? m : -m;
+    }
+    div[static_cast<std::size_t>(P)] = s;
+  }
+  return div;
+}
+
+/// Runs `steps` pseudo-steps of the projection (van Leer, visc rule c 0.03, as V7) through the
+/// test hook and checks each step against plan 2.6, written independently of projection.cpp:
+/// (a) every outflow face's m* equals the m* of the Interior face one cell upstream (the face of
+///     the same fluid cell in direction opposite(dir)), bit for bit;
+/// (b) inflow faces are unchanged by the predictor and the correction, bit for bit;
+/// (c) Interior faces: m^{n+1} - m* = -dtau dx (dp_hi - dp_lo), dp = p^{n+1} - p^n;
+/// (d) outflow faces (outward normal s): m^{n+1} - m* = s 2 dtau dx dp_P;
+/// (e) per cell: sum_f m^{n+1}_f = -dtau r_P, r = Q - A_hand dp, Q = -(1/dtau) sum_f m*_f;
+/// (f) mass closes at the step: max |sum_f m^{n+1}_f| / mdot_b <= 1e-9 (the G6 bound).
+/// (c) to (e) to 1e-12 mdot_b, V8's round-off bound for the telescoping identity. dtau is
+/// recomputed here from the visc rule of 2.10.
+void checkProjCase(Reporter& rep, const CheckOptions& opt, CaseKind kind, double mdot, int steps) {
+  const Props props;
+  const Geometry g = buildCase({kind, 2});
+  const Mac mac = buildMac(g);
+  PoissonWrapper pw(g, opt.threads);
+  Pool pool(resolveWidth(opt.threads, g.fluidCells()));
+  FlowControls fc;
+  fc.scheme = Scheme::VanLeer;
+  fc.viscRule = true;
+  fc.dtauC = 0.03;
+  fc.maxSteps = steps;
+  ProjectionTestHook hook;
+  hook.steps = steps;
+  const FlowRun run = runProjection(pool, g, mac, props, mdot, fc, pw, nullptr, &hook);
+  const std::string tag = "proj " + std::string(caseName(g.kind)) + " cpm 2 mdot " + fmt(mdot);
+  const double dtau = 0.03 * props.rho * 4e-3 * 4e-3 / props.mu;
+  const double mb = mdot / static_cast<double>(g.nBores);
+  const double dx = g.dx;
+  const int64_t nF = g.fluidCells();
+  rep.expect(static_cast<int>(hook.rec.size()) == steps && run.steps == steps && sameBits(run.dtau, dtau),
+             tag + ": " + fmt(static_cast<int64_t>(hook.rec.size())) + " steps recorded (" + fmt(steps) + "), dtau " +
+                 fmt(run.dtau) + " s (visc rule here: " + fmt(dtau) + " s)");
+  for (const ProjectionStepRecord& R : hook.rec) {
+    const std::string st = tag + " step " + fmt(R.n);
+    std::vector<double> dp(static_cast<std::size_t>(nF));
+    for (int64_t P = 0; P < nF; ++P)
+      dp[static_cast<std::size_t>(P)] = R.after.p[static_cast<std::size_t>(P)] - R.before.p[static_cast<std::size_t>(P)];
+    // (a) and (b)
+    int64_t pairs = 0, extrapBad = 0, inflowBad = 0, inflowFaces = 0;
+    for (int bo = 0; bo < g.nBores; ++bo) {
+      for (const PortFace& pf : g.outflow[static_cast<std::size_t>(bo)]) {
+        const int a = pf.dir / 2;
+        const int32_t f = mac.cellFace[static_cast<std::size_t>(6 * static_cast<int64_t>(pf.fluid) + pf.dir)];
+        const int32_t up = mac.cellFace[static_cast<std::size_t>(6 * static_cast<int64_t>(pf.fluid) + opposite(pf.dir))];
+        ++pairs;
+        const bool ok = f >= 0 && up >= 0 &&
+                        mac.F[static_cast<std::size_t>(a)].kind[static_cast<std::size_t>(up)] == FaceKind::Interior &&
+                        sameBits(R.star.m[static_cast<std::size_t>(a)][static_cast<std::size_t>(f)],
+                                 R.star.m[static_cast<std::size_t>(a)][static_cast<std::size_t>(up)]);
+        if (!ok) ++extrapBad;
+      }
+      for (const PortFace& pf : g.inflow[static_cast<std::size_t>(bo)]) {
+        const std::size_t a = static_cast<std::size_t>(pf.dir / 2);
+        const int32_t f = mac.cellFace[static_cast<std::size_t>(6 * static_cast<int64_t>(pf.fluid) + pf.dir)];
+        ++inflowFaces;
+        if (f < 0 || !sameBits(R.star.m[a][static_cast<std::size_t>(f)], R.before.m[a][static_cast<std::size_t>(f)]) ||
+            !sameBits(R.after.m[a][static_cast<std::size_t>(f)], R.before.m[a][static_cast<std::size_t>(f)]))
+          ++inflowBad;
+      }
+    }
+    rep.expect(pairs > 0 && extrapBad == 0, st + " (a) outflow m* = m* of the Interior face upstream, bit for bit: " +
+                                                fmt(pairs - extrapBad) + " of " + fmt(pairs) + " faces");
+    rep.expect(inflowFaces > 0 && inflowBad == 0, st + " (b) inflow faces unchanged, bit for bit: " +
+                                                      fmt(inflowFaces - inflowBad) + " of " + fmt(inflowFaces) + " faces");
+    // (c) and (d)
+    double eInt = 0.0, eOut = 0.0, corrMax = 0.0;
+    int64_t nInt = 0, nOut = 0;
+    for (int a = 0; a < 3; ++a) {
+      const FaceSpace& F = mac.F[static_cast<std::size_t>(a)];
+      const std::vector<double>& ms = R.star.m[static_cast<std::size_t>(a)];
+      const std::vector<double>& m1 = R.after.m[static_cast<std::size_t>(a)];
+      for (int64_t f = 0; f < F.size(); ++f) {
+        const std::size_t fs = static_cast<std::size_t>(f);
+        const int32_t L = F.lo[fs], H = F.hi[fs];
+        const double corr = m1[fs] - ms[fs];
+        if (F.kind[fs] == FaceKind::Interior) {
+          const double pred = -dtau * dx * (dp[static_cast<std::size_t>(H)] - dp[static_cast<std::size_t>(L)]);
+          eInt = std::max(eInt, std::fabs(corr - pred));
+          corrMax = std::max(corrMax, std::fabs(corr));
+          ++nInt;
+        } else if (F.kind[fs] == FaceKind::Outflow) {
+          const double sgn = L >= 0 ? 1.0 : -1.0;
+          const int32_t P = L >= 0 ? L : H;
+          const double pred = sgn * 2.0 * dtau * dx * dp[static_cast<std::size_t>(P)];
+          eOut = std::max(eOut, std::fabs(corr - pred));
+          corrMax = std::max(corrMax, std::fabs(corr));
+          ++nOut;
+        }
+      }
+    }
+    rep.line("INFO " + st + " max |m^{n+1} - m*| / mdot_b = " + fmt(corrMax / mb) + " (the size of the correction)");
+    rep.expect(nInt > 0 && corrMax > 0.0 && eInt / mb <= 1e-12,
+               st + " (c) Interior m^{n+1} - m* = -dtau dx (dp_hi - dp_lo): max deviation / mdot_b " + fmt(eInt / mb) +
+                   " over " + fmt(nInt) + " faces (<= 1e-12)");
+    rep.expect(nOut > 0 && eOut / mb <= 1e-12, st + " (d) outflow m^{n+1} - m* = s 2 dtau dx dp_P: max deviation / mdot_b " +
+                                                   fmt(eOut / mb) + " over " + fmt(nOut) + " faces (<= 1e-12)");
+    // (e) and (f)
+    const std::vector<double> divStar = handDivergence(mac, R.star, nF);
+    const std::vector<double> divAfter = handDivergence(mac, R.after, nF);
+    const std::vector<double> Adp = handPoissonApply(g, dp);
+    double eSum = 0.0, rCont = 0.0;
+    for (int64_t P = 0; P < nF; ++P) {
+      const std::size_t i = static_cast<std::size_t>(P);
+      const double r = -divStar[i] / dtau - Adp[i];
+      eSum = std::max(eSum, std::fabs(divAfter[i] + dtau * r));
+      rCont = std::max(rCont, std::fabs(divAfter[i]));
+    }
+    rep.expect(eSum / mb <= 1e-12, st + " (e) sum_f m^{n+1}_f = -dtau r_P (r = Q - A dp, Q = -div(m*) / dtau): max deviation / mdot_b " +
+                                       fmt(eSum / mb) + " (<= 1e-12)");
+    rep.expect(rCont / mb <= 1e-9, st + " (f) mass closes at the step: max |sum_f m^{n+1}_f| / mdot_b " + fmt(rCont / mb) +
+                                       " (<= 1e-9; max |div m*| / mdot_b " + fmt(maxAbs(pool, divStar.data(), nF) / mb) + ")");
+  }
+}
+
+void checkProj(Reporter& rep, const CheckOptions& opt) {
+  rep.line("== proj one-step projection identity (plan 2.6 steps 2 to 4; added after the B0-B10 review)");
+  checkProjCase(rep, opt, CaseKind::Bore, 6.832e-5, 3);
+  checkProjCase(rep, opt, CaseKind::Serpentine, 0.003, 2);
 }
 
 // ---- mom: the other conditions of build step B7 ------------------------------------------------------
@@ -1495,6 +1775,7 @@ const std::vector<CheckEntry>& registry() {
       {"mom", checkMom},
       {"v6", checkV6},
       {"v7", checkV7},
+      {"proj", checkProj},
       {"v9", checkV9},
   };
   return r;
