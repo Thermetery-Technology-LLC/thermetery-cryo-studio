@@ -18,6 +18,7 @@
 #include "common.hpp"
 #include "geometry.hpp"
 #include "mac.hpp"
+#include "poisson.hpp"
 
 namespace e19a {
 
@@ -392,12 +393,170 @@ void checkV2(Reporter& rep, const CheckOptions& opt) {
   }
 }
 
+// ---- V3, V4: the Poisson wrapper ---------------------------------------------------------------------
+/// The Poisson operator of plan 2.6 step 3, assembled by hand from the geometry (independent of
+/// the wrapper and of the conduction assembly): (A phi)_P = sum over fluid neighbours
+/// dx (phi_P - phi_nb) + (number of outflow faces of P) 2 dx phi_P, gathered in d = 0..5 order.
+std::vector<double> handPoissonApply(const Geometry& g, const std::vector<double>& phi) {
+  const int64_t nF = g.fluidCells();
+  std::vector<int> nOut(static_cast<std::size_t>(nF), 0);
+  for (const auto& list : g.outflow)
+    for (const PortFace& pf : list) ++nOut[static_cast<std::size_t>(pf.fluid)];
+  std::vector<double> q(static_cast<std::size_t>(nF), 0.0);
+  for (int32_t P = 0; P < static_cast<int32_t>(nF); ++P) {
+    const double pP = phi[static_cast<std::size_t>(P)];
+    double s = 0.0;
+    for (int d = 0; d < 6; ++d) {
+      const int32_t nb = g.fluidNeighbour(P, d);
+      if (nb >= 0) s += g.dx * (pP - phi[static_cast<std::size_t>(nb)]);
+    }
+    for (int o = 0; o < nOut[static_cast<std::size_t>(P)]; ++o) s += 2.0 * g.dx * pP;
+    q[static_cast<std::size_t>(P)] = s;
+  }
+  return q;
+}
+
+void checkV3(Reporter& rep, const CheckOptions& opt) {
+  rep.line("== v3 Poisson operator identity (bore cpm 2)");
+  const Geometry g = buildCase({CaseKind::Bore, 2});
+  const int64_t nF = g.fluidCells();
+  std::vector<double> star(static_cast<std::size_t>(nF));
+  for (int64_t P = 0; P < nF; ++P) {
+    int64_t i = 0, j = 0, k = 0;
+    g.ijk(g.cellOf[static_cast<std::size_t>(P)], i, j, k);
+    star[static_cast<std::size_t>(P)] = std::sin(0.37 * static_cast<double>(i)) + std::cos(0.53 * static_cast<double>(j)) +
+                                        0.1 * static_cast<double>(k);
+  }
+  const std::vector<double> Q = handPoissonApply(g, star);
+  PoissonWrapper pw(g, opt.threads);
+  std::vector<double> phi;
+  const PoissonWrapper::Out o = pw.solve(Q, phi, false, 1e-13);
+  double emax = 0.0, smax = 0.0;
+  for (int64_t P = 0; P < nF; ++P) {
+    emax = std::max(emax, std::fabs(phi[static_cast<std::size_t>(P)] - star[static_cast<std::size_t>(P)]));
+    smax = std::max(smax, std::fabs(star[static_cast<std::size_t>(P)]));
+  }
+  rep.expect(o.ok && emax / smax <= 1e-8, "v3 wrapper vs hand operator: ok " + std::string(o.ok ? "true" : "false") +
+                                              ", PCG iterations " + fmt(o.iterations) + ", relRes " + fmt(o.relRes) +
+                                              ", |phi-phi*|/|phi*| = " + fmt(emax / smax) + " (<= 1e-8)");
+  // The warm path (initialT = the previous phi scattered to the full grid) from the converged
+  // field needs fewer iterations than the cold solve and lands on the same field.
+  std::vector<double> warm = phi;
+  const PoissonWrapper::Out w = pw.solve(Q, warm, true, 1e-13);
+  double dmax = 0.0;
+  for (int64_t P = 0; P < nF; ++P) dmax = std::max(dmax, std::fabs(warm[static_cast<std::size_t>(P)] - star[static_cast<std::size_t>(P)]));
+  rep.expect(w.ok && w.iterations < o.iterations && dmax / smax <= 1e-8,
+             "v3 warm start from the solution: PCG iterations " + fmt(w.iterations) + ", |phi-phi*|/|phi*| = " + fmt(dmax / smax));
+}
+
+struct V4Level {
+  int cpm;
+  int64_t fluid;
+  int64_t iterations;
+  double relRes;
+  double eInf, e2;
+  bool ok;
+};
+
+V4Level v4Solve(int cpm, int threads) {
+  const Geometry g = buildCase({CaseKind::Bore, cpm});
+  const int64_t nF = g.fluidCells();
+  // the bore's extent from its cells: x0 <= x <= x1, y0 <= y <= y0 + W, z0 <= z <= z0 + H
+  int64_t lo[3] = {INT64_MAX, INT64_MAX, INT64_MAX}, hi[3] = {INT64_MIN, INT64_MIN, INT64_MIN};
+  for (const int64_t idx : g.cellOf) {
+    int64_t c[3] = {0, 0, 0};
+    g.ijk(idx, c[0], c[1], c[2]);
+    for (int q = 0; q < 3; ++q) {
+      lo[q] = std::min(lo[q], c[q]);
+      hi[q] = std::max(hi[q], c[q]);
+    }
+  }
+  const double dx = g.dx;
+  const double x0 = static_cast<double>(lo[0]) * dx, x1 = static_cast<double>(hi[0] + 1) * dx;
+  const double y0 = static_cast<double>(lo[1]) * dx, W = static_cast<double>(hi[1] + 1 - lo[1]) * dx;
+  const double z0 = static_cast<double>(lo[2]) * dx, H = static_cast<double>(hi[2] + 1 - lo[2]) * dx;
+  const double L = x1 - x0;
+  const double pi = 3.14159265358979323846;
+  const double k2 = (pi / W) * (pi / W) + (pi / H) * (pi / H) + (pi / (2.0 * L)) * (pi / (2.0 * L));
+  std::vector<double> exact(static_cast<std::size_t>(nF)), Q(static_cast<std::size_t>(nF));
+  for (int64_t P = 0; P < nF; ++P) {
+    int64_t i = 0, j = 0, k = 0;
+    g.ijk(g.cellOf[static_cast<std::size_t>(P)], i, j, k);
+    const double x = (static_cast<double>(i) + 0.5) * dx, y = (static_cast<double>(j) + 0.5) * dx,
+                 z = (static_cast<double>(k) + 0.5) * dx;
+    const double ph = std::cos(pi * (y - y0) / W) * std::cos(pi * (z - z0) / H) * std::sin(pi * (x1 - x) / (2.0 * L));
+    exact[static_cast<std::size_t>(P)] = ph;
+    Q[static_cast<std::size_t>(P)] = dx * dx * dx * k2 * ph;  // -dx^3 lap(phi)
+  }
+  PoissonWrapper pw(g, threads);
+  std::vector<double> phi;
+  const PoissonWrapper::Out o = pw.solve(Q, phi, false, 1e-13);
+  double eInf = 0.0, sum2 = 0.0;
+  for (int64_t P = 0; P < nF; ++P) {
+    const double e = phi[static_cast<std::size_t>(P)] - exact[static_cast<std::size_t>(P)];
+    eInf = std::max(eInf, std::fabs(e));
+    sum2 += e * e;
+  }
+  return {cpm, nF, o.iterations, o.relRes, eInf, std::sqrt(sum2 / static_cast<double>(nF)), o.ok};
+}
+
+void checkV4Levels(Reporter& rep, const CheckOptions& opt, const std::vector<int>& cpms, const std::string& name) {
+  rep.line("== " + name + " Poisson manufactured solution (bore cpm " + fmtArray(cpms) + ")");
+  std::vector<V4Level> lv;
+  for (const int c : cpms) {
+    lv.push_back(v4Solve(c, opt.threads));
+    const V4Level& l = lv.back();
+    rep.expect(l.ok, name + " cpm " + fmt(l.cpm) + " (" + fmt(l.fluid) + " fluid cells): PCG iterations " +
+                         fmt(l.iterations) + ", relRes " + fmt(l.relRes) + ", eInf " + fmt(l.eInf) + ", e2 " + fmt(l.e2));
+  }
+  std::vector<double> p2s, pInfs;
+  for (std::size_t q = 0; q + 1 < lv.size(); ++q) {
+    // h1 / h2 = cpm2 / cpm1 (h = 1 mm / cpm)
+    const double hr = std::log(static_cast<double>(lv[q + 1].cpm) / static_cast<double>(lv[q].cpm));
+    const double p2 = std::log(lv[q].e2 / lv[q + 1].e2) / hr;
+    const double pInf = std::log(lv[q].eInf / lv[q + 1].eInf) / hr;
+    p2s.push_back(p2);
+    pInfs.push_back(pInf);
+    const std::string pair = "(" + fmt(4 * lv[q].cpm) + "," + fmt(4 * lv[q + 1].cpm) + ")";
+    rep.expect(p2 >= 1.8 && p2 <= 2.2, name + " order p2 " + pair + " = " + fmt(p2) + " (1.8 to 2.2)");
+    rep.line("INFO " + name + " order pInf " + pair + " = " + fmt(pInf) + " (reported; expected >= 1.8)");
+  }
+  if (!opt.outDir.empty()) {
+    JsonWriter j;
+    j.kv("schema", "e19-alpha-check-v4-1");
+    j.kvArray("cpm", cpms);
+    std::vector<int64_t> fl, its;
+    std::vector<double> rr, ei, e2;
+    for (const V4Level& l : lv) {
+      fl.push_back(l.fluid);
+      its.push_back(l.iterations);
+      rr.push_back(l.relRes);
+      ei.push_back(l.eInf);
+      e2.push_back(l.e2);
+    }
+    j.kvArray("fluidCells", fl);
+    j.kvArray("pcgIterations", its);
+    j.kvArray("relRes", rr);
+    j.kvArray("eInf", ei);
+    j.kvArray("e2", e2);
+    j.kvArray("p2", p2s);
+    j.kvArray("pInf", pInfs);
+    writeFile(opt.outDir + "/" + name + ".json", j.finish());
+  }
+}
+
+void checkV4(Reporter& rep, const CheckOptions& opt) { checkV4Levels(rep, opt, {2, 3, 4}, "v4"); }
+void checkV4Lite(Reporter& rep, const CheckOptions& opt) { checkV4Levels(rep, opt, {2, 3}, "v4-lite"); }
+
 const std::vector<CheckEntry>& registry() {
   static const std::vector<CheckEntry> r = {
       {"v1", checkV1},
       {"geom", checkGeom},
       {"mac", checkMac},
       {"v2", checkV2},
+      {"v3", checkV3},
+      {"v4", checkV4},
+      {"v4-lite", checkV4Lite},
   };
   return r;
 }

@@ -40,9 +40,18 @@ ninja -C build\e19-alpha e19_alpha
 ## Run
 
 ```bash
-build/e19-alpha/spikes/e19_alpha/e19_alpha --version   # the git SHA the build was configured at
-build/e19-alpha/spikes/e19_alpha/e19_alpha --help
+E=build/e19-alpha/spikes/e19_alpha/e19_alpha
+$E --version                                  # the git SHA the build was configured at
+$E --help
+$E geometry --case serp --cpm 2 --out DIR     # counts, ports and Robin order as JSON
+$E check --which v1,geom,mac,v2,v3,v4-lite    # analytic checks; --out DIR writes check.txt (+ JSON)
 ```
+
+Checks built so far (build steps B1 to B5): `v1` (writer, fixed-block reductions at widths 1, 3,
+8, 20), `geom` (the nine rows of the plan's counts table, port faces, Robin order), `mac` (face
+spaces), `v2` (BiCGStab), `v3` (Poisson operator identity), `v4` (Poisson manufactured solution
+on `bore` at cpm 2, 3, 4; cpm 4 has 921,600 total cells and belongs to the repeat set) and
+`v4-lite` (cpm 2 and 3 only).
 
 Run outputs never go into the repository; they go under the E19 scratch folder
 (`e19-scratch/alpha/runs/<series>/<label>/`).
