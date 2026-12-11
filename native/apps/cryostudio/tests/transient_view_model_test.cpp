@@ -12,6 +12,8 @@
 #include "cryo/app/plate_material.hpp"  // E9 (D-E9-6): the run gate's capability predicate
 #include "cryo/app/app_state.hpp"       // E18 2A.7: transientSubmitInput
 #include "cryo/plate/cold_plate_generator.hpp"
+#include "cryo/plate/stl.hpp"  // meshBounds (E19: the 1.5e9-cell plate)
+#include "../../../libs/plate/tests/address_space_limit.hpp"  // E19: refusal before allocation
 
 namespace {
 int failures = 0;
@@ -679,6 +681,31 @@ int main() {
     check(!none.refusal.has_value() &&
               none.input.has_value() == plain.plateInput().has_value(),
           "transient void: without a generator block the submit input is plateInput()");
+  }
+
+  // E19 no-cap: the window's transient Run takes Run's stage A before its Run-time cavity check,
+  // so a 1.5e9-cell generated plate this machine cannot hold is refused before the check
+  // voxelizes it on the UI thread (address-space limit of the current size + 1 GiB; Linux only).
+  {
+    cryo::app::AppState big;
+    big.engineReady({});
+    big.createColdPlate(cryo::plate::ColdPlatePattern::Parallel);
+    big.plate.discretization =
+        cryo::DiscretizationSpec{1, cryo::DiscretizationMode::Uniform, std::nullopt};
+    const cryo::plate::MeshBounds bb = cryo::plate::meshBounds(*big.plate.mesh);
+    const double volume =
+        (bb.max[0] - bb.min[0]) * (bb.max[1] - bb.min[1]) * (bb.max[2] - bb.min[2]);
+    big.plate.voxelSize = std::cbrt(volume / 1.5e9);
+    big.markPlateInputChanged();
+    big.hostMemoryBudget = 1;
+    bool threw = false;
+    TransientSubmitInput submitted;
+    if (cryo::testing::runUnderAddressSpaceLimit(1ull << 30, [&] { submitted = transientSubmitInput(big); },
+                                                 &threw)) {
+      check(!threw && !submitted.input &&
+                submitted.refusal == std::optional<std::string>("Not enough memory for this run"),
+            "E19: the window's transient Run refuses for memory before the cavity check voxelizes");
+    }
   }
 
   {

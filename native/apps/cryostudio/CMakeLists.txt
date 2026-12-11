@@ -651,7 +651,7 @@ if(CRYO_BUILD_TESTS)
     ui/transient/transient_view_model.cpp)
   target_include_directories(cryostudio_transient_view_model_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_transient_view_model_test PRIVATE cryo_app)
+  target_link_libraries(cryostudio_transient_view_model_test PRIVATE cryo_app cryo_plate)  # E19: hostMemoryStageARefusal
   cryo_target_warnings(cryostudio_transient_view_model_test)
   cryo_fp_strict(cryostudio_transient_view_model_test)
   add_test(NAME "cryostudio::transient_view_model" COMMAND cryostudio_transient_view_model_test)

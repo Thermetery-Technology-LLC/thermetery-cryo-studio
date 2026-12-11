@@ -100,8 +100,12 @@ struct PlateSweepBase {
 /// submits. nullopt when there is no plate input.
 std::optional<PlateSweepBase> plateSweepBase(const cryo::app::AppState& app);
 
-/// Why `field` cannot be swept on this plate design, or nullopt.
-std::optional<std::string> plateSweepRefusal(const cryo::app::AppState& app, SweepField field);
+/// Why `field` cannot be swept on this plate design, or nullopt. `atRun` (sweep creation) takes
+/// Run's checks: the host memory stage A, then the cavity check at the design's voxel size.
+/// Without it (the Sweep window's cached refusal, recomputed after each edit) the cavity check is
+/// the edit-time one, bounded on the UI thread by AppState::kInteractiveGridCells (E19 no-cap).
+std::optional<std::string> plateSweepRefusal(const cryo::app::AppState& app, SweepField field,
+                                             bool atRun = false);
 
 /// The base input with one value applied. `field` must be a plate field that
 /// plateSweepRefusal accepted; the result equals the input plateInput() lowers after the same

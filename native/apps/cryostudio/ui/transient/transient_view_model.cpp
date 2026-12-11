@@ -12,6 +12,7 @@
 
 #include "cryo/app/units.hpp"  // [QW-4] spec-echo formatting (fmt/fmtT — presentation boundary)
 #include "cryo/app/app_state.hpp"  // E18 2A.7: transientSubmitInput
+#include "cryo/plate/simulate.hpp"  // hostMemoryStageARefusal (E19 no-cap)
 
 namespace cryostudio::ui {
 
@@ -616,6 +617,14 @@ TransientSubmitInput transientSubmitInput(const cryo::app::AppState& app) {
   TransientSubmitInput out;
   if ((out.refusal = app.singlePhaseChannelSetupBlocker(true))) return out;
   if (app.plate.generator.has_value()) {
+    // E19 no-cap: Run's stage A before the Run-time cavity check voxelizes on this thread.
+    const std::optional<cryo::PlateSimInput> in = app.plateInput();
+    if (in && (!in->discretization || in->discretization->mode == cryo::DiscretizationMode::Uniform)) {
+      if (std::optional<cryo::PlateSimResult> memory = cryo::plate::hostMemoryStageARefusal(*in)) {
+        out.refusal = memory->error.value_or(std::string());
+        return out;
+      }
+    }
     if (std::optional<std::string> refusal = app.coldPlateGeneratorStatus(true).voidRefusal) {
       out.refusal = std::move(refusal);
       return out;

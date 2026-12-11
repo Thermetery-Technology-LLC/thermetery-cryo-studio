@@ -10,6 +10,7 @@
 
 #include "cryo/app/compile.hpp"
 #include "cryo/app/loadmap.hpp"  // totalPlatePower
+#include "cryo/plate/simulate.hpp"  // hostMemoryStageARefusal (E19 no-cap)
 #include "export_stamp.hpp"      // 1C's engineStamp(result)
 
 namespace cryostudio {
@@ -184,7 +185,7 @@ std::optional<PlateSweepBase> plateSweepBase(const AppState& app) {
   return base;
 }
 
-std::optional<std::string> plateSweepRefusal(const AppState& app, SweepField field) {
+std::optional<std::string> plateSweepRefusal(const AppState& app, SweepField field, bool atRun) {
   const std::string name = sweepFieldName(field);
   if (sweepFieldTarget(field) != SweepTarget::Plate) return name + " is a cycle input.";
   std::optional<PlateSweepBase> base = plateSweepBase(app);
@@ -206,9 +207,15 @@ std::optional<std::string> plateSweepRefusal(const AppState& app, SweepField fie
   // text (beginRunPlate refuses the same state). No plate field moves the geometry, the cell size
   // or the ports, so every point of the sweep would be that plate: the check runs once, here,
   // and no point is submitted. The status generates and voxelizes the plate; create() calls this
-  // once per sweep, never per frame.
+  // once per sweep, never per frame. E19 no-cap: at creation (atRun) Run's stage A comes first,
+  // so a grid this machine cannot hold is refused before the cavity check voxelizes it here; the
+  // window's cached refusal (atRun false) takes the bounded edit-time check.
   if (app.plate.generator.has_value()) {
-    if (std::optional<std::string> voids = app.coldPlateGeneratorStatus(true).voidRefusal)
+    if (atRun && (!in.discretization || in.discretization->mode == cryo::DiscretizationMode::Uniform)) {
+      if (std::optional<cryo::PlateSimResult> memory = cryo::plate::hostMemoryStageARefusal(in))
+        return memory->error.value_or(std::string());
+    }
+    if (std::optional<std::string> voids = app.coldPlateGeneratorStatus(atRun).voidRefusal)
       return voids;
   }
   const bool hasChannels = in.channels.has_value();
@@ -356,7 +363,7 @@ std::optional<SweepRunner> SweepRunner::create(const AppState& app, const SweepP
   SweepRunner runner;
   runner.plan_ = plan;
   if (sweepFieldTarget(plan.field) == SweepTarget::Plate) {
-    if (std::optional<std::string> no = plateSweepRefusal(app, plan.field)) {
+    if (std::optional<std::string> no = plateSweepRefusal(app, plan.field, true)) {
       refusal = *no;
       return std::nullopt;
     }

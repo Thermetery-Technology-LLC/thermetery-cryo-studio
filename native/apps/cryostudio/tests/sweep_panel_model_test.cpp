@@ -21,6 +21,8 @@
 #include "cryo/plate/cold_plate_generator.hpp"
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
+#include "cryo/plate/stl.hpp"  // meshBounds (E19: the 1.5e9-cell plate)
+#include "../../../libs/plate/tests/address_space_limit.hpp"  // E19: no grid-sized work
 #include "export_stamp.hpp"
 #include "golden.hpp"  // cryo::testing::validationRoot
 #include "sweep_runner.hpp"
@@ -276,6 +278,46 @@ void generatedVoidRefusal() {
         "void: beginSweep refuses with Run's text and claims nothing");
 }
 
+// E19 no-cap: the window's cached refusal is an edit-time check, bounded on the UI thread, so a
+// plate edit with the Sweep window open never voxelizes the design's full grid; sweep creation
+// takes Run's checks and refuses for memory before its cavity check voxelizes. A 1.5e9-cell
+// generated plate under an address-space limit of the current size + 1 GiB: a check that
+// voxelized would throw std::bad_alloc. Linux only (elsewhere the limit is not set).
+void interactiveBound() {
+  AppState big;
+  big.engineReady({});
+  big.createColdPlate(cryo::plate::ColdPlatePattern::Parallel);
+  big.plate.discretization =
+      cryo::DiscretizationSpec{1, cryo::DiscretizationMode::Uniform, std::nullopt};
+  const cryo::plate::MeshBounds bb = cryo::plate::meshBounds(*big.plate.mesh);
+  const double volume = (bb.max[0] - bb.min[0]) * (bb.max[1] - bb.min[1]) * (bb.max[2] - bb.min[2]);
+  big.plate.voxelSize = std::cbrt(volume / 1.5e9);
+  big.markPlateInputChanged();
+  const ui::SweepForm form = ui::sweepFormForField(big, ui::SweepForm{}, SweepField::HeatLoad);
+  bool threw = false;
+  std::optional<std::string> panel;
+  ui::SweepRefusalCache cache;
+  if (cryo::testing::runUnderAddressSpaceLimit(1ull << 30, [&] { panel = cache.get(big, form); },
+                                               &threw)) {
+    check(!threw && !panel.has_value(),
+          "E19: the Sweep window's refusal of a 1.5e9-cell plate does not voxelize it (no budget)");
+  }
+  big.hostMemoryBudget = 1;
+  std::string refusal;
+  bool created = true;
+  if (cryo::testing::runUnderAddressSpaceLimit(
+          1ull << 30, [&] { created = SweepRunner::create(big, ui::sweepPlanFromForm(form), refusal).has_value(); },
+          &threw)) {
+    check(!threw && !created && refusal == "Not enough memory for this run",
+          "E19: sweep creation refuses for memory before its cavity check voxelizes, budget 1");
+  }
+  big.hostMemoryBudget.reset();
+  if (cryo::testing::runUnderAddressSpaceLimit(1ull << 30, [&] { panel = cache.get(big, form); },
+                                               &threw)) {
+    check(!threw && !panel.has_value(), "E19: the budget does not change the window's refusal");
+  }
+}
+
 // ---- status, Cancel, table, plot, CSV ------------------------------------------------------------
 
 void cancelWording() {
@@ -483,6 +525,7 @@ int main() {
   plateApplicability();
   cycleApplicability();
   generatedVoidRefusal();
+  interactiveBound();
   cancelWording();
   runPlateSweep();
   noEffectAndStop();
