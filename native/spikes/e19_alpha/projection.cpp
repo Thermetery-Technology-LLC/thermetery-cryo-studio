@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -428,6 +429,203 @@ std::vector<double> dpCore(Pool& pool, const Geometry& g, const std::vector<doub
   std::vector<double> d(in.size());
   for (std::size_t b = 0; b < in.size(); ++b) d[b] = in[b] - out[b];
   return d;
+}
+
+// ---- the files of a flow run ---------------------------------------------------------------------------
+namespace {
+
+struct LayerCell {
+  int32_t bore;
+  int64_t j, k;
+  int32_t idx;  // fluid cell or face
+};
+
+bool layerLess(const LayerCell& a, const LayerCell& b) {
+  if (a.bore != b.bore) return a.bore < b.bore;
+  if (a.j != b.j) return a.j < b.j;
+  return a.k < b.k;
+}
+
+/// Split a sorted list into groups of one bore with contiguous j (a pass, or a bore).
+std::vector<std::pair<std::size_t, std::size_t>> passGroups(const std::vector<LayerCell>& v) {
+  std::vector<std::pair<std::size_t, std::size_t>> g;
+  std::size_t start = 0;
+  for (std::size_t i = 1; i <= v.size(); ++i) {
+    if (i == v.size() || v[i].bore != v[i - 1].bore || v[i].j > v[i - 1].j + 1) {
+      if (i > start) g.push_back({start, i});
+      start = i;
+    }
+  }
+  return g;
+}
+
+}  // namespace
+
+FlowOutputs flowOutputs(Pool& pool, const Geometry& g, const Mac& mac, const Flow& flow) {
+  FlowOutputs o;
+  o.dpCorePa = dpCore(pool, g, flow.p);
+  const std::vector<double> ps = shiftedPressure(pool, g, flow.p);
+  // the section mean at x = 40 mm: the layer centred nearest 40 mm, ties to the lower layer
+  const int64_t i40 = 40 * static_cast<int64_t>(g.cpm) - 1;
+  std::vector<LayerCell> layer;
+  for (int32_t P = 0; P < static_cast<int32_t>(g.fluidCells()); ++P) {
+    int64_t i = 0, j = 0, k = 0;
+    g.ijk(g.cellOf[static_cast<std::size_t>(P)], i, j, k);
+    if (i == i40) layer.push_back({g.bore[static_cast<std::size_t>(P)], j, k, P});
+  }
+  std::sort(layer.begin(), layer.end(), layerLess);
+  for (const auto& gr : passGroups(layer)) {
+    std::vector<double> v;
+    for (std::size_t q = gr.first; q < gr.second; ++q) v.push_back(ps[static_cast<std::size_t>(layer[q].idx)]);
+    o.passMidPressurePa.push_back(sumFixed(pool, v.data(), static_cast<int64_t>(v.size())) / static_cast<double>(v.size()));
+  }
+  // recirculation: Interior x-faces on planes 9 cpm < plane < 71 cpm (9 < x < 71 mm)
+  const FaceSpace& F = mac.F[0];
+  const int64_t lo = 9 * static_cast<int64_t>(g.cpm), hi = 71 * static_cast<int64_t>(g.cpm);
+  std::vector<std::vector<LayerCell>> planes(static_cast<std::size_t>(g.nx + 1));
+  for (int64_t f = 0; f < F.size(); ++f) {
+    if (F.kind[static_cast<std::size_t>(f)] != FaceKind::Interior) continue;
+    int64_t i = 0, j = 0, k = 0;
+    g.ijk(g.cellOf[static_cast<std::size_t>(F.lo[static_cast<std::size_t>(f)])], i, j, k);
+    const int64_t plane = i + 1;
+    if (plane <= lo || plane >= hi) continue;
+    planes[static_cast<std::size_t>(plane)].push_back({F.bore[static_cast<std::size_t>(f)], j, k, static_cast<int32_t>(f)});
+  }
+  for (std::vector<LayerCell>& pl : planes) {
+    if (pl.empty()) continue;
+    std::sort(pl.begin(), pl.end(), layerLess);
+    for (const auto& gr : passGroups(pl)) {
+      std::vector<double> v;
+      for (std::size_t q = gr.first; q < gr.second; ++q) v.push_back(flow.m[0][static_cast<std::size_t>(pl[q].idx)]);
+      const double net = sumFixed(pool, v.data(), static_cast<int64_t>(v.size()));
+      o.straightFaces += static_cast<int64_t>(v.size());
+      if (net == 0.0) continue;
+      for (const double m : v)
+        if ((net > 0.0 && m < 0.0) || (net < 0.0 && m > 0.0)) ++o.recirculationFaces;
+    }
+  }
+  o.recirculationFaceFraction =
+      o.straightFaces > 0 ? static_cast<double>(o.recirculationFaces) / static_cast<double>(o.straightFaces) : 0.0;
+  return o;
+}
+
+std::string flowResultJson(const Geometry& g, const Mac& mac, const Props& props, const FlowControls& c,
+                           const FlowRun& r, const FlowOutputs& o) {
+  const GeometryCounts gc = countGeometry(g);
+  const MacCounts mcnt = countMac(mac);
+  JsonWriter j;
+  j.kv("schema", "e19-alpha-flow-2");
+  j.kv("case", caseName(g.kind));
+  j.kv("cpm", g.cpm);
+  j.kv("nx", g.nx);
+  j.kv("ny", g.ny);
+  j.kv("nz", g.nz);
+  j.kv("totalCells", g.totalCells());
+  j.kv("solidCells", gc.solidCells);
+  j.kv("fluidCells", gc.fluidCells);
+  j.kv("bores", g.nBores);
+  j.kvArray("inflowFaces", gc.inflowFaces);
+  j.kvArray("outflowFaces", gc.outflowFaces);
+  j.beginObject("interiorFaces");
+  j.kv("x", mcnt.interior[0]);
+  j.kv("y", mcnt.interior[1]);
+  j.kv("z", mcnt.interior[2]);
+  j.endObject();
+  j.kv("wettedFaces", gc.wettedFaces);
+  j.kv("mdotTotal", r.mdotTotal);
+  j.kv("mdotPerBore", r.mdotBore);
+  j.kv("rho", props.rho);
+  j.kv("mu", props.mu);
+  j.kv("uIn", r.uIn.empty() ? 0.0 : r.uIn[0]);
+  j.kv("Ub", r.Ub);
+  j.kv("reBore300K", 4.0 * r.mdotBore / (props.mu * kChannelPerimeter));
+  j.kv("scheme", schemeName(c.scheme));
+  j.kv("dtauRule", c.dtauFixedS > 0.0 ? "fixed" : (c.viscRule ? "visc" : "cfl"));
+  j.kv("dtauC", c.dtauC);
+  j.kv("dtau", r.dtau);
+  j.kv("poissonTol", c.poissonTol);
+  j.kv("bicgTol", c.bicgTol);
+  j.kv("status", r.status);
+  j.kv("steps", r.steps);
+  j.kv("firstStallStep", r.firstStallStep);
+  j.kvArray("stepsToNorm", std::vector<int>(r.stepsToNorm.begin(), r.stepsToNorm.end()));
+  j.kv("rMom0", r.rMom0);
+  j.kv("rMomFinal", r.rMomFinal);
+  j.kv("rMomNormFinal", r.rMomNormFinal);
+  j.kv("rContFinal", r.rContFinal);
+  j.kv("momFloorMargin", r.momFloorMargin);
+  j.kvArray("massImbalanceRel", r.massImbalanceRel);
+  j.beginObject("poisson");
+  j.kv("coldStep0", r.coldStep0);
+  std::string cps = "[";
+  for (std::size_t i = 0; i < r.coldProbes.size(); ++i) {
+    if (i > 0) cps += ", ";
+    cps += "[" + fmt(r.coldProbes[i].first) + ", " + fmt(r.coldProbes[i].second) + "]";
+  }
+  j.kvRaw("coldProbes", cps + "]");
+  j.kv("warmMean", r.warmMean);
+  j.kv("warmMax", r.warmMax);
+  j.kv("warmOverCold", r.warmOverCold);
+  j.kv("total", r.poissonTotal);
+  j.endObject();
+  j.beginObject("bicgstab");
+  const char* ax[3] = {"u", "v", "w"};
+  for (int a = 0; a < 3; ++a) {
+    j.beginObject(ax[a]);
+    j.kv("total", r.bicg[static_cast<std::size_t>(a)].total);
+    j.kv("max", r.bicg[static_cast<std::size_t>(a)].max);
+    j.endObject();
+  }
+  j.kv("breakdownRestarts", r.breakdownRestarts);
+  j.kv("residualRestarts", r.residualRestarts);
+  j.kv("breakdowns", r.breakdowns);
+  j.kv("stagnated", r.stagnated);
+  j.kv("maxReached", r.maxReached);
+  j.endObject();
+  j.beginObject("mMatrixViolations");
+  j.kv("interior", r.mMatrix.interior);
+  j.kv("outflowBackflow", r.mMatrix.outflowBackflow);
+  j.endObject();
+  j.kv("outletBackflowFaces", r.outletBackflowFaces);
+  j.kvArray("dpCorePa", o.dpCorePa);
+  j.kvArray("passMidPressurePa", o.passMidPressurePa);
+  j.kv("recirculationFaceFraction", o.recirculationFaceFraction);
+  j.kvArray("probesFinal", std::vector<double>(r.probesFinal.begin(), r.probesFinal.end()));
+  j.kv("stallLastRatio", r.stallLastRatio);
+  j.beginObject("extra");
+  j.kv("maxSteps", c.maxSteps);
+  j.kv("bNormFinal", r.bNormFinal);
+  j.kv("telescopeMaxRel", r.telescopeMaxRel);
+  j.kv("mMatrixRows", r.mMatrix.rows);
+  j.kv("mMatrixMinRelMargin", r.mMatrix.minRelMargin);
+  j.kv("poissonWarmTotal", r.warmTotal);
+  j.kv("poissonFailures", r.poissonFailures);
+  j.kv("bicgNonFinite", r.nonFinite);
+  j.kv("recirculationFaces", o.recirculationFaces);
+  j.kv("straightFaces", o.straightFaces);
+  j.endObject();
+  return j.finish();
+}
+
+std::string admissionJson(const Geometry& g, const Props& props, double mdotTotal) {
+  const double mb = mdotTotal / static_cast<double>(g.nBores);
+  JsonWriter j;
+  j.kv("schema", "e19-alpha-admission-1");
+  j.kv("case", caseName(g.kind));
+  j.kv("mdotTotal", mdotTotal);
+  j.kv("mdotPerBore", mb);
+  for (const double Q : {100.0, 200.0}) {
+    // D-E19-3: T_gate = T_in + max(10 K, 1.5 Q / (mdot c_p)); Vogel fit of 2.1; Re = 4 mdot_b / (mu P)
+    const double Tgate = props.Tin + std::max(10.0, 1.5 * Q / (mdotTotal * props.cp));
+    const double mu = 2.414e-5 * std::pow(10.0, 247.8 / (Tgate - 140.0));
+    j.beginObject(Q == 100.0 ? "w100" : "w200");
+    j.kv("powerW", Q);
+    j.kv("Tgate", Tgate);
+    j.kv("muGate", mu);
+    j.kv("reGate", 4.0 * mb / (mu * kChannelPerimeter));
+    j.endObject();
+  }
+  return j.finish();
 }
 
 }  // namespace e19a

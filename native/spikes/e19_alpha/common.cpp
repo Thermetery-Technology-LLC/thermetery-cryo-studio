@@ -5,6 +5,7 @@
 
 #include <array>
 #include <charconv>
+#include <cstdlib>
 #include <cmath>
 #include <filesystem>
 #include <stdexcept>
@@ -19,6 +20,8 @@
 #endif
 #include <windows.h>
 #include <psapi.h>
+#else
+#include <unistd.h>
 #endif
 
 #include "cpu_threads.hpp"
@@ -332,6 +335,25 @@ bool writeRss(const std::string& path) {
 #endif
   if (peak < 0) return false;
   writeFile(path, "peakRssBytes " + fmt(peak) + "\n");
+  return true;
+}
+
+std::string hostName() {
+#ifdef _WIN32
+  char buf[256];
+  DWORD size = static_cast<DWORD>(sizeof(buf));
+  if (GetComputerNameA(buf, &size) != 0) return std::string(buf, static_cast<std::size_t>(size));
+#else
+  char buf[256] = {0};
+  if (gethostname(buf, sizeof(buf) - 1) == 0) return std::string(buf);
+#endif
+  return "unknown";
+}
+
+bool envValue(const char* name, std::string& value) {
+  const char* v = std::getenv(name);
+  if (v == nullptr) return false;
+  value = v;
   return true;
 }
 

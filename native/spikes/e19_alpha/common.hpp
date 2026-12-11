@@ -138,5 +138,9 @@ void makeOutDir(const std::string& path);
 /// Peak resident memory of this process from the OS, one line "peakRssBytes <n>". Linux:
 /// VmHWM of /proc/self/status; Windows: PeakWorkingSetSize. Not a compared file.
 bool writeRss(const std::string& path);
+/// The machine's name for run-info.json (not compared); "unknown" when the OS does not say.
+std::string hostName();
+/// The value of an environment variable, and whether it is set.
+bool envValue(const char* name, std::string& value);
 
 }  // namespace e19a

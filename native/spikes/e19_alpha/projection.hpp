@@ -149,4 +149,22 @@ std::vector<double> shiftedPressure(Pool& pool, const Geometry& g, const std::ve
 /// Per bore: inflow-face mean minus outflow-face mean (D-E19-10's core drop).
 std::vector<double> dpCore(Pool& pool, const Geometry& g, const std::vector<double>& p);
 
+// ---- the files of a flow run (6.2) ------------------------------------------------------------------
+struct FlowOutputs {
+  std::vector<double> dpCorePa;           ///< per bore
+  std::vector<double> passMidPressurePa;  ///< the shifted section mean at x = 40 mm per pass (per bore on par/bore)
+  double recirculationFaceFraction{0};    ///< x-faces in 9 < x < 71 mm whose flux opposes the pass direction
+  int64_t recirculationFaces{0}, straightFaces{0};
+};
+FlowOutputs flowOutputs(Pool& pool, const Geometry& g, const Mac& mac, const Flow& flow);
+
+/// result.json of a flow run (schema e19-alpha-flow-2, keys in the order of 6.2, then an
+/// "extra" object with the spike's additional numbers).
+std::string flowResultJson(const Geometry& g, const Mac& mac, const Props& props, const FlowControls& c,
+                           const FlowRun& r, const FlowOutputs& o);
+
+/// admission.json (not compared): the gate temperature and Reynolds number at 100 and 200 W with
+/// the Vogel fit of plan 2.1 (a libm pow).
+std::string admissionJson(const Geometry& g, const Props& props, double mdotTotal);
+
 }  // namespace e19a

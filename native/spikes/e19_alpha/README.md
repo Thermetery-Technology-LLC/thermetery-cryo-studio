@@ -84,6 +84,34 @@ field, little-endian), loads it and writes it again: the two files are byte-iden
 arrays equal the originals bit for bit; a field of another case and a truncated file are refused.
 Without `--out` the files go to a fresh folder under the system temporary folder, removed after.
 
+## The flow mode (build step B10)
+
+```bash
+$E flow --case par --cpm 2 --mdot-total-kg-s 0.020 --scheme vanleer --dtau-rule visc --dtau-c 0.03 \
+        --save-field --threads 0 --out DIR
+```
+
+writes `result.json`, `history.tsv` and (with `--save-field`) `field.bin`, the compared files, and
+`admission.json` and `run-info.json`, which are not compared. `--save-field` is a flag here (the
+field goes to `DIR/field.bin`). The `\Delta\tau` rule and constant must be given; B12 freezes them.
+The runs of B10 used `visc` with `c = 0.03` (`\Delta\tau = 0.56` s), a choice for the check only.
+
+### Momentum floor margin
+
+`momFloorMargin` is `\frac{10^{-8}r_{mom}(0)}{10^{-10}\|b\|}`, with `\|b\|` the norm of the three momentum
+right-hand sides of the last step (plan 2.10). Recorded so far:
+
+| Run | Grid | `\dot m` | Status, steps | `momFloorMargin` |
+| --- | --- | --- | --- | --- |
+| `bore`, check v7 | 1/2 mm | `6.832\times10^{-5}` kg/s | converged, 366 | 146.548 |
+| `bore`, check v7 | 1/3 mm | `6.832\times10^{-5}` kg/s | converged, 721 | 242.233 |
+| `bore`, check v7 | 1/4 mm | `6.832\times10^{-5}` kg/s | converged, 1,207 | 341.795 |
+| `par` (F1-like, TW-R02) | 1/2 mm | 0.020 kg/s | cap, 3,000 | 19.573 |
+| `serp` (SP3) | 1/2 mm | 0.003 kg/s | oscillating (plateau stop), 1,400 | 145.222 |
+
+The margin is above 1 in every run, so the BiCGStab tolerance does not stop `r_{mom}` from reaching
+`10^{-8}r_{mom}(0)`. The two plate runs did not converge at `c = 0.03`; B12 calibrates the rule.
+
 Run outputs never go into the repository; they go under the E19 scratch folder
 (`e19-scratch/alpha/runs/<series>/<label>/`).
 
