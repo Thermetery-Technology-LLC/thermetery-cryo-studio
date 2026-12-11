@@ -1,0 +1,2 @@
+﻿ok False grid {'dx': 0.0, 'nx': 0, 'ny': 0, 'nz': 0, 'origin': [0.0, 0.0, 0.0]} error: Not enough memory for this run
+warning {"code": "HOST_MEMORY_EXCEEDED", "message": "This run needs about 53.1 GB of memory (230400000 grid cells, 185600000 solid); this machine can give one run 29.9 GB. Use a coarser voxel size or Adaptive meshing.", "severity": "critical"}

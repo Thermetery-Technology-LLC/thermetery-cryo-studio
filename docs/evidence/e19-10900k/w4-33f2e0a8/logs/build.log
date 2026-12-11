@@ -1,0 +1,27 @@
+﻿ninja: Entering directory `build\dev-w64devkit-full'
+[1/26] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_window_async_controller_test.dir/build_info.cpp.obj
+[2/26] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_panel_model_test.dir/build_info.cpp.obj
+[3/26] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_tables_test.dir/build_info.cpp.obj
+[4/26] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_fingerprint_test.dir/build_info.cpp.obj
+[5/26] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_panel_model_test.dir/build_info.cpp.obj
+[6/26] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_help_docs_test.dir/build_info.cpp.obj
+[7/26] Building CXX object apps/cryostudio/CMakeFiles/cryostudio.dir/build_info.cpp.obj
+[8/26] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_run_history_session_test.dir/build_info.cpp.obj
+[9/26] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_sweep_runner_test.dir/build_info.cpp.obj
+[10/26] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_stamp_test.dir/build_info.cpp.obj
+[11/26] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_export_field_vtk_test.dir/build_info.cpp.obj
+[12/26] Linking CXX executable apps\cryostudio\cryostudio_export_field_vtk_test.exe
+[13/26] Linking CXX executable apps\cryostudio\cryostudio_help_docs_test.exe
+[14/26] Linking CXX executable apps\cryostudio\cryostudio_export_stamp_test.exe
+[15/26] Linking CXX executable apps\cryostudio\cryostudio_window_async_controller_test.exe
+[16/26] Linking CXX executable apps\cryostudio\cryostudio_run_history_session_test.exe
+[17/26] Linking CXX executable apps\cryostudio\cryostudio_run_history_panel_model_test.exe
+[18/26] Linking CXX executable apps\cryostudio\cryostudio_export_tables_test.exe
+[19/26] Linking CXX executable apps\cryostudio\cryostudio_sweep_runner_test.exe
+[20/26] Linking CXX executable apps\cryostudio\cryostudio_run_fingerprint_test.exe
+[21/26] Linking CXX executable apps\cryostudio\cryostudio_sweep_panel_model_test.exe
+[22/26] Linking CXX executable apps\cryostudio\cryostudio.exe
+[23/26] Building CXX object libs/conduction/CMakeFiles/gpu_cg_buffer_guard_test.dir/tests/gpu_cg_buffer_guard_test.cpp.obj
+[24/26] Linking CXX executable libs\conduction\gpu_cg_buffer_guard_test.exe
+[25/26] Building CXX object apps/cryoparity/CMakeFiles/cryoparity.dir/main.cpp.obj
+[26/26] Linking CXX executable apps\cryoparity\cryoparity.exe

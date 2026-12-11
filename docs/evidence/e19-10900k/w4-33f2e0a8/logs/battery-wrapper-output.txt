@@ -1,0 +1,18 @@
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+2026-12-11 22:42:13Z
+Total Tests: 326
+ctest exit 0 595.95 s
+2026-12-11 22:52:09Z
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+100% tests passed, 0 tests failed out of 326
+Total Test time (real) = 595.93 sec
+
+[exited with code 1]

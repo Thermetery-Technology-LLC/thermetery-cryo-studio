@@ -1,0 +1,190 @@
+﻿UpdateCTestConfiguration  from :D:/thermetery-wt-e19/native/build/dev-w64devkit-full/DartConfiguration.tcl
+Test project D:/thermetery-wt-e19/native/build/dev-w64devkit-full
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 50
+      Start  50: cpu::memory_model
+
+50: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\conduction\conduction_memory_test.exe
+50: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/conduction
+50: Test timeout computed to be: 10000000
+ 1/14 Test  #50: cpu::memory_model .......................   Passed    0.00 sec
+test 66
+      Start  66: gpu::cg_buffer_guard
+
+66: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_buffer_guard_test.exe
+66: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/conduction
+66: Environment variables: 
+66:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+66: Test timeout computed to be: 10000000
+66: [gpu] device=NVIDIA TITAN RTX (vendorID 0x10de, deviceID 0x1e02, timestamps yes)
+66: [gpu] limits: maxStorageBufferRange 4294967295, maxMemoryAllocationSize 18446744073709551615, largest device-local heap 25433210880, unified 0
+66: [gpu] buffer guard: cpu (degraded from gpu — NVIDIA TITAN RTX): gpu solve fell back to cpu: the GPU arena needs 24797568 bytes of device memory; 90% of the largest device-local heap is 943718 bytes [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]
+ 2/14 Test  #66: gpu::cg_buffer_guard ....................   Passed    1.29 sec
+test 124
+      Start 124: plate::host_memory_admission
+
+124: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\plate\plate_host_memory_admission_test.exe
+124: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/plate
+124: Environment variables: 
+124:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+124: Test timeout computed to be: 10000000
+ 3/14 Test #124: plate::host_memory_admission ............   Passed    0.04 sec
+test 174
+      Start 174: app::host_memory
+
+174: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\app\app_host_memory_test.exe
+174: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/app
+174: Environment variables: 
+174:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+174: Test timeout computed to be: 10000000
+ 4/14 Test #174: app::host_memory ........................   Passed    0.00 sec
+test 201
+      Start 201: app::host_memory_environment
+
+201: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\app\app_host_memory_test.exe "--environment"
+201: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/app
+201: Environment variables: 
+201:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+201:  CRYO_HOST_MEMORY_BYTES=12345
+201: Test timeout computed to be: 10000000
+ 5/14 Test #201: app::host_memory_environment ............   Passed    0.00 sec
+test 269
+      Start 269: cryostudio::solver_thread
+
+269: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio_solver_thread_test.exe
+269: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+269: Test timeout computed to be: 10000000
+269: [solver] plate conduction engine: cpu (auto threads) — gpu unavailable (requested device ffffffffffffffffffffffffffffffff): requested Vulkan device is missing or no longer eligible
+269: [solver] plate conduction engine: cpu (auto threads) — gpu unavailable (requested device eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee): requested Vulkan device is missing or no longer eligible
+269: [solver] plate conduction engine: cpu (auto threads)
+269: [solver] plate conduction engine: cpu (auto threads)
+269: [solver] plate conduction engine: cpu
+269: [solver] plate conduction engine: cpu
+269: [solver] plate conduction engine: cpu
+269: [solver] plate conduction engine: cpu
+269: [solver] plate conduction engine: cpu
+269: [solver] plate conduction engine: cpu
+269: [solver] plate conduction engine: cpu
+269: [solver] plate conduction engine: cpu (auto threads)
+269: [solver] plate conduction engine: cpu (1 threads)
+269: [solver] plate conduction engine: cpu (2 threads)
+269: [solver] plate conduction engine: cpu
+269: [solver] plate conduction engine: cpu (auto threads)
+269: [solver] plate conduction engine: cpu (auto threads)
+ 6/14 Test #269: cryostudio::solver_thread ...............   Passed    7.11 sec
+test 297
+      Start 297: cryostudio::run_plate_host_memory
+
+297: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/tests/fixtures/plate-e14-six-faces.design.json" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/run_plate_host_memory.cmake"
+297: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+297: Environment variables: 
+297:  CRYO_HOST_MEMORY_BYTES=1048576
+297: Test timeout computed to be: 10000000
+297: -- run_plate_host_memory: exit 1 with 'Not enough memory for this run'
+ 7/14 Test #297: cryostudio::run_plate_host_memory .......   Passed    0.02 sec
+test 298
+      Start 298: cryostudio::run_transient_host_memory
+
+298: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--open" "D:/thermetery-wt-e19/native/tests/fixtures/plate-e14-six-faces.design.json" "--plate-use-sample" "--run-transient" "--transient-duration" "5" "--transient-dtmax" "1"
+298: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+298: Environment variables: 
+298:  CRYO_HOST_MEMORY_BYTES=1048576
+298: Test timeout computed to be: 10000000
+298: transient: beginRunPlate returned nullopt: Not enough memory for this run
+298: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+ 8/14 Test #298: cryostudio::run_transient_host_memory ...   Passed    0.01 sec
+test 299
+      Start 299: gpu::plate_gpu_fallback_skip
+
+299: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/tests/fixtures/plate-e14-six-faces.design.json" "-DOUT=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_gpu_fallback_skip.cmake"
+299: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+299: Environment variables: 
+299:  CRYO_HOST_MEMORY_BYTES=268435456
+299: Test timeout computed to be: 10000000
+299: -- plate_gpu_fallback_skip (plate): exit 125 after the solve, dump equal to the cpu dump (f6ebfce2ef85cb3eec12a3d0d6a93a56e8f63b05f3a85571a3e673753597394c)
+ 9/14 Test #299: gpu::plate_gpu_fallback_skip ............   Passed    0.25 sec
+test 300
+      Start 300: gpu::transient_gpu_fallback_skip
+
+300: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/../validation/designs/plate-e9-transient-gpu.design.json" "-DOUT=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio" "-DCONTROL_BUDGET=2147483648" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/transient_gpu_fallback_skip.cmake"
+300: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+300: Environment variables: 
+300:  CRYO_HOST_MEMORY_BYTES=805306368
+300: Test timeout computed to be: 10000000
+300: -- transient_gpu_fallback_skip (skip): exit 125 after the march, dump equal to the cpu dump (23f1e93958f256d1b72cedebe43dcabce1eaa37c0958c6f3a0acff90f0012402); control exit 0
+10/14 Test #300: gpu::transient_gpu_fallback_skip ........   Passed    1.08 sec
+test 301
+      Start 301: gpu::transient_gpu_fallback_dumpfail
+
+301: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/../validation/designs/plate-e9-transient-gpu.design.json" "-DOUT=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/transient_gpu_fallback_dumpfail" "-DMODE=dumpfail" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/transient_gpu_fallback_skip.cmake"
+301: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+301: Environment variables: 
+301:  CRYO_HOST_MEMORY_BYTES=805306368
+301: Test timeout computed to be: 10000000
+301: -- transient_gpu_fallback_skip (dumpfail): exit 1, FAIL before the SKIP
+11/14 Test #301: gpu::transient_gpu_fallback_dumpfail ....   Passed    0.53 sec
+test 315
+      Start 315: gpu::plate_gpu_fallback_degraded
+
+315: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/../validation/designs/plate-flooded.design.json" "-DOUT=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio" "-DMODE=degraded" "-DPOWER=20000" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_gpu_fallback_skip.cmake"
+315: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+315: Environment variables: 
+315:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+315:  CRYO_HOST_MEMORY_BYTES=268435456
+315: Test timeout computed to be: 10000000
+315: -- plate_gpu_fallback_skip (degraded): exit 1, FAIL before the SKIP
+12/14 Test #315: gpu::plate_gpu_fallback_degraded ........   Passed    0.31 sec
+test 316
+      Start 316: gpu::plate_loop_gpu_fallback_degraded
+
+316: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/tests/fixtures/plate-e13-loop-2x1.design.json" "-DOUT=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio" "-DMODE=degraded-loop" "-DPOWER=20000" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_gpu_fallback_skip.cmake"
+316: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+316: Environment variables: 
+316:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+316:  CRYO_HOST_MEMORY_BYTES=268435456
+316: Test timeout computed to be: 10000000
+316: -- plate_gpu_fallback_skip (degraded-loop): exit 1, FAIL before the SKIP
+13/14 Test #316: gpu::plate_loop_gpu_fallback_degraded ...   Passed    0.86 sec
+test 317
+      Start 317: gpu::plate_loop_gpu_fallback_skip
+
+317: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/tests/fixtures/plate-e13-loop-2x1.design.json" "-DOUT=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio" "-DMODE=loop" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_gpu_fallback_skip.cmake"
+317: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+317: Environment variables: 
+317:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+317:  CRYO_HOST_MEMORY_BYTES=268435456
+317: Test timeout computed to be: 10000000
+317: -- plate_gpu_fallback_skip (loop): exit 125 after the solve, dump equal to the cpu dump (43c38881cc227567cff04e32006c643dab1f566cbe6f1b1941be0e3a2d40397f)
+14/14 Test #317: gpu::plate_loop_gpu_fallback_skip .......   Passed    6.02 sec
+
+The following tests passed:
+	cpu::memory_model
+	gpu::cg_buffer_guard
+	plate::host_memory_admission
+	app::host_memory
+	app::host_memory_environment
+	cryostudio::solver_thread
+	cryostudio::run_plate_host_memory
+	cryostudio::run_transient_host_memory
+	gpu::plate_gpu_fallback_skip
+	gpu::transient_gpu_fallback_skip
+	gpu::transient_gpu_fallback_dumpfail
+	gpu::plate_gpu_fallback_degraded
+	gpu::plate_loop_gpu_fallback_degraded
+	gpu::plate_loop_gpu_fallback_skip
+
+100% tests passed, 0 tests failed out of 14
+
+Label Time Summary:
+app         =  16.21 sec*proc (11 tests)
+coolprop    =   7.19 sec*proc (3 tests)
+cpu         =   7.20 sec*proc (7 tests)
+gpu         =  10.34 sec*proc (7 tests)
+plate       =   0.04 sec*proc (1 test)
+
+Total Test time (real) =  17.56 sec
