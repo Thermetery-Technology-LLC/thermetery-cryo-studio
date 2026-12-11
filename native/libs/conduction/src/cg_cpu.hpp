@@ -26,15 +26,23 @@ struct CpuWorkspace {
 /// cannot change the result. Precondition: !A.earlyOut (the early-out solutions are returned by
 /// the caller before entering PCG). The pool is single-dispatcher; callers must not invoke this
 /// function concurrently with the same pool.
+///
+/// `monitor` (null or empty: no reports) receives, on the calling thread and never inside a
+/// parallel pass, the iteration-0 report right after the initial residual is appended to
+/// residualHistory, then one report per iteration right after that iteration's residual is
+/// appended, each before the convergence test reads it (SolveIteration in conduction.hpp). A
+/// SolveCancelled it throws propagates out of this function unchanged; the workspace stays fit
+/// for a later solve, which rewrites every value before it reads it.
 ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProblem& problem,
-                                  ThreadPool& pool);
+                                  ThreadPool& pool, const SolveMonitor* monitor = nullptr);
 /// Reuse caller-owned vector capacity as well as the pool. The caller serializes access to both.
 ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProblem& problem,
-                                  ThreadPool& pool, CpuWorkspace& workspace);
+                                  ThreadPool& pool, CpuWorkspace& workspace,
+                                  const SolveMonitor* monitor = nullptr);
 /// Compatibility path for non-CPU backends that have already assembled a system and need the
 /// deterministic CPU fallback.  The pool is intentionally ephemeral for this one-off path.
 ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProblem& problem,
-                                  int threadCount);
+                                  int threadCount, const SolveMonitor* monitor = nullptr);
 
 /// Corruption tripwire (crash-20260810-063346): index of the first neighbor-table entry
 /// outside [-1, n), or −1 when clean. Shared by the CPU loop (entry + 50-iteration cadence)

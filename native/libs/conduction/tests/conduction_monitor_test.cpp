@@ -1,11 +1,19 @@
-// The solve monitor contract (E19 run window, step P0): the types, the defaulted virtual and
-// the forwarding of DefaultThreadsBackend. Nothing in the engines calls a monitor yet; later
-// steps add the report cases to this file.
+// The solve monitor contract (E19 run window). Step P0: the types, the defaulted virtual and
+// the forwarding of DefaultThreadsBackend. Step P1, the CPU engine (tests d to j of the plan):
+// a monitored solve gives the same bytes as an unmonitored one at widths 1, 8 and 16; the
+// report sequence is one set-up poll, then iterations 0..N with the residuals of
+// residualHistory; a SolveCancelled thrown at any report leaves solve() and nothing reports
+// after it; the same backend, NOT released, then solves byte-identically to a fresh one (same
+// problem and another size); clearing stops the reports; every report is on the caller's thread.
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -16,6 +24,7 @@
 using namespace cryo::conduction;
 using cryo::testing::check;
 using cryo::testing::exitCode;
+using cryo::testing::fail;
 
 namespace {
 
@@ -112,6 +121,297 @@ void cancelIsNotAStdException() {
   check(outer && !inner, "SolveCancelled is not caught by catch (const std::exception&)");
 }
 
+// ---- P1: the CPU engine --------------------------------------------------------------------
+
+// A copper slab, all solid, heated on its bottom face and cooled on its top face (so b != 0 and
+// the first report exists). perFace adds a two-material cellK field (the per-face operator).
+ConductionProblem slab(std::int64_t nx, std::int64_t ny, std::int64_t nz, bool perFace,
+                       std::int64_t maxIterations = 2000) {
+  ConductionProblem problem;
+  problem.nx = nx;
+  problem.ny = ny;
+  problem.nz = nz;
+  problem.dx = 1e-3;
+  problem.k = 390.0;
+  const std::int64_t total = nx * ny * nz;
+  problem.solid = freezeMask(std::vector<std::uint8_t>(static_cast<std::size_t>(total), 1));
+  const double power = 200.0 / static_cast<double>(nx * ny);
+  for (std::int64_t j = 0; j < ny; ++j) {
+    for (std::int64_t i = 0; i < nx; ++i) {
+      problem.robin.push_back({i + nx * j + nx * ny * (nz - 1), 5000.0, 250.0});
+      problem.neumann.push_back({i + nx * j, power});
+    }
+  }
+  if (perFace) {
+    std::vector<double> conductivity(static_cast<std::size_t>(total), problem.k);
+    for (std::int64_t i = 0; i < total / 2; ++i) conductivity[static_cast<std::size_t>(i)] = 130.0;
+    problem.cellK = freezeField(std::move(conductivity));
+  }
+  problem.tolerance = 1e-10;
+  problem.maxIterations = maxIterations;
+  return problem;
+}
+
+bool bytesEqual(const std::vector<double>& a, const std::vector<double>& b) {
+  return a.size() == b.size() &&
+         (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0);
+}
+
+bool sameBits(double a, double b) { return std::memcmp(&a, &b, sizeof(double)) == 0; }
+
+// T bytes, residualHistory bytes, iterations, final residual bytes, ok and error all equal.
+void checkSame(const ConductionSolution& expected, const ConductionSolution& actual,
+               const std::string& label) {
+  check(bytesEqual(expected.T, actual.T), label + ": T bytes match");
+  check(bytesEqual(expected.residualHistory, actual.residualHistory),
+        label + ": residualHistory bytes match");
+  check(expected.iterations == actual.iterations && sameBits(expected.residual, actual.residual) &&
+            expected.ok == actual.ok && expected.error == actual.error,
+        label + ": iterations, final residual, ok and error match",
+        std::to_string(expected.iterations) + " vs " + std::to_string(actual.iterations));
+}
+
+std::unique_ptr<ConductionBackend> cpu() { return makeConductionBackend(BackendPreference::Cpu); }
+
+ConductionSolution freshSolve(const ConductionProblem& problem, int width) {
+  return cpu()->solve(problem, width);
+}
+
+// Records every report and the thread it came from.
+struct Recorder {
+  std::vector<SolveIteration> reports;
+  std::vector<std::thread::id> threads;
+  SolveMonitor monitor() {
+    return [this](const SolveIteration& report) {
+      reports.push_back(report);
+      threads.push_back(std::this_thread::get_id());
+    };
+  }
+};
+
+// Throws SolveCancelled at report number `throwAt` (0-based, the set-up poll is report 0) and
+// counts any report that arrives after the throw.
+struct Thrower {
+  std::size_t throwAt{0};
+  std::size_t seen{0};
+  std::size_t afterThrow{0};
+  bool thrown{false};
+  SolveMonitor monitor() {
+    return [this](const SolveIteration&) {
+      if (thrown) {
+        ++afterThrow;
+        return;
+      }
+      if (seen++ == throwAt) {
+        thrown = true;
+        throw SolveCancelled{};
+      }
+    };
+  }
+};
+
+// The number of reports an uncancelled monitored solve of `problem` makes (set-up + N + 1).
+std::size_t reportCount(const ConductionProblem& problem, int width) {
+  Recorder recorder;
+  const std::unique_ptr<ConductionBackend> backend = cpu();
+  backend->setSolveMonitor(recorder.monitor());
+  (void)backend->solve(problem, width);
+  return recorder.reports.size();
+}
+
+// Runs a solve whose monitor throws at report `throwAt`; true when solve() threw SolveCancelled.
+// Any other outcome (a return, another exception) is a failure recorded under `label`.
+bool cancelAt(ConductionBackend& backend, const ConductionProblem& problem, int width,
+              std::size_t throwAt, const std::string& label) {
+  Thrower thrower;
+  thrower.throwAt = throwAt;
+  backend.setSolveMonitor(thrower.monitor());
+  bool cancelled = false;
+  try {
+    (void)backend.solve(problem, width);
+  } catch (const SolveCancelled&) {
+    cancelled = true;
+  } catch (const std::exception& error) {
+    fail(label + ": solve() threw a std::exception", error.what());
+  }
+  backend.setSolveMonitor({});
+  check(cancelled, label + ": solve() throws SolveCancelled");
+  check(thrower.thrown && thrower.seen == throwAt + 1,
+        label + ": the throw came at the chosen report",
+        "seen=" + std::to_string(thrower.seen) + " throwAt=" + std::to_string(throwAt));
+  check(thrower.afterThrow == 0, label + ": no report follows the throw",
+        std::to_string(thrower.afterThrow) + " reports after the throw");
+  return cancelled;
+}
+
+// (d) Byte neutrality: a recording monitor changes no byte at widths 1, 8 and 16, for the
+// scalar-G and the per-face operator, converged and at the iteration cap.
+void cpuByteNeutrality() {
+  for (const bool perFace : {false, true}) {
+    for (const std::int64_t maxIt : {std::int64_t{2000}, std::int64_t{17}}) {
+      const ConductionProblem problem = slab(20, 20, 10, perFace, maxIt);
+      const std::string mode = std::string(perFace ? "per-face" : "scalar") +
+                               (maxIt == 2000 ? " converged" : " capped");
+      const ConductionSolution width1 = freshSolve(problem, 1);
+      check(width1.ok == (maxIt == 2000) && width1.iterations > 5,
+            "(d) " + mode + ": the fixture behaves as intended", width1.error);
+      for (const int width : {1, 8, 16}) {
+        const std::string label = "(d) " + mode + " width " + std::to_string(width);
+        const ConductionSolution plain = freshSolve(problem, width);
+        Recorder recorder;
+        const std::unique_ptr<ConductionBackend> backend = cpu();
+        backend->setSolveMonitor(recorder.monitor());
+        const ConductionSolution monitored = backend->solve(problem, width);
+        check(recorder.reports.size() ==
+                  static_cast<std::size_t>(monitored.iterations) + 2,
+              label + ": the monitor saw every report");
+        checkSame(plain, monitored, label + " monitored vs none");
+        checkSame(width1, monitored, label + " monitored vs width 1");
+      }
+    }
+  }
+}
+
+// (e) Report sequence: one set-up poll, then iterations 0..N with N == iterations, residuals
+// bitwise residualHistory[k], initialResidual bitwise residualHistory[0] on every report.
+void cpuReportSequence() {
+  for (const std::int64_t maxIt : {std::int64_t{2000}, std::int64_t{12}}) {
+    const ConductionProblem problem = slab(20, 20, 10, false, maxIt);
+    const std::string mode = maxIt == 2000 ? "(e) converged" : "(e) capped";
+    Recorder recorder;
+    const std::unique_ptr<ConductionBackend> backend = cpu();
+    backend->setSolveMonitor(recorder.monitor());
+    const ConductionSolution s = backend->solve(problem, 8);
+    const std::size_t n = static_cast<std::size_t>(s.iterations);
+    check(s.residualHistory.size() == n + 1, mode + ": residualHistory has N + 1 entries");
+    check(recorder.reports.size() == n + 2, mode + ": one set-up poll and N + 1 reports",
+          "reports=" + std::to_string(recorder.reports.size()) + " N=" + std::to_string(n));
+    if (maxIt != 2000) check(n == 12 && !s.ok, mode + ": the solve stopped at the cap");
+    if (recorder.reports.empty() || s.residualHistory.empty()) continue;
+    const SolveIteration& setup = recorder.reports[0];
+    check(setup.iteration == 0 && std::isnan(setup.residual) && std::isnan(setup.initialResidual),
+          mode + ": the set-up poll is iteration 0 with NaN residuals");
+    check(setup.maxIterations == maxIt && setup.tolerance == problem.tolerance,
+          mode + ": the set-up poll carries maxIterations and tolerance");
+    bool iterations = true, residuals = true, initial = true, bounds = true;
+    for (std::size_t k = 0; k + 1 < recorder.reports.size() && k < s.residualHistory.size(); ++k) {
+      const SolveIteration& r = recorder.reports[k + 1];
+      iterations = iterations && r.iteration == static_cast<std::int64_t>(k);
+      residuals = residuals && sameBits(r.residual, s.residualHistory[k]);
+      initial = initial && sameBits(r.initialResidual, s.residualHistory[0]);
+      bounds = bounds && r.maxIterations == maxIt && r.tolerance == problem.tolerance;
+    }
+    check(iterations, mode + ": report k carries iteration k");
+    check(residuals, mode + ": report k's residual is residualHistory[k], bitwise");
+    check(initial, mode + ": every report's initialResidual is residualHistory[0], bitwise");
+    check(bounds, mode + ": every report carries maxIterations and tolerance");
+    check(std::isfinite(recorder.reports[1].residual) && recorder.reports[1].residual > 0.0,
+          mode + ": the iteration-0 report has a finite positive residual");
+  }
+}
+
+// (f) Cancel, (g) reuse WITHOUT release, (h) a throw at the set-up poll. The points: the set-up
+// poll, iteration 0, iteration 1, iteration 5 and the last report. After each throw, the same
+// backend (monitor cleared, nothing released) solves the same problem and a problem of another
+// size and operator byte-identically to fresh backends; then the same in the other order.
+void cpuCancelAndReuse() {
+  const int width = 8;
+  const ConductionProblem p = slab(20, 20, 10, false);
+  const ConductionProblem q = slab(16, 12, 7, true);
+  const ConductionSolution freshP = freshSolve(p, width);
+  const ConductionSolution freshQ = freshSolve(q, width);
+  const std::size_t lastP = reportCount(p, width) - 1;
+  const std::size_t lastQ = reportCount(q, width) - 1;
+  check(lastP > 6 && lastQ > 6, "(f) fixtures run more than five iterations");
+
+  struct Point {
+    const char* name;
+    std::size_t p, q;
+  };
+  const Point points[] = {{"set-up poll", 0, 0}, {"iteration 0", 1, 1}, {"iteration 1", 2, 2},
+                          {"iteration 5", 6, 6}, {"last report", lastP, lastQ}};
+  for (const Point& point : points) {
+    const std::string at = std::string(" at the ") + point.name;
+    const std::unique_ptr<ConductionBackend> backend = cpu();
+    // (f)/(h): throw on p; then (g) p again, no release.
+    cancelAt(*backend, p, width, point.p, "(f) p" + at);
+    checkSame(freshP, backend->solve(p, width), "(g) p after a throw" + at + ", no release");
+    // Throw on p again, then q (another size): the capacity swap after a throw.
+    cancelAt(*backend, p, width, point.p, "(f) p again" + at);
+    checkSame(freshQ, backend->solve(q, width), "(g) q after a throw on p" + at + ", no release");
+    // The other order: throw on q, then q, then throw on q and solve p.
+    cancelAt(*backend, q, width, point.q, "(f) q" + at);
+    checkSame(freshQ, backend->solve(q, width), "(g) q after a throw" + at + ", no release");
+    cancelAt(*backend, q, width, point.q, "(f) q again" + at);
+    checkSame(freshP, backend->solve(p, width), "(g) p after a throw on q" + at + ", no release");
+    // Then a throw, a release, and a solve.
+    cancelAt(*backend, p, width, point.p, "(f) p before release" + at);
+    backend->releaseRetained();
+    check(backend->retainedHostBytes() == 0, "(g) releaseRetained leaves 0 bytes" + at);
+    checkSame(freshP, backend->solve(p, width), "(g) p after a throw" + at + " and a release");
+  }
+
+  // (h) A throw at the set-up poll comes before iteration 0 is reported or computed.
+  {
+    Recorder recorder;
+    bool cancelled = false;
+    const std::unique_ptr<ConductionBackend> backend = cpu();
+    backend->setSolveMonitor([&recorder](const SolveIteration& report) {
+      recorder.reports.push_back(report);
+      if (std::isnan(report.residual)) throw SolveCancelled{};
+    });
+    try {
+      (void)backend->solve(p, width);
+    } catch (const SolveCancelled&) {
+      cancelled = true;
+    }
+    check(cancelled && recorder.reports.size() == 1 && std::isnan(recorder.reports[0].residual),
+          "(h) a throw at the set-up poll leaves before any iteration is reported");
+  }
+}
+
+// (i) Clearing with {} stops the reports; the default-width wrapper delivers them too.
+void cpuClearStopsReports() {
+  const ConductionProblem p = slab(12, 12, 6, false);
+  Recorder recorder;
+  const std::unique_ptr<ConductionBackend> backend = wrapWithDefaultThreads(cpu(), 4);
+  backend->setSolveMonitor(recorder.monitor());
+  const ConductionSolution first = backend->solve(p);
+  const std::size_t afterFirst = recorder.reports.size();
+  check(afterFirst == static_cast<std::size_t>(first.iterations) + 2,
+        "(i) the wrapped CPU backend reports every iteration");
+  backend->setSolveMonitor({});
+  const ConductionSolution second = backend->solve(p);
+  check(recorder.reports.size() == afterFirst, "(i) after a clear no report arrives");
+  checkSame(first, second, "(i) the cleared solve");
+}
+
+// (j) Every report comes from the thread that called solve(), on the main thread and on another.
+void cpuCallingThread() {
+  const ConductionProblem p = slab(20, 20, 10, false);
+  for (const bool other : {false, true}) {
+    Recorder recorder;
+    std::thread::id caller;
+    const std::unique_ptr<ConductionBackend> backend = cpu();
+    backend->setSolveMonitor(recorder.monitor());
+    auto run = [&] {
+      caller = std::this_thread::get_id();
+      (void)backend->solve(p, 8);
+    };
+    if (other) {
+      std::thread t(run);
+      t.join();
+    } else {
+      run();
+    }
+    bool same = !recorder.threads.empty();
+    for (const std::thread::id& id : recorder.threads) same = same && id == caller;
+    check(same, std::string("(j) every report is on the calling thread") +
+                    (other ? " (a std::thread)" : " (main)"),
+          std::to_string(recorder.threads.size()) + " reports");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -119,5 +419,18 @@ int main() {
   defaultVirtualIsIgnored();
   solveIterationDefaults();
   cancelIsNotAStdException();
+  try {
+    // (j) runs before any monitor throws: a report from a pool body would throw on a worker
+    // thread in the cancel cases and end the process before this check could name it.
+    cpuCallingThread();
+    cpuByteNeutrality();
+    cpuReportSequence();
+    cpuCancelAndReuse();
+    cpuClearStopsReports();
+  } catch (const std::exception& error) {
+    fail("conduction_monitor_test threw", error.what());
+  } catch (const SolveCancelled&) {
+    fail("conduction_monitor_test: an unexpected SolveCancelled escaped", "");
+  }
   return exitCode();
 }
