@@ -27,9 +27,10 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | 1A.6a | α · The "document state" rule block ([F] ruling 45) | [S] | MERGED (PR #151) | Docs only. One "Document state" list in `CLAUDE.md` and `AGENTS.md` under Architecture; the ruling 26 goldens item fixed in both; `diff <(tail -n +2 CLAUDE.md) <(tail -n +2 AGENTS.md)` prints nothing. Names checked against HEAD by grep. No gate run (docs only). |
 | 1A.6 | α · Docs, ledger and manual pass | [S] | NOT STARTED | — |
 | 1A.7 | α · Window startup decodes its path arguments once ([F] ruling 53) | [S] | MERGED (PR #166) | `openStartupDesign` (window_staging) decodes `--open` and `--plate-demo` with `nativeArgToUtf8`; the audit of every path flag found three more mismatches (STL size and mesh name in `importStlIntoApp`, `--save-plate-project`, `--check-golden`), fixed the same way. Native 275/275 and wincross pass; nothing run on Windows. |
-| 1A.8 | α · Autosave coverage and hardening ([F] ruling 59) | [O] | MERGED (PR #172) | Branch `agent/e17/1a.8-autosave-hardening`, code `b0363fbd`. The shell's tick inputs and Recover moved to `tickWindowAutosave` and `recoverWindowAutosave` and are tested with a real `AppState`; the delete order, `O_CLOEXEC` and the inode check have cases; B1 (starting-name lock), B2 (stale autosave deleted at a clean check), B3 and B4 repaired. 30 mutations each fail a case. Race program `startFailures=0 lostOwnFiles=0` (13 before); 200 of 200 stress runs and 20 of 20 TSan runs clean. Native 275 of 275, wincross passed. Review fix `fdebacfd`: the starting lock is linked into place and no longer replaces a held session lock of the same id. [F]'s fix `b0363fbd`: `rename` is used only when the filesystem has no hard links; native 275 of 275 and wincross passed again on it. `_WIN32` branches compiled only. Merged in wave 29; the gates passed again on the merged tree ([F] ruling 60). The Windows run is still owed. |
-| 1A.9 | α · Crash recovery is an option ([F] ruling 61) | [O] | MERGED into `agent/e17/wave30` (no pull request; ruling 61 (m)) | Branch `agent/e17/1a.9-crash-recovery-option`, code `0030813c`. `crash-recovery.txt` (on by default) and File > **Autosave for crash recovery**; off: no autosave, meta, lock or folder; switching off deletes them in `finish()` order and retries a failed delete; Recover off discards the candidate. 35 mutations each fail a case; 100 of 100 stress runs and 10 of 10 TSan runs clean (machine under outside load). Native 282 of 282, wincross passed. `_WIN32` branches compiled only; the Windows run is owed. |
-| 1A.10 | α · The Windows crash dump holds no design data ([F] ruling 66) | [O] | MERGED into `agent/e17/wave30` (no pull request; ruling 61 (m)) | Branch `agent/e17/1a.10-crash-dump-filtered`, code `20e2daa7`. `kCrashDumpType` 0x1028 (Normal, ThreadInfo, UnloadedModules, FilterMemory) in `crash_handler.hpp`, static-asserted against `<dbghelp.h>`; `minidump_reader` reads a dump bounds-checked; new `cryostudio::crash_dump` passes here with its 13 Windows cases skipped (printed); 12 mutations each fail a case or the build. Native 283 of 283, wincross passed. The Windows run and a look at the dump in a debugger are owed. |
+| 1A.8 | α · Autosave coverage and hardening ([F] ruling 59) | [O] | MERGED (PR #172) | Branch `agent/e17/1a.8-autosave-hardening`, code `b0363fbd`. The shell's tick inputs and Recover moved to `tickWindowAutosave` and `recoverWindowAutosave` and are tested with a real `AppState`; the delete order, `O_CLOEXEC` and the inode check have cases; B1 (starting-name lock), B2 (stale autosave deleted at a clean check), B3 and B4 repaired. 30 mutations each fail a case. Race program `startFailures=0 lostOwnFiles=0` (13 before); 200 of 200 stress runs and 20 of 20 TSan runs clean. Native 275 of 275, wincross passed. Review fix `fdebacfd`: the starting lock is linked into place and no longer replaces a held session lock of the same id. [F]'s fix `b0363fbd`: `rename` is used only when the filesystem has no hard links; native 275 of 275 and wincross passed again on it. `_WIN32` branches compiled only. Merged in wave 29; the gates passed again on the merged tree ([F] ruling 60). `cryostudio::document_session`, which holds its cases, passed in the Windows battery of `b88249c9` on 2026-12-11 (ruling 75); its checks by hand are still owed. |
+| 1A.9 | α · Crash recovery is an option ([F] ruling 61) | [O] | MERGED into `agent/e17/wave30` (no pull request; ruling 61 (m)) | Branch `agent/e17/1a.9-crash-recovery-option`, code `0030813c`. `crash-recovery.txt` (on by default) and File > **Autosave for crash recovery**; off: no autosave, meta, lock or folder; switching off deletes them in `finish()` order and retries a failed delete; Recover off discards the candidate. 35 mutations each fail a case; 100 of 100 stress runs and 10 of 10 TSan runs clean (machine under outside load). Native 282 of 282, wincross passed. `_WIN32` branches compiled only at the time; `cryostudio::document_session` and `gpu::window_lifecycle` passed in the Windows battery of `b88249c9` on 2026-12-11 (ruling 75); the checks by hand and in a window are owed. |
+| 1A.10 | α · The Windows crash dump holds no design data ([F] ruling 66) | [O] | MERGED into `agent/e17/wave30` (no pull request; ruling 61 (m)) | Branch `agent/e17/1a.10-crash-dump-filtered`, code `20e2daa7`. `kCrashDumpType` 0x1028 (Normal, ThreadInfo, UnloadedModules, FilterMemory) in `crash_handler.hpp`, static-asserted against `<dbghelp.h>`; `minidump_reader` reads a dump bounds-checked; new `cryostudio::crash_dump` passes here with its 13 Windows cases skipped (printed); 12 mutations each fail a case or the build. Native 283 of 283, wincross passed. On Windows `cryostudio::crash_dump` failed at `e729f59f` on 2026-12-10, as relayed (ruling 72); step 1A.11 repairs it, and its re-check passed on 2026-12-11 with a look at a filtered dump in `cdb` (ruling 75). |
+| 1A.11 | α · The app filters the stack memory of the Windows crash dump itself ([F] ruling 72) | [O] | MERGED into `agent/e17/wave30` (no pull request; ruling 61 (m)) | Branch `agent/e17/1a.11-crash-dump-own-filter`, head `61ec08e2`, merged as `c13d9a26` (ruling 74). New `minidump_stack_filter.hpp`: a stack word stays only when it points into a module or a thread's stack, every other memory range is set to zero; it refuses a dump it cannot read whole, one in which the stacks of two threads overlap or a range only partly overlaps a stack, one in which a stack or a range to clear overlaps a stream, a thread context or a module's records, and one with more than 4096 threads or modules. The handler writes through a delete-on-close `.tmp` and a `.part` renamed to `.dmp`, keeps no `.dmp` when a step fails, and removes leftovers at start. `cryostudio::crash_dump` passes here with its 23 Windows cases skipped (printed); 73 mutations, 70 fail a case or a sanitizer. Native 283 of 283, wincross passed. On Windows on 2026-12-11 (i9-10900K, `b88249c9`, ruling 75): built with GCC 16.1.0 with no warning, `cryostudio::crash_dump` passed with its 23 Windows cases, the battery 312 of 312, `cdb` gives the same call stacks from a filtered dump as from a library-only one, and leftovers are removed at start. |
 | 1B.1 | β · History core with graph, ambient and plate slices | [O] | MERGED (PR #104) | New `app::edit_history` passes (tests 3 and 4, test 8 without the demo replace, the Recording rules, restore staleness, plate wrappers); `app::geometry_document`, `app::app_state`, `cryostudio::plate_panel_model` and `cryostudio::plate_import` pass with no test edited (part of 10); native gate 250 of 250; wincross passes. Route check of test 3 deferred to 1B.3. `gates:web` not run (no web file changed). |
 | 1B.2 | β · Document subtree preservation | [O] | MERGED (PR #110) | `app::edit_history` passes tests 1 (delete, save, undo gives S0 byte for byte with `demo1-cond` 2nd and `vendorNote` kept; redo gives S1) and 2 (dirty after the delete, clean after undo with the saved bytes, dirty after redo, through `saveDesignFileAtomic` then `markDocumentSaved`); the 1B.1 cases pass unedited; native gate 255 of 255; wincross passes. The settle before S0 waits for 1B.3's helper. `gates:web` not run (no web file changed). |
 | 1B.3 | β · Workshop slice and settled lines | [S] | MERGED (PR #113) | `app::edit_history` passes test 5 (two drags, undo, every line settled; the unflushed case passes only with the settle), the route part of test 3, test 4's tick through the real debounced writeback, the ruling-35 case and the fixture fixpoint check; `app::interaction` passes test 7 (insert waypoint, move tube route, delete waypoint, part drag, gauge change, connect, delete tube, no-move press); `app::routeSync` has the new flag case; negative controls fail as expected; native gate 255 of 255; wincross passes. Builds [F] ruling 35 (`RouteSyncArgs::regenerateAutoRoutes`). `gates:web` not run (no web file changed). |
@@ -65,7 +66,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | P3 | Platform · Linux build and gate documentation | [S] | MERGED (PR #99) | `native/README.md` gains "Build on Linux" (prerequisites checked against this machine, commands, differences from Windows); `CLAUDE.md` and `AGENTS.md` gain the Linux commands (bodies diff-identical); `-O2` corrected to CMake's default Release `-O3 -DNDEBUG` in four places, wording only. The section was followed from a clean build directory: configure, 785 of 785 build steps, `plate::system` and `canary::fp_contract` pass; native gate 247 of 247; wincross PASSED. Review fixes (commit `cb1e00b`): the golden tolerance note is split into web and native, x86-64 is marked unverified, three wording points. `gates:web` not run (no file under `src/`, `validation/`, `scripts/` or the package files changed). |
 | P4 | Platform · mingw-w64 cross-compile check in the repo | [S] | MERGED (PR #92) | `cmake --preset check-mingw-cross` and `cmake --build --preset check-mingw-cross -j 8` build the whole tree (779 of 779 steps, rc 0) with no source change; `dev-linux-gcc` still configures; native gate 246 of 246; wincross PASSED. Compile-only: nothing executed, GCC 13 not 16.1, no MSVC. |
 | P5 | Platform · Filtered predicates for the Adaptive geometry ([F] ruling 24) | [O] | MERGED (PR #109) | Ray casting, the nearest-normal search and `triangleBox` decide in `double` under derived static bounds and fall back to the unchanged double-double code; every output bit-identical (117-ctest corpus 503 of 503 records, 2,394-case probe, 30 million adversarial inputs per site with no wrong decision, a filters-off identity case in `plate::adaptive_geometry`); `algorithmVersion` stays `adaptive-hmm-0.1.1`. Preparation 6.3, 3.7, 2.9 times the plain-`double` build before and 1.75, 1.92, 1.30 after; automatic runs 1.45 and 2.07 before, 1.05 and 1.17 after; `e16_defaults` 1.08 then 1.01. Native gate 249 of 249, wincross PASSED. |
-| P6 | Platform · Windows repairs to three tests ([F] ruling 59) | [S] | MERGED (PR #171) | Three test files and one CMake line, no product code. Native gate 275 of 275, wincross PASSED; the three named tests pass here. Each repair is argued from the code and NOT EXECUTED ON WINDOWS; the GCC 16.1 compile of `plate_panel_model_test.cpp` is also not verified here. Merged in wave 29 with one more commit, `2a180c47`, which wraps a long line of the test; the gates passed again on the merged tree ([F] ruling 60). The Windows run of the three tests is still owed. |
+| P6 | Platform · Windows repairs to three tests ([F] ruling 59) | [S] | MERGED (PR #171) | Three test files and one CMake line, no product code. Native gate 275 of 275, wincross PASSED; the three named tests pass here. Each repair is argued from the code and NOT EXECUTED ON WINDOWS; the GCC 16.1 compile of `plate_panel_model_test.cpp` is also not verified here. Merged in wave 29 with one more commit, `2a180c47`, which wraps a long line of the test; the gates passed again on the merged tree ([F] ruling 60). The three tests passed by name in the Windows battery of `b88249c9` on 2026-12-11, built with GCC 16.1.0 (ruling 75). |
 | W1 | Web freeze · Notice and guard ([F] ruling 45) | [O] | MERGED (PR #156) | Freeze notice in the top bar; `analyzeDesignForFreeze` derives the dropped list from the web's own parse, adoption and save and lists the unsolved blocks by name; Save, Run and Run plate sim refuse in the store and the UI (`plate-generated-serpentine` refused for plate Run and Save); 51 + 4 + 3 new vitest cases; `gates:web` PASSED again on the review-fix commit `8744d68` (138 files, 2128 tests, "All 48 goldens match"); no file under `src/engine/` or `validation/` changed. |
 | W2 | Web freeze · The two trees stop reading each other ([F] ruling 45) | [O] | MERGED (PR #157) | Three native tests read copies under `native/tests/fixtures/` (each fails when its copy is edited, passes when the `src/` copy is); `cryostudio::bath_string_parity` deleted (272 tests, all pass); web: copy-parity case, pool cross-engine case and `version.test.ts` deleted (137 files, 2125 tests, 48 goldens match); wincross PASSED. Finish: the two `controls_panel.cpp` wiring pins moved to the new `cryostudio::controls_panel_wiring` (273 tests, all pass; each check shown failing on a scratch copy), their web halves kept, and no test under `src/` reads under `native/` any more; gates passed on the code commit (native 273/273, wincross, web 137 files, 2125 tests, 48 goldens). |
 
@@ -2910,3 +2911,283 @@ The review of these records before the push, run `wf_0c823fb1-87a`: one Opus age
 Told to the E19 hub session, because they are its documents and not this session's: its runbook compares the battery of the cap change with a battery at `b4f1046d`, where `cryostudio::crash_dump` does not exist; `docs/RELEASE-NOTES.md` names the default of 600,000 in two places, and they become wrong when the cap change lands.
 
 Not verified: what the Windows checkout holds; which Windows machine returns; that anything of waves 30 and 31 compiles with GCC 16.1 or passes on Windows; that a battery ran on Windows at `b4f1046d`; the commands of "Read this first" on a Windows machine, which were written here and not run.
+
+### After wave 31: the first Windows build and battery, the E19 worker's run, and the state of the i9-10900K (2026-12-09, Linux aarch64)
+
+Records only (ruling 70). No build and no test ran on this machine. The commit that holds this entry changes three files: the kickoff, this file and the handoff document.
+
+What was read:
+
+- Four messages of the E19 hub session, the last two on 2026-12-10 UTC. They are that session's report, not the owner's word. What they say of the i9-10900K is that session's reading of the chat of the Claude session on that machine.
+- The E19 runbook, `docs/design/e19-two-machine-runbook.md` on `agent/e19/kickoff-draft` at `268ff533`: its sections 1, 4, 6 (W0 and W1), 7, 8 and 10.
+- `native/apps/cryostudio/tests/crash_dump_test.cpp`, for what the test prints and when it returns 0.
+- The branch heads after `git fetch origin`: `agent/e17/wave30` `546ef465`, `agent/e19/kickoff-draft` `268ff533`, `preview/plate-lab-redesign` `b4f1046d`, `release/e17-e18-preview-20261127` `781c0b07`, `agent/e17-e18-integration` `e1de999e`, `main` `195252ed`. Only the E19 draft has moved since the entry before this one.
+- `git merge-base --is-ancestor 9a7aaa21 origin/agent/e17-e18-integration`: yes. `git rev-list --count 9a7aaa21..origin/agent/e17-e18-integration`: 29. The handoff document at `9a7aaa21` is an older file than the one on the integration branch: it has no "After wave 29" (`grep -c` gives 0 there and 3 on the integration branch).
+- `docs/design/e17-e18-preview-release.md` on the preview branch, section "Qualification": "RTX 5080 on NVIDIA 621.01", 305 of 305 native tests.
+- What the battery reads outside `native/`: `native/CMakeLists.txt` sets `CRYO_VALIDATION_DIR` to the `validation/` folder of the repository, and `cryostudio::help_docs` gets the top of the repository and reads `README.md`, `docs/user` and `.github/ISSUE_TEMPLATE` there (`native/apps/cryostudio/CMakeLists.txt`, `tests/help_docs_test.cpp`).
+- This file, the Windows entries of 2026-11-25: step 1A.4 was built on the i9-10900K in a worktree of its own, and the battery of that day used `native\build\dev-w64devkit-full` of the checkout at `9a7aaa21`.
+
+What step W1 of that runbook reports from the i9-10900K, against what the handoff document asks of a Windows machine:
+
+| The handoff asks | In W1 at `268ff533` |
+|---|---|
+| The result of the build with GCC 16.1, first ("Read this first") | yes, before anything else |
+| The whole battery: counts, and every failure and skip by name | yes |
+| The GPU gate script (S9, P5) | yes |
+| `cryostudio::document_session`, `cryostudio::plate_panel_model`, `gpu::window_lifecycle` with its time ("After wave 29") | yes, by name |
+| `plate::singlephase_golden_test`, `cryostudio::plate_e2e_generator`, `cryostudio::plate_e2e_generator_mesh` by name ("After wave 30") | yes, by name; W1 also runs them with `-V` |
+| `cryostudio::e16_defaults` with its time, `plate::adaptive_plate`, `cryostudio::help_docs` ("After wave 30") | no: their lines are in the log of the battery on the worker's machine, and the evidence block carries no line of a test that passed in the battery |
+| `cryostudio::crash_dump` with `-V`: both sizes, both header flags, `13 Windows cases ran and pass` ("After wave 31") | the test runs by name, without `-V`: ctest's pass or fail line, and none of the test's own lines on a pass |
+| Machine and Windows version, compiler, CMake, Ninja, GPU and driver, full commit hash, preset and build folder, each command (section 7) | all but the Windows version, which [F] takes from the hub (70 (b), condition two); the build folder is in the commands |
+| The checks by hand and in a window: 1A.8, 1D.11, 1D.12, 1D.13, 1A.9 (script M1a), the filtered dump in a debugger | no |
+
+The hub's answer on rows 6 and 7 (relayed): under the order it recommends, this lane's session runs first and runs those four tests itself, and the runbook stays at `268ff533`; if the owner reverses the order, the hub adds `-V` on `cryostudio::crash_dump` and the three tests to W1 before it starts.
+
+Why a pass of `cryostudio::crash_dump` without its lines still counts: in the `_WIN32` build `main` calls `windowsChildDumps()` and returns 0 only when no check failed; each way out of that function and of `runMode` before the checks of a mode follows a failed `check`. The sizes and flags are for the record, and the flags answer whether dbghelp keeps the requested bits in the header (status entry "Wave 31: step 1A.10 merged", not verified there).
+
+Decided in ruling 70: on which conditions a result of the E19 worker's run enters this file (70 (b)); and that [F] asks the owner in its chat before the push of ruling 69 (h) (70 (d)). Asked of the owner and not decided: whether that push may come before the checks by hand (70 (d)). Ruling 69 (c) stands.
+
+Two things the reviews changed that a reader of the ruling should know. A first draft had [F] narrow the condition of that push by its own ruling; both first reviewers called that a change of ruling 69 (c) and not a reading of it, on a push to a branch that the owner's standing instruction protects, and it became the question. A second draft said that one build and one battery on the i9-10900K serve both lanes; the E19 runbook has its worker run its own in its own folder in any case, and the text now says only that the result of the build matters to both.
+
+Not verified here: anything on Windows. Whether W1 will run as the runbook has it; several of its commands are marked there as to be confirmed. The state of the i9-10900K, which is at second hand. On which machine the owner's commits on the preview branch were made. How the GPU tests and the window test behave in a disconnected Remote Desktop session; no record says. What is new in "Read this first" was written here and has not been tried on Windows: what to note before the second block, `query session`, the `Get-Process` line, the two `ctest` lines of the E19 point, and the points on the build folder and on Remote Desktop.
+
+### After wave 31: the first build and battery of the wave on Windows, as relayed (2026-12-10)
+
+No command of this entry ran on the Linux machine. The E19 hub session wrote on 2026-12-10 that this lane's session on the i9-10900K had run "Read this first" of the handoff document at `e729f59f` and had reported to the owner at 14:48 UTC. The hub read that session's tool output and chat and passed the lines on with paths, user names and author names removed. The Windows session did not push its report. It gave the owner five files: its report, the log of `crash_dump -V`, the console log of the battery, `battery.xml`, and a GPU report of `b4f1046d`. [F] has seen none of them and keeps the hub's message as it was received. Rulings: E17 71 (the order on that machine, and the archiving of the hub) and 72 (this run and step 1A.11).
+
+**What the hub saw in the Windows session's tool output.**
+
+| What | Line or value, as relayed |
+|---|---|
+| Machine | `Intel(R) Core(TM) i9-10900K CPU @ 3.70GHz`, `NVIDIA TITAN RTX`, DriverVersion `32.0.16.2124`, `g++.exe (GCC) 16.1.0`. |
+| Tree | HEAD `e729f59fe1b6db5e97b0454d03d0289d8108d957`, clean. Its diff against `546ef465` named "your three files" (the hub's words to [F]; the command line was not relayed). |
+| Build | The build folder did not exist; built from nothing. `ninja exit 0  elapsed 00:05:15.7332947`, errors 0, warnings 0, 993 steps. `crash_handler.cpp` compiled into `cryostudio`, `cryostudio_crash_dump_test`, `cryostudio_e16_defaults_test`, `cryostudio_coolant_preview_test` and `cryostudio_solver_thread_test`. |
+| Logon session | Before the battery `query session` showed the session as `Disc`. The session ran `tscon 1 /dest:console` (exit 0). After that, and after the battery, its line read `>console ... Active`. |
+| Battery | `99% tests passed, 1 tests failed out of 312`, `Total Test time (real) = 469.48 sec`. Label lines: `gpu = 58.23 sec*proc (20 tests)`, `shader = 0.32 sec*proc (30 tests)`, `golden = 14.27 sec*proc (5 tests)`, `determinism = 0.18 sec*proc (5 tests)`. Failed: `244 - cryostudio::crash_dump (Failed)`. |
+| "After wave 30" by name | `plate::adaptive_plate ... Passed 5.32 sec`, `cryostudio::help_docs ... Passed 0.08 sec`, `cryostudio::e16_defaults ... Passed 133.04 sec`. |
+| `cryostudio::crash_dump -V` | `crash_dump: filtered dump <temp>\...\crash-20261210-063446-24424.dmp is 31192 bytes, flags 0x1028, 13 streams`; `crash_dump: control dump <temp>\...\crash-20261210-063446-29304.dmp is 102447 bytes, flags 0x1060, 13 streams`; then `FAIL: [filtered] <path> (31192 bytes): LEAK, the dump holds bytes 0 to 31 of the stack pattern S` and fifteen more such lines in steps of 32, up to bytes 480 to 511. No line for the heap pattern H. The line on the 13 Windows cases did not print. The same in the battery and in the run of the test alone. |
+| A dump read by the Windows session | Made with the test's own command in a scratch folder: `file 31192 bytes, flags 0x1028, 13 streams`; thread stacks `tid 0x56b8 VA 0x5fbaf8 size 17672`, `tid 0x61b8 VA 0x8cfc28 size 984`, `tid 0x4094 VA 0x11efc28 size 984`; `pattern S (stack): 1 hit(s) of its first 32 bytes; whole 512 present: True`, `file offset 27992, VA 0x5ffb30, in a thread's stack memory: tid 0x56b8`; `pattern H (heap): 0 hit(s)`. |
+
+**What the hub took from the Windows session's chat and did not see in tool output.** None of the 312 tests was skipped. All 20 GPU tests pass, among them `gpu::plate_couple_parity` (20.0 s), `gpu::plate_couple_cheb_parity` and `gpu::window_lifecycle` (8.5 s). `plate::singlephase_golden_test`, `cryostudio::plate_e2e_generator` and `cryostudio::plate_e2e_generator_mesh` pass. `cryostudio::document_session` passes (5.5 s). A debugger (`cdb`) shows a call stack for all three threads of the filtered dump. The session says that it has not established whether the library filtered nothing at all.
+
+**Other statements of the hub; it does not say whether they come from tool output or from the chat.** The Windows session read an earlier sentence of the owner as permission to move the logon session to the console, and the owner has since told it never to lock the desktop. The scratch dump is still on that machine. And the hub's own note: the app is running from "the wave-30 build folder" (PID 10160), so a rebuild there meets the link lock. Who started the app is not reported; the folder is probably the one of this run, which was built from nothing.
+
+**Not run on Windows.** Every check by hand or in a window of "After wave 29", "After wave 30" and "After wave 31", as the handoff writes them. One of them is answered at second hand: by the chat, `cdb` shows a call stack for all three threads of a filtered dump, which is the question of the check by hand of "After wave 31".
+
+**How [F] reads it (ruling 72).**
+
+- The first compile of step 1A.10 with GCC 16.1.0 passed without a warning. The risk that ruling 69 (f) named, a compile failure of the base, did not happen.
+- The summary line counts one failure in 312. With the chat's statement that none was skipped, 311 pass on the tree of the wave. Of the eight tests that "After wave 30" names, three pass in tool output (`plate::adaptive_plate`, `cryostudio::help_docs`, `cryostudio::e16_defaults`). The other five pass by the chat only: `cryostudio::document_session`, `gpu::window_lifecycle`, `plate::singlephase_golden_test`, `cryostudio::plate_e2e_generator` and `cryostudio::plate_e2e_generator_mesh`. Of the tests that "After wave 29" names, `cryostudio::document_session` and `gpu::window_lifecycle` pass by the chat, and `cryostudio::plate_panel_model` is not named in the report: it is among the 311 only through the summary line and the chat's count of skips. `cryostudio::e16_defaults` took 133 s of its 900 s there.
+- `cryostudio::crash_dump` fails for the reason the test was written to catch. The hub reports no failure line for the control dump. The test prints one when the control dump lacks the first 256 bytes of S or of H, so by its design the control dump held both, and the test can tell the two dumps apart; the hub did not say this in words. The dump of the app holds no piece of H and all of S. Its size is 31192 bytes against 102447. So the dump without `MiniDumpWithIndirectlyReferencedMemory` holds no heap pattern, and `MiniDumpFilterMemory` left the stack pattern whole, although every byte of the pattern has its top bit set and no 8 bytes of it read as a user-mode address. Whether the library filtered anything else in the stack memory is not established, and why it left the pattern is not known. Step 1A.11 does not depend on the answer: the app filters the stack memory itself, and the test gets a third child process that reports what the library alone does on the machine it runs on.
+- The report does not say which thread raised the exception. The pattern lies in the stack memory of tid 0x56b8, the thread with the largest stack: `0x5fbaf8` plus 17672 bytes ends at `0x600000`, and the pattern at `0x5ffb30` lies inside that range.
+- The Windows version is not in this report. The entries 1A.4 and 1D.5 of 2026-11-25 in this file have Windows 10 Enterprise 10.0.19044 for this machine.
+- The GPU and window tests ran in an active console session, not in a disconnected Remote Desktop session. How they behave in a disconnected session is still not recorded.
+
+**What the report says about the machine, as relayed (ruling 72 (f)).** `git worktree list` on the i9-10900K shows a worktree on `preview/plate-lab-redesign` at `b4f1046d`. The Windows session says that it holds 41 changed or new files that are not committed, four of them files that the wave changes: `native/apps/cryostudio/CMakeLists.txt`, `native/apps/cryostudio/window_app.cpp`, `native/libs/app/src/app_state.cpp` and `native/libs/plate/src/adaptive_plate.cpp`. It says that GPU gate and parity reports of `b4f1046d` (TITAN RTX, 20 of 20) lie in the package folder of the draft release inside that worktree, and infers that the package of the preview was built on that machine. It touched nothing there. This corrects the part of ruling 70 (e) that guessed such a checkout is not on the i9-10900K; what the machine with the RTX 5080 holds is not known. Two commits exist on that machine only: `d0c44998` on `fix/plate-cpu-determinism` (2026-08-16) and `7f88fdb8` on `pr18-head` (2026-07-26). Neither belongs to this lane. The hub reported that the first of the two, `d0c44998`, attributes a difference between runs above 1,000,000 cells, found in August, to the memory of that machine being run above its rating. The hub then sent a correction, which relays the owner: the memory was derated after that finding, the issue was resolved, and the matter is closed and is not to be reopened. The hub also withdrew a proposal about W2 on that machine and its suggestion to push that branch. On the owner's word as relayed, [F] reads the results above as coming from a machine with no known hardware fault.
+
+**Decided.** Step 1A.11 is opened: its row is in the table at the top of this file, its line is in the kickoff, and its design is in ruling 72 (d). The push of the preview branch waits as before, now also for that step and its run on Windows. The owner archived the hub session later on 2026-12-10 (ruling 71 (e)); what follows for the Windows machine goes from [F] to the owner. The owner then wrote that everything the hub had told [F] could be trusted (ruling 73).
+
+**Not verified.** Every line of this entry. It is the hub's reading of another session's output and chat. The owner's later words "You can trust everything the hub has told you so far" (ruling 73) cover the hub's account, as [F] reads them; the lines themselves stay the Windows session's report. The five files are with the owner.
+
+### 1A.11 — The app filters the stack memory of the Windows crash dump itself (2026-12-10, Linux aarch64, branch `agent/e17/1a.11-crash-dump-own-filter`, accepted)
+
+[F] rulings 72 (d) and 74; the step line in `docs/PLAN-E17-kickoff.md`. Built from `e729f59f`. Commits: `3cd23236` (the filter, the handler and the test), `5e4229d2` (README and release notes), `f172fe75` (the fixes that [F] decided after the review), `f1915e26` (README and release notes after the fixes), `61ec08e2` (the close of the second review: the filter, the handler, the test and the release notes). Merged into `agent/e17/wave30` as `c13d9a26` (entry "Wave 32: step 1A.11 merged").
+
+**The filter** (`minidump_stack_filter.hpp`, new, header-only, no Windows header; it allocates nothing and works in place on a pointer and a size):
+
+- It reads the stack memory of every thread in 8-byte words aligned to the address. A word stays when its value is an address inside the image of a module of the dump's module list, or inside the stack memory of a thread of its thread list. Every other non-zero word is set to zero, and so are the bytes before the first aligned word and after the last whole word.
+- A module with a base below 0x10000 or a size above 1 GiB keeps no value; it is counted as ignored.
+- A range of the memory list whose file bytes are exactly a thread's stack is filtered as that stack. Every other range is set to zero whole, also when it lies inside a module.
+- It refuses the dump, and changes no byte, when: the header or the stream directory is not valid; a thread, module or memory list is missing (thread and module lists are required), appears twice or lies outside the buffer; an entry lies outside its stream; there are more than 4096 threads or more than 4096 modules; a `ThreadExListStream` (8) or a `Memory64ListStream` (9) is present; the bytes of a stack or a range lie outside the buffer; an address range wraps the 64-bit space; the stack bytes of two threads overlap (unless they are the same bytes, with start addresses equal modulo 8); a range only partly overlaps a thread's stack; or a stack or a range to clear overlaps the header, the directory, the bytes of any stream, a thread context, or a module's name, CodeView record or misc record. Every check is made before the first byte changes.
+- The counts of cleared words and bytes count only those that were not zero, so a second run over its own output reports 0.
+- It does not touch the thread contexts: the registers of every thread stay, the floating-point and vector registers included. The exception stream, the module list with its paths, and every other stream stay as well.
+
+**The handler** (`crash_handler.cpp`, `_WIN32` branch):
+
+- `MiniDumpWriteDump` writes into `<stem>.dmp.tmp`, created with `GENERIC_READ | GENERIC_WRITE | DELETE`, share mode 0 and `FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE`. The dump type is still `kCrashDumpType`, 0x1028, `MiniDumpFilterMemory` included.
+- The handler reads the file back from offset 0: into a static buffer of 4 MiB at namespace scope when it fits, else into memory from `VirtualAlloc`. A dump over 64 MiB is not kept. Closing the handle removes the file.
+- The filter runs. Only when it says ok are the bytes written to `<stem>.dmp.part`, flushed, closed and renamed to `<stem>.dmp` with `MoveFileExA` and `MOVEFILE_REPLACE_EXISTING`. When a step fails, the handler deletes the `.part` file, checks the result of the delete, and writes no `.dmp`.
+- The `minidump:` line of the text report says what happened. A kept dump: `minidump: <dir>\crash-<date>-<time>-<pid>.dmp (written; filtered by the app: <N> stack words kept, <N> non-zero stack words cleared, <N> other non-zero bytes cleared; <N> threads, <N> modules)`, with `, <N> modules ignored (base below 0x10000 or size above 1 GiB)` before the last bracket when that count is not 0. A refused dump: `minidump: not kept (the app's filter refused the dump: <reason>; <N> bytes read; no dump was written)`. Every other failure gives `minidump: not kept (...)` with the step and its `GetLastError`, except a dump of 0 bytes or over 64 MiB, which gives `minidump: not kept (the temporary dump is <N> bytes; the limit is <N>)`. The code has sixteen forms of the line in all.
+- At every start `installCrashHandler` calls `removeLeftoverDumpFiles`, which deletes `crash-*.dmp.tmp` and `crash-*.dmp.part` in the crash folder. A file that another running instance holds open cannot be deleted, and that failure is ignored.
+- The seam: `kAppFilterOffForTest` (0x7E3AC95B) in `crash_handler.hpp`. The app's filter is off only when the seam value equals it. Only the child of `cryostudio::crash_dump` sets it, through `setMiniDumpAppFilterSeamForTest`, which only the test file declares. The handler reads the value once.
+- Every layout number that the filter uses is held equal to `<dbghelp.h>` by a `static_assert`, which the cross-compile gate checks.
+
+**`cryostudio::crash_dump`:**
+
+- Everywhere: the cases of step 1A.10, and the filter on dumps that the test builds byte by byte: what it keeps and clears, alignment and small pieces, empty cases, every refusal, the limits, ignored modules, a range with a stack's address and size but bytes of its own, the thread that the exception stream names, the seam value, and a text of its own for every status.
+- Windows only, 23 cases (13 filtered, 5 library, 5 control; step 1A.10 had 13): three children, each in a folder under `%TEMP%`. "filtered": no 32-byte piece of S or H; the `minidump:` line says that the app filtered the dump; the crash folder holds the `.txt` and the `.dmp` and nothing else; the stack of the thread that the exception stream names holds at least 3 words that point into a module (a sign, not a proof, that a call stack can be rebuilt); every other non-zero stack word points into a module or a stack; the filter run again changes nothing. "library": the app's type with the app's filter off; no piece of H; the `minidump:` line must say `(written; not filtered by the app: test seam)`, and only then does the test print, with no check, how many of the 16 pieces of S the library alone left. "control": as in step 1A.10.
+- Here: `crash_dump: 23 Windows cases SKIPPED, not passed: they need Windows (a child process crashes and its minidump is searched)` then `crash_dump: dump types, minidump reading, refusals, byte search, patterns and the app's stack filter pass`.
+
+**Review and fixes.** Three Opus reviewers, each with its own lens (the test and the documents; the handler; the filter), read the step at `5e4229d2` against `e729f59f`: "accept after fixes", "accept", "accept after fixes"; no blocking finding, 4 should-fix, 15 minor. [F] decided each finding: A1 to A7 (the filter), B1 to B6 (the handler), C1 to C5 (the test), D1 to D4 (the documents). The builder applied them (`f172fe75`, `f1915e26`). One Opus reviewer checked the fix: "accept after fixes", 3 should-fix, 4 minor. The builder closed the three should-fix findings (`61ec08e2`): a case for two stacks that overlap seen from the other thread, second runs over an unaligned stack and over small pieces that must clear nothing, and a sentence of the release note that said as fact that the dump holds every call stack. It also closed three of the four minor ones: the case of a 3-byte exception stream now names a real thread id, and two comments were corrected (the free disk space of the temporary file, and what the limits of 4096 bound). Left open: the close-to-rename window under "Known and left open".
+
+**Mutations.** 73, each applied to copies of the sources at `61ec08e2` and built with `g++ -O1 -Wall -Wextra -Werror` (two of them under ASan and UBSan): 70 fail a case or a sanitizer. Among them, the rule of ruling 72 (d) that kept a range inside a module fails `the range inside a module is zero (a module image also holds data)`. Three survive. D and E each remove the check of one list stream, which the check of its directory entry already covers; with both removed and the directory check too (DE+N1), a case fails. R5 narrows the protection of a module name only for a name of 64 KiB or more.
+
+**Hostile dumps.** The reviewers' dumps H1 and H1b (a stack over the exception stream; a range to clear over a module name and the system-info stream) and H3 and H3b (overlapping stacks) are refused with no byte changed. H2 (a module list that covers 2^40 bytes) and H7 (a data range inside a module image) are refused in the reviewers' form; in a form with valid module names H2 is filtered with none of its 8 design words left, and H7 with the data range set to zero.
+
+**Gates** (on `61ec08e2`, Linux aarch64, GCC 13, in the step's worktree; 312 tests registered, 283 run, as before):
+
+- `ctest -R crash_dump`: `cryostudio::crash_dump` passed and printed the two lines above.
+- `gates.sh <worktree> native`: `native build OK`, `100% tests passed, 0 tests failed out of 283`, `native ctest gate PASSED`.
+- `wincross.sh <worktree>`: `wincross compile check PASSED`, run after the last change of a source. Its log shows `crash_handler.cpp` and `crash_dump_test.cpp` built again, and no line with `warning`.
+- A build of `crash_dump_test.cpp`, `crash_handler.cpp` and `minidump_reader.cpp` alone with `-std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Wconversion -Wsign-conversion`: no warning; the run exits 0 and prints both lines.
+- `gates:web`: not run (ruling 47); no file under `src/`, `validation/`, `scripts/` or the package files changed.
+
+**Documents.** `docs/RELEASE-NOTES.md` (the entry of 1A.10 under "Unreleased", which now covers 1A.11 too) and `native/apps/cryostudio/README.md` (the crash recovery paragraph) say: in the first run of the test on a Windows machine, Windows' own filter flag alone left a test pattern in the stack memory; what the app's filter keeps and clears; what stays, the registers of every thread included; that no minidump is written when the app cannot filter it; that the dump is meant to still give each thread's call stack, which has not been checked in a debugger; and that the app's filter has not yet run on Windows. No comment, document or test of the step names a Windows version or says which thread raised the exception.
+
+**Known and left open** (ruling 74 (f)). The registers of every thread stay, the floating-point and vector registers included; that is the owner's to accept. A stack word that equals an address inside a module or a stack stays. The unfiltered bytes are in the temporary file while the handler runs; the disk space of a deleted file is not overwritten, and a stop of the system while its handle is open leaves the file until the next start of the app. A second instance that starts between another instance's close and rename of its `.part` file can delete it; that instance then keeps no dump, and its `minidump:` line says that the rename failed. A dump over 64 MiB is not kept.
+
+**Owed by the Windows machine** (handoff, "After wave 31, for the Windows machine", the re-check):
+
+- A build with GCC 16.1 and warnings as errors.
+- `ctest --test-dir build\dev-w64devkit-full -R "cryostudio::crash_dump" --output-on-failure -V`, with the lines `crash_dump: 23 Windows cases ran and pass` and `crash_dump: dump types, minidump reading, refusals, byte search, patterns and the app's stack filter pass`.
+- That a real dump of type 0x1028 written by dbghelp is not refused by the filter.
+- `.ecxr`, `k` and `~*k` in `cdb` or WinDbg on a dump that the app filtered.
+- The handler's files at run time: no `.dmp.tmp` and no `.dmp.part` left after a crash, and the removal at start.
+- The whole battery on the merged tree.
+
+Not verified here: anything on Windows, the 23 Windows cases among them; a build with GCC 16.1; whether a real dump of type 0x1028 has the layout that the filter accepts (no stream 8 or 9, each stack in the memory list as the same file bytes as its thread's stack descriptor, no stack or range to clear over a stream or a module's records); whether `MiniDumpWriteDump` takes a handle opened with share mode 0 and `FILE_FLAG_DELETE_ON_CLOSE`, which its page does not say; where it leaves the file position (the read starts at 0); whether a call stack can be rebuilt from a filtered dump; the close-to-rename window between two instances, which was read in the code and not run. The builder of the fixes did not fetch Microsoft's pages on `MoveFileExA` or on `CreateFileA` with `DELETE`.
+
+### Wave 32: step 1A.11 merged (2026-12-10, Linux aarch64)
+
+Step 1A.11 is merged into `agent/e17/wave30` as `c13d9a26` (ruling 74), on top of `5538cd37`, which holds rulings 71 to 73 and no code. The step's own entry is above. Before these two commits the tip of the branch was `e729f59f`, the commit that the Windows session built on 2026-12-10, as relayed (ruling 72). No pull request is open, no CI ran, and nothing is merged into the integration, preview or release branch (ruling 61 (m)).
+
+Gates, Linux aarch64, GCC 13 (312 tests registered; the 29 `spirv_current::*` tests are disabled on Linux, so 283 run):
+
+| Tree | Native and cross-compile | Web |
+|---|---|---|
+| Step 1A.11 `61ec08e2` (the builder, after the second review) | native `100% tests passed, 0 tests failed out of 283`; cross-compile `wincross compile check PASSED` | not run (ruling 47) |
+| Merged tree `c13d9a26`, which holds `61ec08e2` | The native gate gives `100% tests passed, 0 tests failed out of 283`, and the cross-compile gate gives `wincross compile check PASSED`. | not run (ruling 47) |
+
+Against `5538cd37` the merge changes `docs/RELEASE-NOTES.md` and five files under `native/apps/cryostudio/`: `README.md`, `crash_handler.cpp`, `crash_handler.hpp`, `minidump_stack_filter.hpp` (new) and `tests/crash_dump_test.cpp`. `crash_handler.cpp` is compiled into the app and into `cryostudio_crash_dump_test`, `cryostudio_e16_defaults_test`, `cryostudio_coolant_preview_test` and `cryostudio_solver_thread_test`, and the app calls `installCrashHandler` at every start. The commits after `c13d9a26` change only the records and the handoff document.
+
+Who did what:
+
+- An Opus agent did the research, with Microsoft's pages quoted, and built the step in a second round (`3cd23236`, `5e4229d2`). Three Opus reviewers with different lenses reviewed it and built hostile dumps and mutations in scratch folders. [F] decided every finding in writing. An Opus builder applied the decisions in two passes (`f172fe75` and `f1915e26`, then `61ec08e2`), and an Opus reviewer checked the first pass.
+- [F] read the diff of the closing pass and the gate logs at `61ec08e2`, accepted the step on the Linux side, merged it and ran the gates on the merged tree. It wrote no code of the step.
+
+For the Windows machine: the handoff document, "After wave 31, for the Windows machine", the re-check of step 1A.11, with the whole battery.
+
+Not verified here: anything on Windows. None of the step's Windows code has run, and only mingw-w64 GCC 13 has compiled it, never the GCC 16.1 that ships. So nothing yet says that the Windows code works: the build with warnings as errors, the 23 Windows cases, a real dump of dbghelp under the new rules, a call stack from a filtered dump in a debugger, and the handler's file steps at run time are all owed (ruling 74 (g)).
+
+### After wave 32: the re-check of step 1A.11 on Windows (2026-12-11)
+
+The session on the i9-10900K that calls itself "E19 worker - 10900K (Windows)" ran the re-check of step 1A.11 that the handoff document describes ("After wave 31, for the Windows machine") at `b88249c91c8b1c7f1f777a746939ecc8265b8279`, then the tip of `agent/e17/wave30`, which holds the merge `c13d9a26`; the commits after `c13d9a26` change only the records. It pushed its report and logs to a branch of its own, `agent/10900k/e17-1a11-recheck`, at `5dc5b7c54ebb26c514c7bf199dbd3107f073ba7e`: one commit on top of `b88249c9` that only adds files under `docs/evidence/e17-1a11-windows-recheck/` (`README.md`, its report; `configure.log`, `build.log`, `ctest-crash-dump.log`, `ctest-battery.log`, `cdb.log`, `byhand.log`; and a `.gitattributes`). The logs have CRLF line endings. Read them with `git show origin/agent/10900k/e17-1a11-recheck:docs/evidence/e17-1a11-windows-recheck/<file>`. Every line quoted below is taken from a log, with its CR removed. Nothing of the re-check ran on the Linux machine. Rulings: E17 74 (g), what was owed, and 75, this result.
+
+**What ran.**
+
+| What | The log shows | Time |
+|---|---|---|
+| Configure, `cmake --preset dev-w64devkit-full` | `configure.log`: `-- The CXX compiler identification is GNU 16.1.0`, `-- cryo: CRYO_GIT_SHA = b88249c91c8b1c7f1f777a746939ecc8265b8279` | `-- Configuring done (4.3s)`, `-- Generating done (0.5s)` |
+| Build, `ninja -C build\dev-w64devkit-full` | `build.log`: last line `[993/993] Linking CXX static library libimplot.a`; no line with `warning:` and none with `error`; the seven lines that contain "warning" are file names, such as `warnings_registry.cpp` | not in the log; 324.2 s by the Windows session's report |
+| `ctest --test-dir build\dev-w64devkit-full -R "cryostudio::crash_dump" --output-on-failure -V` | `ctest-crash-dump.log`: `crash_dump: 23 Windows cases ran and pass`, `crash_dump: dump types, minidump reading, refusals, byte search, patterns and the app's stack filter pass`; no line with `FAIL` or `LEAK` | `Passed    0.22 sec` |
+| The whole battery, `ctest --test-dir build\dev-w64devkit-full --output-on-failure` | `ctest-battery.log`: `100% tests passed, 0 tests failed out of 312`; 312 lines `Passed`, none failed, skipped or not run | `Total Test time (real) = 470.20 sec` |
+| `cdb -z <dmp> -c ".ecxr; k; ~*k; q"` on two dumps | `cdb.log`: `Microsoft (R) Windows Debugger Version 10.0.28000.2705 AMD64`, `cdb exit 0` for each dump | not in the log |
+| The handler's files, by hand | `byhand.log`: `exists before: False False`, then `child exit -524181238` for each of the three children | not in the log |
+
+The commands in the first column are those of the handoff; that they ran as written is the Windows session's report. The logs do not print them, except `cdb.log`, which prints `cdb: Reading initial command '.ecxr; k; ~*k; q'`. The tree builds its own code with `-Wall -Wextra -Werror` (`native/cmake/Warnings.cmake` at `b88249c9`); ninja does not print the flags. `cdb.log` prints the system of the dumps as `Windows 10 Version 19044 MP (20 procs) Free x64`.
+
+**The `cryostudio::crash_dump` run** (`ctest-crash-dump.log`, the lines that matter):
+
+```text
+244: crash_dump: filtered report says: minidump: C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-18484-1192398375\filtered\CryoStudio\crashes\crash-20261211-020656-18792.dmp (written; filtered by the app: 497 stack words kept, 1075 non-zero stack words cleared, 621 other non-zero bytes cleared; 3 threads, 13 modules)
+244: crash_dump: filtered dump C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-18484-1192398375\filtered\CryoStudio\crashes\crash-20261211-020656-18792.dmp is 32874 bytes, flags 0x1028, 13 streams
+244: crash_dump: filtered dump stacks: 3 threads, 13 modules (0 ignored), 257 words into a module, 240 into a stack, 2182 zero, 0 other
+244: crash_dump: filtered dump thread 0 (id 0x1604): 251 words into a module, 232 into a stack, 1950 zero, 0 other
+244: crash_dump: filtered dump: the exception stream names thread 0 (id 0x1604)
+244: crash_dump: library dump C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-18484-1192398375\library\CryoStudio\crashes\crash-20261211-020656-20624.dmp is 32874 bytes, flags 0x1028, 13 streams
+244: crash_dump: the library alone left S in the dump (16 of 16 32-byte pieces of S found, Flags 0x1028)
+244: crash_dump: control dump C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-18484-1192398375\control\CryoStudio\crashes\crash-20261211-020656-16908.dmp is 105330 bytes, flags 0x1060, 13 streams
+244: crash_dump: 23 Windows cases ran and pass
+244: crash_dump: dump types, minidump reading, refusals, byte search, patterns and the app's stack filter pass
+1/1 Test #244: cryostudio::crash_dump ...........   Passed    0.22 sec
+```
+
+Threads 1 and 2 each read `3 words into a module, 4 into a stack, 116 zero, 0 other`. The filtered dump is a real dump of dbghelp that the app's filter accepted: the report says `written; filtered by the app`, with 0 modules ignored and 0 other words. The line on S checks nothing; it records that the library alone left all 16 pieces of S, as in the first run (ruling 72). The first run at `e729f59f` had 31192 bytes for the filtered dump and 102447 for the control dump, as relayed (ruling 72); here they are 32874 and 105330.
+
+**The debugger check** (`cdb.log`). The two dumps are the filtered dump of `byhand.log` (`crash-20261211-021510-27212.dmp` in `cryo-1a11-dump`) and a dump of the "library" child (`crash-20261211-021510-14560.dmp` in `cryo-1a11-libdump`), whose `minidump:` line ends `(written; not filtered by the app: test seam)`. The scratch dump of the first run no longer existed, so the "library" dump stood in for it, as the handoff allowed; that the first dump was gone is the Windows session's report. The filtered dump, as cdb loads it and then from `.ecxr; k` and `~*k` (other lines left out):
+
+```text
+(6a4c.2d34): Unknown exception - code e0c1a10a (first/second chance not available)
+For analysis of this file, run !analyze -v
+ntdll!NtGetContextThread+0x14:
+00007ffb`19e8eef4 0000            add     byte ptr [rax],al ds:00000000`000000f2=??
+KERNELBASE!RaiseException+0x69:
+00007ffb`1776cd29 0000            add     byte ptr [rax],al ds:00007ff7`800de600=??
+Child-SP          RetAddr               Call Site
+00000000`005ffa10 00007ff7`7fba15ff     KERNELBASE!RaiseException+0x69
+00000000`005ffaf0 00007ff7`7fca33ab     cryostudio_crash_dump_test+0x15ff
+00000000`005ffd30 00007ff7`7fba10da     cryostudio_crash_dump_test+0x1033ab
+00000000`005ffe60 00007ff7`7fba1456     cryostudio_crash_dump_test+0x10da
+00000000`005fff00 00007ffb`18357034     cryostudio_crash_dump_test+0x1456
+00000000`005fff30 00007ffb`19e426a1     kernel32!BaseThreadInitThunk+0x14
+00000000`005fff60 00000000`00000000     ntdll!RtlUserThreadStart+0x21
+
+.  0  Id: 6a4c.2d34 Suspend: 0 Teb: 00000000`002e0000 Unfrozen
+Child-SP          RetAddr               Call Site
+00000000`005fb3f8 00000000`00000000     ntdll!NtGetContextThread+0x14
+
+   1  Id: 6a4c.bb4 Suspend: 0 Teb: 00000000`002e2000 Unfrozen
+Child-SP          RetAddr               Call Site
+00000000`00a6fc28 00007ffb`19e42e17     ntdll!ZwWaitForWorkViaWorkerFactory+0x14
+00000000`00a6fc30 00007ffb`18357034     ntdll!TpReleaseCleanupGroupMembers+0x747
+00000000`00a6ff30 00007ffb`19e426a1     kernel32!BaseThreadInitThunk+0x14
+00000000`00a6ff60 00000000`00000000     ntdll!RtlUserThreadStart+0x21
+
+   2  Id: 6a4c.1cac Suspend: 0 Teb: 00000000`002e4000 Unfrozen
+Child-SP          RetAddr               Call Site
+00000000`0142fc28 00007ffb`19e42e17     ntdll!ZwWaitForWorkViaWorkerFactory+0x14
+00000000`0142fc30 00007ffb`18357034     ntdll!TpReleaseCleanupGroupMembers+0x747
+00000000`0142ff30 00007ffb`19e426a1     kernel32!BaseThreadInitThunk+0x14
+00000000`0142ff60 00000000`00000000     ntdll!RtlUserThreadStart+0x21
+```
+
+The library-only dump, the lines that differ in kind:
+
+```text
+(38e0.1324): Unknown exception - code e0c1a10a (first/second chance not available)
+ntdll!NtGetContextThread+0x14:
+00007ffb`19e8eef4 c3              ret
+KERNELBASE!RaiseException+0x69:
+00007ffb`1776cd29 0f1f440000      nop     dword ptr [rax+rax]
+.  0  Id: 38e0.1324 Suspend: 0 Teb: 00000000`0030a000 Unfrozen
+Child-SP          RetAddr               Call Site
+00000000`005fb3f8 00000000`00000000     ntdll!NtGetContextThread+0x14
+```
+
+- Both dumps give the same frames: 7 for the exception context, 4 each for threads 1 and 2, and one for thread 0. The frames in the test executable show as offsets, such as `cryostudio_crash_dump_test+0x15ff`, without names.
+- Thread 0 shows a single frame under `~*k`, `ntdll!NtGetContextThread+0x14`, in the filtered dump and in the library-only dump alike. It is the thread of the exception: the exception line names `6a4c.2d34`, and so does the line of thread 0. Its full stack is what `.ecxr` and `k` show for the exception. The Windows session's `README.md` calls thread 0 "the dumping thread".
+- In the filtered dump the code bytes at the instruction pointer read as zero (`0000`), both at `ntdll!NtGetContextThread+0x14` and at `KERNELBASE!RaiseException+0x69`, where the library-only dump shows `c3` and `0f1f440000`. The app's filter sets memory outside the stacks to zero, and the frames do not change.
+
+**The handler's files** (`byhand.log`). The first listing of the filtered folder holds `crash-20261211-021510-27212.dmp` (32874 bytes) and `crash-20261211-021510-27212.txt` (818 bytes) and nothing else, so no `.dmp.tmp` and no `.dmp.part`. Its `minidump:` line ends `(written; filtered by the app: 497 stack words kept, 1058 non-zero stack words cleared, 621 other non-zero bytes cleared; 3 threads, 13 modules)`. Before the second child the folder also holds `crash-leftover.dmp.part`, `crash-leftover.dmp.tmp` and `crash-leftover.txt`, each of 0 bytes. After it, `crash-leftover.dmp.tmp` and `crash-leftover.dmp.part` are gone, `crash-leftover.txt` is still there, and there is one more pair, `crash-20261211-021527-3168.dmp` (32874 bytes) and `crash-20261211-021527-3168.txt` (816 bytes). The new `minidump:` line ends `(written; filtered by the app: 488 stack words kept, 1071 non-zero stack words cleared, 621 other non-zero bytes cleared; 3 threads, 13 modules)`.
+
+**The battery** (`ctest-battery.log`). The tests that "After wave 29" and "After wave 30" of the handoff name, and two more, all `Passed`: `gpu::plate_couple_parity` 19.28 s, `gpu::plate_couple_cheb_parity` 19.59 s, `gpu::window_lifecycle` 9.17 s, `cryostudio::e16_defaults` 136.05 s, `plate::adaptive_plate` 5.37 s, `cryostudio::help_docs` 0.13 s, `cryostudio::document_session` 5.45 s, `cryostudio::plate_panel_model` 0.92 s, `plate::singlephase_golden_test` 0.13 s, `cryostudio::plate_e2e_generator` 2.77 s, `cryostudio::plate_e2e_generator_mesh` 0.21 s, and `cryostudio::crash_dump` 0.19 s. The label lines:
+
+```text
+adaptive       = 138.61 sec*proc (10 tests)
+app            = 214.27 sec*proc (163 tests)
+coolprop       = 287.81 sec*proc (47 tests)
+coupled        =  99.75 sec*proc (10 tests)
+cpu            = 371.89 sec*proc (221 tests)
+cycle          =   0.03 sec*proc (1 test)
+determinism    =   0.14 sec*proc (5 tests)
+golden         =  14.11 sec*proc (5 tests)
+gpu            =  57.95 sec*proc (20 tests)
+plate          = 140.05 sec*proc (62 tests)
+props          =   0.20 sec*proc (2 tests)
+shader         =   0.29 sec*proc (30 tests)
+smoke          =   0.12 sec*proc (1 test)
+```
+
+**Who did what.**
+
+- The Windows session ran everything above on the i9-10900K, in the worktree `D:\thermetery-wt-e17-w31` (`configure.log`), wrote `README.md`, and pushed the branch. It first wrote that it would not start without the owner's words in its own chat, and asked its owner. It started, as it reports, on the owner's words there, which it read as covering the Linux session's request: "You need to work with the Spark, and you have my permission to send messages directly".
+- The Linux session's first push of `agent/e17/wave30` and `agent/e17/1a.11-crash-dump-own-filter`, on 2026-12-10, was refused by its own permission check before the command ran. It did not retry and asked the owner. On 2026-12-11 the owner set its goal, in full: "finish E19, commit as push as needed. You have my permission, so please don't stop and ask to push. You need to work with the Windows machine in conjunction". It then pushed `agent/e17/wave30` at `b88249c91c8b1c7f1f777a746939ecc8265b8279` and `agent/e17/1a.11-crash-dump-own-filter` at `61ec08e229e51ee4939f0f43348c3f4147daad2f` with plain pushes, read back with `git ls-remote`. No pull request, no CI. It told the Windows session, by a direct message, the commit and where the re-check is written, and suggested that it run it while its machine waited for E19 step W4. It gave it no permission.
+- The report came back by a direct message between the two sessions, not through the owner, with the name and commit of the evidence branch.
+- [F] fetched the evidence branch and read, itself: `ctest-crash-dump.log` whole, the summary and label lines of `ctest-battery.log`, the compiler identification in `configure.log`, the lines of `build.log` that contain "warning", the frame lines of `cdb.log`, and `byhand.log`. The agent that wrote this entry for [F] read the seven files whole and took every quoted line from them.
+
+**Not verified here.**
+
+- Only in the Windows session's message or its `README.md`, in no log: that `git merge-base --is-ancestor` for `c13d9a26` exited 0; that the worktree was new, detached and clean, with no stash; that the build folder did not exist before the configure, and the date of its `build.ninja`; the exit codes of the configure and of ninja, and the 324.2 s of the build; the machine (CPU downclocked, `NVIDIA TITAN RTX`, driver 621.24), CMake 4.3.2 and Ninja 1.13.2; that the logon session was the console session and Active before and after the battery, and the times of the battery; that no other build or battery ran on the machine; that the scratch dump of the first run was gone; that `_NT_SYMBOL_PATH` held only the build's folder and no symbol server was contacted; and that the app with PID 10160 was running before the re-check from the build folder of another worktree and was left alone.
+- Nobody on the Linux machine has checked the logs against the machine they came from.
+- What the result does not show (ruling 75 (d)): the registers of every thread stay in the dump, the floating-point and vector registers included, and whether they may is the owner's, not answered; a stack word that equals an address inside a module or a stack stays; the unfiltered bytes are in a temporary file while the handler runs; the close-to-rename window between two instances; the failure paths of the handler's file steps, which cannot be reached without a change to the code; a dump over 64 MiB; and the checks by hand and in a window under "After wave 29" and "After wave 30" of the handoff, which are still owed and are not part of this re-check.
+- The push of `preview/plate-lab-redesign` still waits for the owner (rulings 69 (c) and 70 (d)), and [F] asks the owner before it.
