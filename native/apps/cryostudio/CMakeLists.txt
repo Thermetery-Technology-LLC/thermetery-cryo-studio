@@ -67,6 +67,8 @@ add_executable(cryostudio
   ui/top_bar.cpp
   ui/export_menu_model.cpp
   ui/status_bar.cpp
+  ui/run_window_model.cpp   # E19 run window: texts, bar rules, tracker (ImGui-free)
+  ui/run_window.cpp         # E19 run window: the ImGui modal
   ui/results_view.cpp
   ui/run_history_panel.cpp
   ui/run_history_panel_model.cpp
@@ -785,6 +787,30 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::window_view_transition"
            COMMAND cryostudio_window_view_transition_test)
   set_tests_properties("cryostudio::window_view_transition" PROPERTIES LABELS "cpu;app")
+
+  # E19 run window (P5): the model's texts, bar rules and tracker (ImGui-free; needs only the
+  # SolveProgress struct of run_progress.hpp, whose header pulls cryo/conduction.hpp via cryo_plate),
+  # then the ImGui adapter in a headless context.
+  add_executable(cryostudio_run_window_model_test
+    tests/run_window_model_test.cpp
+    ui/run_window_model.cpp)
+  target_include_directories(cryostudio_run_window_model_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_run_window_model_test PRIVATE cryo_plate)
+  cryo_target_warnings(cryostudio_run_window_model_test)
+  cryo_fp_strict(cryostudio_run_window_model_test)
+  add_test(NAME "cryostudio::run_window_model" COMMAND cryostudio_run_window_model_test)
+  set_tests_properties("cryostudio::run_window_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_run_window_test
+    tests/run_window_test.cpp
+    ui/run_window.cpp
+    ui/run_window_model.cpp)
+  target_include_directories(cryostudio_run_window_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_run_window_test PRIVATE cryo_plate imgui)
+  cryo_target_warnings(cryostudio_run_window_test)
+  cryo_fp_strict(cryostudio_run_window_test)
+  add_test(NAME "cryostudio::run_window" COMMAND cryostudio_run_window_test)
+  set_tests_properties("cryostudio::run_window" PROPERTIES LABELS "cpu;app")
 
   add_executable(cryostudio_window_frame_renderer_test
     tests/window_frame_renderer_test.cpp)

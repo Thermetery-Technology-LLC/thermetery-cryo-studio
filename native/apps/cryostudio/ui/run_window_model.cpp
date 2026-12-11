@@ -1,0 +1,192 @@
+// ============================================================================================
+// ui/run_window_model.cpp — see run_window_model.hpp.
+// ============================================================================================
+#include "ui/run_window_model.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+namespace cryostudio::ui {
+
+namespace {
+
+// A UTF-8 middle dot is written as \xC2\xB7 and always followed by a space in the formats below,
+// so the hex escape cannot swallow a following hex digit.
+constexpr const char* kCancelling = "Cancelling\xE2\x80\xA6";
+
+std::string upperFirst(std::string text) {
+  if (!text.empty() && text[0] >= 'a' && text[0] <= 'z') {
+    text[0] = static_cast<char>(text[0] - 'a' + 'A');
+  }
+  return text;
+}
+
+const char* titleOf(RunWindowKind kind) {
+  switch (kind) {
+    case RunWindowKind::None: return "";
+    case RunWindowKind::Plate: return "Solving plate";
+    case RunWindowKind::Prepare: return "Preparing plate";
+    case RunWindowKind::Loop: return "Solving loop";
+    case RunWindowKind::Transient: return "Transient march";
+    case RunWindowKind::Sweep: return "Sweep";
+  }
+  return "";
+}
+
+std::string cancelLabelOf(const RunWindowFacts& facts) {
+  switch (facts.kind) {
+    case RunWindowKind::None: return "";
+    case RunWindowKind::Plate:
+    case RunWindowKind::Prepare: return "Cancel plate";
+    case RunWindowKind::Loop: return "Cancel loop";
+    case RunWindowKind::Transient: return "Cancel march";
+    case RunWindowKind::Sweep:
+      return facts.sweepCancelLabel.empty() ? std::string("Cancel sweep") : facts.sweepCancelLabel;
+  }
+  return "";
+}
+
+/// floor(100 x) as a whole percent. The 1e-9 keeps 0.29 (100 * 0.29 is 28.999999999999996 in
+/// binary) at 29.
+int wholePercent(double x) { return static_cast<int>(std::floor(100.0 * x + 1e-9)); }
+
+/// A value in [0, kRunWindowMaxShownFraction]; NaN reads as 0.
+double shownFraction(double value) {
+  if (!std::isfinite(value)) return 0.0;
+  return std::min(std::max(value, 0.0), kRunWindowMaxShownFraction);
+}
+
+std::string percentOverlay(double shown) {
+  char buf[32];
+  std::snprintf(buf, sizeof buf, "%d%%", wholePercent(shown));
+  return buf;
+}
+
+}  // namespace
+
+RunWindowKind liveRunKind(bool plateRunning, bool preparing, bool activeIsLoop, bool sweepActive,
+                          bool transientRunning) noexcept {
+  if (plateRunning && preparing) return RunWindowKind::Prepare;
+  if (plateRunning && activeIsLoop) return RunWindowKind::Loop;
+  if (plateRunning) return RunWindowKind::Plate;
+  if (sweepActive) return RunWindowKind::Sweep;
+  if (transientRunning) return RunWindowKind::Transient;
+  return RunWindowKind::None;
+}
+
+RunWindowView runWindowView(const RunWindowFacts& facts) {
+  RunWindowView view;
+  view.title = titleOf(facts.kind);
+  view.cancelLabel = cancelLabelOf(facts);
+  if (facts.kind == RunWindowKind::None) {
+    view.cancelEnabled = false;
+    return view;
+  }
+  if (facts.cancelling) {
+    view.cancelLabel = kCancelling;
+    view.cancelEnabled = false;
+  }
+
+  // Stage line.
+  if (facts.kind == RunWindowKind::Sweep) {
+    view.stage = facts.sweepHeadline.empty() ? std::string("Starting") : facts.sweepHeadline;
+  } else {
+    view.stage = facts.note.empty() ? std::string("Starting") : upperFirst(facts.note);
+  }
+
+  // Bar and overlay.
+  switch (facts.kind) {
+    case RunWindowKind::None: break;
+    case RunWindowKind::Plate:
+    case RunWindowKind::Prepare:
+    case RunWindowKind::Loop:
+      // The solve in progress, from its first report on. A run with several solves names the
+      // solve and starts again with each one; no report, no bar.
+      if (facts.solve.has_value()) {
+        const double shown = shownFraction(facts.solve->fraction);
+        view.fraction = static_cast<float>(shown);
+        if (facts.solve->singleSolve) {
+          view.overlay = percentOverlay(shown);
+        } else {
+          char buf[64];
+          std::snprintf(buf, sizeof buf, "Solve %lld \xC2\xB7 %d%%",
+                        static_cast<long long>(facts.solve->solveIndex), wholePercent(shown));
+          view.overlay = buf;
+        }
+      }
+      break;
+    case RunWindowKind::Transient:
+      if (facts.pct.has_value() && std::isfinite(*facts.pct)) {
+        const double shown = shownFraction(*facts.pct / 100.0);
+        view.fraction = static_cast<float>(shown);
+        view.overlay = percentOverlay(shown);
+      }
+      break;
+    case RunWindowKind::Sweep:
+      if (facts.total > 0) {
+        const std::size_t settled = std::min(facts.settled, facts.total);
+        view.fraction = static_cast<float>(static_cast<double>(settled) /
+                                           static_cast<double>(facts.total));
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "%zu of %zu", settled, facts.total);
+        view.overlay = buf;
+      }
+      break;
+  }
+
+  // Detail line: the solve in progress, as measured.
+  if (facts.solve.has_value() && std::isfinite(facts.solve->residual)) {
+    char buf[128];
+    std::snprintf(buf, sizeof buf, "Iteration %lld \xC2\xB7 residual %.1e \xC2\xB7 target %.0e",
+                  static_cast<long long>(facts.solve->iteration), facts.solve->residual,
+                  facts.solve->tolerance);
+    view.detail = buf;
+  }
+  return view;
+}
+
+std::string runCancelledNotice(RunWindowKind kind) {
+  return kind == RunWindowKind::Sweep ? "Sweep cancelled." : "Run cancelled.";
+}
+
+void RunWindowTracker::cancelDispatched(RunWindowKind kind, bool waitForStop) {
+  if (kind == RunWindowKind::None) return;
+  cancelling_ = true;
+  cancelKind_ = kind;
+  waitForStop_ = waitForStop;
+}
+
+RunTrackOutput RunWindowTracker::step(const RunTrackInput& in) {
+  RunTrackOutput out;
+  if (cancelling_) {
+    const bool stopped = waitForStop_ ? !in.stoppingLive : in.live != cancelKind_;
+    if (!stopped) {
+      out.kind = cancelKind_;
+      out.visible = true;
+      out.cancelling = true;
+      return out;
+    }
+    out.notice = runCancelledNotice(cancelKind_);
+    cancelling_ = false;
+    waitForStop_ = false;
+    cancelKind_ = RunWindowKind::None;
+    // Whatever is live now is a run the window has not shown: its delay starts here.
+    tracking_ = in.live != RunWindowKind::None;
+    since_ = in.now;
+    return out;
+  }
+  if (in.live == RunWindowKind::None) {
+    tracking_ = false;
+    return out;
+  }
+  if (!tracking_) {
+    tracking_ = true;
+    since_ = in.now;
+  }
+  out.kind = in.live;
+  out.visible = in.now - since_ >= kRunWindowOpeningDelayS;
+  return out;
+}
+
+}  // namespace cryostudio::ui
