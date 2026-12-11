@@ -1133,6 +1133,13 @@ int main() {
                 !saturated.capLine.has_value(),
             "E19 no-cap: a saturated projection gets the structural-limit line and no cap line: " +
                 saturated.limitLine.value_or("(none)") + " | " + saturated.projection);
+      // Lead ruling 21: past the structural limit the memory figure is a saturated number, so the
+      // projection carries no memory clause (the line under the limit keeps it, pinned above).
+      check(saturated.projection ==
+                "At 0.4 mm: grid \xE2\x89\x88 2,147.48 M cells, \xE2\x89\x88 2,147.48 M solid "
+                "unknowns.",
+            "E19 ruling 21: a saturated projection drops the memory clause: " +
+                saturated.projection);
     }
     check(clean.applyLabel == "Use 0.4 mm" && clean.applyVoxelSize == 4e-4,
           "E14 D-E14-24: 0.4 mm reads as a round number (2 significant figures)");

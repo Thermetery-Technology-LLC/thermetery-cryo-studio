@@ -1069,16 +1069,22 @@ VoxelAdvisorCard voxelAdvisorCard(const cryo::app::PlateLabState& plate,
   card.question = "The voxel size may be too coarse for this setup " + kAdvisoryEmDash +
                   " adjust it to the smallest size recommended by the current data, " + rd + "?";
   card.detail = rec.reason;
+  // E19 no-cap: a projection the advisor saturated is past the structural ceiling, the one limit
+  // that remains without a key. Its memory figure is then a saturated number, so the projection
+  // drops the memory clause and the limit line speaks instead (lead ruling 21).
+  const bool pastLimit = rec.projectedTotalCells > cryo::plate::MAX_STRUCTURAL_CELLS ||
+                         rec.projectedSolidCells > cryo::plate::MAX_STRUCTURAL_CELLS;
   card.projection = "At " + rd + ": grid " + kAlmostEqual + " " +
-                    formatGridCells(static_cast<double>(rec.projectedTotalCells)) + " cells, about " +
-                    formatRunMemory(rec.projectedTotalCells, rec.projectedSolidCells) +
-                    " of memory, " + kAlmostEqual + " " +
+                    formatGridCells(static_cast<double>(rec.projectedTotalCells)) + " cells, " +
+                    (pastLimit ? std::string()
+                               : "about " +
+                                     formatRunMemory(rec.projectedTotalCells,
+                                                     rec.projectedSolidCells) +
+                                     " of memory, ") +
+                    kAlmostEqual + " " +
                     formatGridCells(static_cast<double>(rec.projectedSolidCells)) +
                     " solid unknowns.";
-  // E19 no-cap: a projection the advisor saturated is past the structural ceiling, the one limit
-  // that remains without a key.
-  if (rec.projectedTotalCells > cryo::plate::MAX_STRUCTURAL_CELLS ||
-      rec.projectedSolidCells > cryo::plate::MAX_STRUCTURAL_CELLS)
+  if (pastLimit)
     card.limitLine = "That grid is past the solver's " + cellCount(cryo::plate::MAX_STRUCTURAL_CELLS) +
                      "-cell limit.";
 
