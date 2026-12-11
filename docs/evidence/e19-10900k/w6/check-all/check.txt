@@ -1,0 +1,279 @@
+== v1 writer and reductions
+PASS v1 fmt -> "0.1" (want "0.1"), non-finite flag clear
+PASS v1 fmt -> "-0" (want "-0"), non-finite flag clear
+PASS v1 fmt -> "1e-300" (want "1e-300"), non-finite flag clear
+PASS v1 fmt -> "1" (want "1"), non-finite flag clear
+PASS v1 fmt -> "-2.5" (want "-2.5"), non-finite flag clear
+PASS v1 fmt -> "null" (want "null"), non-finite flag set
+PASS v1 fmt -> "null" (want "null"), non-finite flag set
+PASS v1 fmt -> "null" (want "null"), non-finite flag set
+PASS v1 fmt int64
+PASS v1 JsonWriter layout (one key per line, two-space indent, inline arrays, final LF)
+PASS v1 n=0 dot(a,a)=0x0000000000000000 dot(a,b)=0x0000000000000000 sum(a)=0x0000000000000000 maxAbs(a)=0x0000000000000000 identical at widths 1,3,8,20
+PASS v1 n=1 dot(a,a)=0x3fd0000000000000 dot(a,b)=0x3fd0000000000000 sum(a)=0xbfe0000000000000 maxAbs(a)=0x3fe0000000000000 identical at widths 1,3,8,20
+PASS v1 n=255 dot(a,a)=0x40346613dca12e1e dot(a,b)=0xbfc1158ee6a56874 sum(a)=0xc029449e59bb61a8 maxAbs(a)=0x3fe0000000000000 identical at widths 1,3,8,20
+PASS v1 n=256 dot(a,a)=0x40346a542e78a3e7 dot(a,b)=0xbfc867ab4f25464a sum(a)=0xc02902a3a0fd5c60 maxAbs(a)=0x3fe0000000000000 identical at widths 1,3,8,20
+PASS v1 n=257 dot(a,a)=0x40346f4998fd9418 dot(a,b)=0xbfcee904b705b91e sum(a)=0xc028bb61a6449e5b maxAbs(a)=0x3fe0000000000000 identical at widths 1,3,8,20
+PASS v1 n=1000003 dot(a,a)=0x40f4598b89974000 dot(a,b)=0x403c8469360f0146 sum(a)=0xc0b42d03f5717c16 maxAbs(a)=0x3fe0000000000000 identical at widths 1,3,8,20
+PASS v1 dotFixed equals the serial 256-block model, bits 0x40f4598b89974000
+PASS v1 maxAbs propagates NaN
+== geom plan 2.2 counts, 2.3 ports, Robin order
+PASS geom par cpm 2 grid 160x120x20 total 384000 solid 312320 fluid 71680 interior 71168/62720/62720 wetted 36864 inflow 512 outflow 512 (plan 2.2 table)
+PASS geom par cpm 2 wallFace set 36864 = wetted, cap wetted 1024 = port faces
+PASS geom par cpm 2 port faces as plan 2.3 item 5
+PASS geom par cpm 2 Robin order grouped by channel
+PASS geom par cpm 3 grid 240x180x30 total 1296000 solid 1054080 fluid 241920 interior 240768/221760/221760 wetted 82944 inflow 1152 outflow 1152 (plan 2.2 table)
+PASS geom par cpm 3 wallFace set 82944 = wetted, cap wetted 2304 = port faces
+PASS geom par cpm 3 port faces as plan 2.3 item 5
+PASS geom par cpm 3 Robin order grouped by channel
+PASS geom par cpm 4 grid 320x240x40 total 3072000 solid 2498560 fluid 573440 interior 571392/537600/537600 wetted 147456 inflow 2048 outflow 2048 (plan 2.2 table)
+PASS geom par cpm 4 wallFace set 147456 = wetted, cap wetted 4096 = port faces
+PASS geom par cpm 4 port faces as plan 2.3 item 5
+PASS geom par cpm 4 Robin order grouped by channel
+PASS geom serp cpm 2 grid 160x120x20 total 384000 solid 310528 fluid 73472 interior 72736/64960/64288 wetted 36864 inflow 64 outflow 64 (plan 2.2 table)
+PASS geom serp cpm 2 wallFace set 36864 = wetted, cap wetted 128 = port faces
+PASS geom serp cpm 2 port faces as plan 2.3 item 5
+PASS geom serp cpm 2 Robin order = collectBoundaryFaces order
+PASS geom serp cpm 3 grid 240x180x30 total 1296000 solid 1048032 fluid 247968 interior 246312/228816/227304 wetted 82944 inflow 144 outflow 144 (plan 2.2 table)
+PASS geom serp cpm 3 wallFace set 82944 = wetted, cap wetted 288 = port faces
+PASS geom serp cpm 3 port faces as plan 2.3 item 5
+PASS geom serp cpm 3 Robin order = collectBoundaryFaces order
+PASS geom serp cpm 4 grid 320x240x40 total 3072000 solid 2484224 fluid 587776 interior 584832/553728/551040 wetted 147456 inflow 256 outflow 256 (plan 2.2 table)
+PASS geom serp cpm 4 wallFace set 147456 = wetted, cap wetted 512 = port faces
+PASS geom serp cpm 4 port faces as plan 2.3 item 5
+PASS geom serp cpm 4 Robin order = collectBoundaryFaces order
+PASS geom bore cpm 2 grid 160x36x20 total 115200 solid 106240 fluid 8960 interior 8896/7840/7840 wetted 4608 inflow 64 outflow 64 (plan 2.2 table)
+PASS geom bore cpm 2 wallFace set 4608 = wetted, cap wetted 128 = port faces
+PASS geom bore cpm 2 port faces as plan 2.3 item 5
+PASS geom bore cpm 2 Robin order = collectBoundaryFaces order
+PASS geom bore cpm 3 grid 240x54x30 total 388800 solid 358560 fluid 30240 interior 30096/27720/27720 wetted 10368 inflow 144 outflow 144 (plan 2.2 table)
+PASS geom bore cpm 3 wallFace set 10368 = wetted, cap wetted 288 = port faces
+PASS geom bore cpm 3 port faces as plan 2.3 item 5
+PASS geom bore cpm 3 Robin order = collectBoundaryFaces order
+PASS geom bore cpm 4 grid 320x72x40 total 921600 solid 849920 fluid 71680 interior 71424/67200/67200 wetted 18432 inflow 256 outflow 256 (plan 2.2 table)
+PASS geom bore cpm 4 wallFace set 18432 = wetted, cap wetted 512 = port faces
+PASS geom bore cpm 4 port faces as plan 2.3 item 5
+PASS geom bore cpm 4 Robin order = collectBoundaryFaces order
+== mac face spaces (plan 2.4)
+PASS mac par cpm 2 Interior faces 71168/62720/62720 (plan 2.2 table)
+PASS mac par cpm 2 x-axis inflow 512 outflow 512, none on y and z
+PASS mac par cpm 2 structure (two fluid sides, six entries per cell, round trip)
+PASS mac par cpm 3 Interior faces 240768/221760/221760 (plan 2.2 table)
+PASS mac par cpm 3 x-axis inflow 1152 outflow 1152, none on y and z
+PASS mac par cpm 3 structure (two fluid sides, six entries per cell, round trip)
+PASS mac par cpm 4 Interior faces 571392/537600/537600 (plan 2.2 table)
+PASS mac par cpm 4 x-axis inflow 2048 outflow 2048, none on y and z
+PASS mac par cpm 4 structure (two fluid sides, six entries per cell, round trip)
+PASS mac serp cpm 2 Interior faces 72736/64960/64288 (plan 2.2 table)
+PASS mac serp cpm 2 x-axis inflow 64 outflow 64, none on y and z
+PASS mac serp cpm 2 structure (two fluid sides, six entries per cell, round trip)
+PASS mac serp cpm 3 Interior faces 246312/228816/227304 (plan 2.2 table)
+PASS mac serp cpm 3 x-axis inflow 144 outflow 144, none on y and z
+PASS mac serp cpm 3 structure (two fluid sides, six entries per cell, round trip)
+PASS mac serp cpm 4 Interior faces 584832/553728/551040 (plan 2.2 table)
+PASS mac serp cpm 4 x-axis inflow 256 outflow 256, none on y and z
+PASS mac serp cpm 4 structure (two fluid sides, six entries per cell, round trip)
+PASS mac bore cpm 2 Interior faces 8896/7840/7840 (plan 2.2 table)
+PASS mac bore cpm 2 x-axis inflow 64 outflow 64, none on y and z
+PASS mac bore cpm 2 structure (two fluid sides, six entries per cell, round trip)
+PASS mac bore cpm 3 Interior faces 30096/27720/27720 (plan 2.2 table)
+PASS mac bore cpm 3 x-axis inflow 144 outflow 144, none on y and z
+PASS mac bore cpm 3 structure (two fluid sides, six entries per cell, round trip)
+PASS mac bore cpm 4 Interior faces 71424/67200/67200 (plan 2.2 table)
+PASS mac bore cpm 4 x-axis inflow 256 outflow 256, none on y and z
+PASS mac bore cpm 4 structure (two fluid sides, six entries per cell, round trip)
+PASS mac verifier rejects two corrupted tables (round trip face -> lo cell -> face fails on axis 0; Interior face sides are not +a neighbours on axis 1)
+== v2 BiCGStab (plan 2.8)
+PASS v2(a) identity: converged, iterations 1, breakdownRestarts 0, residualRestarts 0, trueRelRes 0
+PASS v2(b) breakdown: breakdown, iterations 2, breakdownRestarts 1, residualRestarts 0, trueRelRes 1
+PASS v2(b') forced miss: stagnated, iterations 3, breakdownRestarts 0, residualRestarts 2, trueRelRes 0.20812673833562792
+PASS v2(c) 10x7x5 upwind box: converged, iterations 25, breakdownRestarts 0, residualRestarts 0, trueRelRes 8.243283703890407e-13, |x-x*|/|x*| = 1.9172403128699256e-12 (<= 1e-9)
+PASS v2(d) widths 1 and 8: x memcmp equal, iterations 25 and 25
+PASS v2 b = 0 gives x = 0: converged, iterations 0, breakdownRestarts 0, residualRestarts 0, trueRelRes 0
+== v3 Poisson operator identity (bore cpm 2)
+PASS v3 wrapper vs hand operator: ok true, PCG iterations 347, relRes 6.997574704987148e-14, |phi-phi*|/|phi*| = 8.76804887319694e-14 (<= 1e-8)
+PASS v3 warm start from the solution: PCG iterations 0, |phi-phi*|/|phi*| = 8.76804887319694e-14
+== v4 Poisson manufactured solution (bore cpm [2, 3, 4])
+PASS v4 cpm 2 (8960 fluid cells): PCG iterations 81, relRes 9.926939283812873e-14, eInf 0.012452497988554967, e2 0.004576889655812883
+PASS v4 cpm 3 (30240 fluid cells): PCG iterations 125, relRes 8.442797995066479e-14, eInf 0.005631211107229195, e2 0.002025455566728352
+PASS v4 cpm 4 (71680 fluid cells): PCG iterations 168, relRes 8.790926428106317e-14, eInf 0.0031867223259242072, e2 0.0011376103474805583
+PASS v4 order p2 (8,12) = 2.0105922561269085 (1.8 to 2.2)
+INFO v4 order pInf (8,12) = 1.9572503103519288 (reported; expected >= 1.8)
+PASS v4 order p2 (12,16) = 2.005216264092369 (1.8 to 2.2)
+INFO v4 order pInf (12,16) = 1.9790306235118094 (reported; expected >= 1.8)
+== v4 mean-mode field (1 + cos cos) sin (added after the B0-B10 review)
+PASS v4 mean-mode cpm 2 (8960 fluid cells): PCG iterations 308, relRes 9.120198442839105e-14, eInf 0.012462988540332232, e2 0.004576895667268066
+PASS v4 mean-mode cpm 3 (30240 fluid cells): PCG iterations 468, relRes 7.513767652826154e-14, eInf 0.005635873596023355, e2 0.0020254582499631495
+PASS v4 mean-mode cpm 4 (71680 fluid cells): PCG iterations 629, relRes 9.71355111135934e-14, eInf 0.003189344982426956, e2 0.0011376118590650263
+PASS v4 mean-mode order p2 (8,12) = 2.0105922282098323 (1.8 to 2.2)
+INFO v4 mean-mode order pInf (8,12) = 1.9572859751744867 (reported; expected >= 1.8)
+PASS v4 mean-mode order p2 (12,16) = 2.0052162502563555 (1.8 to 2.2)
+INFO v4 mean-mode order pInf (12,16) = 1.9790479118961852 (reported; expected >= 1.8)
+== v4-lite Poisson manufactured solution (bore cpm [2, 3])
+PASS v4-lite cpm 2 (8960 fluid cells): PCG iterations 81, relRes 9.926939283812873e-14, eInf 0.012452497988554967, e2 0.004576889655812883
+PASS v4-lite cpm 3 (30240 fluid cells): PCG iterations 125, relRes 8.442797995066479e-14, eInf 0.005631211107229195, e2 0.002025455566728352
+PASS v4-lite order p2 (8,12) = 2.0105922561269085 (1.8 to 2.2)
+INFO v4-lite order pInf (8,12) = 1.9572503103519288 (reported; expected >= 1.8)
+== v4-lite mean-mode field (1 + cos cos) sin (added after the B0-B10 review)
+PASS v4-lite mean-mode cpm 2 (8960 fluid cells): PCG iterations 308, relRes 9.120198442839105e-14, eInf 0.012462988540332232, e2 0.004576895667268066
+PASS v4-lite mean-mode cpm 3 (30240 fluid cells): PCG iterations 468, relRes 7.513767652826154e-14, eInf 0.005635873596023355, e2 0.0020254582499631495
+PASS v4-lite mean-mode order p2 (8,12) = 2.0105922282098323 (1.8 to 2.2)
+INFO v4-lite mean-mode order pInf (8,12) = 1.9572859751744867 (reported; expected >= 1.8)
+== v5 energy operator, manufactured solution (4 x 4 x 16 mm box, dx 0.5, 0.25, 0.125 mm)
+PASS v5 upwind dx 1/2 mm: sweeps 1, BiCGStab iterations 38, BiCGStab failures 0, last change 0.9573902514206075, L1 0.008394459699391756, L2 0.011564391980655668, Linf 0.03299032304539404
+PASS v5 upwind dx 1/4 mm: sweeps 1, BiCGStab iterations 90, BiCGStab failures 0, last change 0.9890438358406054, L1 0.00433341168222255, L2 0.0060283701383965094, Linf 0.017730942539506772
+PASS v5 upwind dx 1/8 mm: sweeps 1, BiCGStab iterations 265, BiCGStab failures 0, last change 0.9971853022349104, L1 0.0022056336888128442, L2 0.0030783201149304383, Linf 0.009127034859505057
+PASS v5 upwind order L1 (1/2,1/4 mm) = 0.9539341687445179 (0.8 to 1.2)
+PASS v5 upwind order L2 (1/2,1/4 mm) = 0.9398495102034871 (0.8 to 1.2)
+INFO v5 upwind order Linf (1/2,1/4 mm) = 0.8957736761229401 (reported)
+PASS v5 upwind order L1 (1/4,1/8 mm) = 0.9743100935209599 (0.8 to 1.2)
+PASS v5 upwind order L2 (1/4,1/8 mm) = 0.96962473476376 (0.8 to 1.2)
+INFO v5 upwind order Linf (1/4,1/8 mm) = 0.9580510822294738 (reported)
+PASS v5 upwind frames dx 1/2 mm (solves ok): +x L1 0.008394459699454872; -x L1 0.008394459699463976, +y L1 0.008394459699465477, -y L1 0.008394459699460129, +z L1 0.008394459699453261, -z L1 0.008394459699456291; max relative difference of L1, L2, Linf to +x 1.2632117574185031e-12 (<= 1e-8)
+PASS v5 upwind frames dx 1/4 mm (solves ok): +x L1 0.004333411682264856; -x L1 0.00433341168226577, +y L1 0.0043334116822750434, -y L1 0.004333411682277046, +z L1 0.00433341168227837, -z L1 0.004333411682264316; max relative difference of L1, L2, Linf to +x 8.454570377125492e-12 (<= 1e-8)
+PASS v5 upwind frames dx 1/8 mm (solves ok): +x L1 0.002205633688750857; -x L1 0.002205633688747049, +y L1 0.002205633688752554, -y L1 0.002205633688745278, +z L1 0.0022056336887454745, -z L1 0.0022056336887537123; max relative difference of L1, L2, Linf to +x 2.529421117003494e-12 (<= 1e-8)
+PASS v5 vanleer dx 1/2 mm: sweeps 21, BiCGStab iterations 569, BiCGStab failures 0, last change 9.108491738629709e-11, L1 0.0007436337649857378, L2 0.001027848177146829, Linf 0.0030661870919845846
+PASS v5 vanleer dx 1/4 mm: sweeps 18, BiCGStab iterations 1140, BiCGStab failures 0, last change 8.815448371279899e-11, L1 0.00017896511903756353, L2 0.0002508153726550654, Linf 0.0008167239477717692
+PASS v5 vanleer dx 1/8 mm: sweeps 15, BiCGStab iterations 2291, BiCGStab failures 0, last change 6.278211284183044e-11, L1 4.354064916449781e-05, L2 6.143982468001902e-05, Linf 0.00020942576416060898
+PASS v5 vanleer order L1 (1/2,1/4 mm) = 2.054913849586304 (1.8 to 2.2)
+PASS v5 vanleer order L2 (1/2,1/4 mm) = 2.034929500845902 (1.8 to 2.2)
+INFO v5 vanleer order Linf (1/2,1/4 mm) = 1.9085252939831439 (reported)
+PASS v5 vanleer order L1 (1/4,1/8 mm) = 2.0392436057968375 (1.8 to 2.2)
+PASS v5 vanleer order L2 (1/4,1/8 mm) = 2.0293797702558587 (1.8 to 2.2)
+INFO v5 vanleer order Linf (1/4,1/8 mm) = 1.963409592975757 (reported)
+PASS v5 vanleer frames dx 1/2 mm (solves ok): +x L1 0.0007436337653443073; -x L1 0.0007436337653443058, +y L1 0.0007436337653443086, -y L1 0.0007436337653443103, +z L1 0.000743633765344308, -z L1 0.0007436337653443116; max relative difference of L1, L2, Linf to +x 1.4477308241112041e-13 (<= 1e-8)
+PASS v5 vanleer frames dx 1/4 mm (solves ok): +x L1 0.00017896511914423254; -x L1 0.00017896511914412128, +y L1 0.00017896511914519136, -y L1 0.00017896511914503892, +z L1 0.00017896511914568204, -z L1 0.0001789651191452205; max relative difference of L1, L2, Linf to +x 8.099299009245442e-12 (<= 1e-8)
+PASS v5 vanleer frames dx 1/8 mm (solves ok): +x L1 4.3540649214291274e-05; -x L1 4.354064921485358e-05, +y L1 4.354064921542013e-05, -y L1 4.3540649215024594e-05, +z L1 4.354064922299697e-05, -z L1 4.354064921882855e-05; max relative difference of L1, L2, Linf to +x 4.6280113075169993e-10 (<= 1e-8)
+== v12 momentum convection operator, manufactured solution (4 x 4 x 16 mm box, dx 0.5, 0.25, 0.125 mm)
+PASS v12 upwind dx 1/2 mm: sweeps 1, BiCGStab iterations 82, failures 0; u L1 0.03682537825358194 L2 0.04719956129736104 Linf 0.13104363683322506; v L1 0.01838271142859558 L2 0.02327341066214376 Linf 0.06564889983421869
+PASS v12 upwind dx 1/4 mm: sweeps 1, BiCGStab iterations 181, failures 0; u L1 0.019958480936960975 L2 0.025985180089965556 Linf 0.07294607102798767; v L1 0.01012859782488721 L2 0.013067019804963829 Linf 0.03674331800700606
+PASS v12 upwind dx 1/8 mm: sweeps 1, BiCGStab iterations 402, failures 0; u L1 0.01053605541872836 L2 0.013808978456324523 Linf 0.039010684159322295; v L1 0.0053577565146206785 L2 0.006982682787064223 Linf 0.020081443784427278
+PASS v12 upwind u order L1 (1/2,1/4 mm) = 0.883698424378725 (0.8 to 1.2)
+PASS v12 upwind u order L2 (1/2,1/4 mm) = 0.8610843927069105 (0.8 to 1.2)
+INFO v12 upwind u order Linf (1/2,1/4 mm) = 0.8451451216508903 (reported)
+PASS v12 upwind u order L1 (1/4,1/8 mm) = 0.9216670804910471 (0.8 to 1.2)
+PASS v12 upwind u order L2 (1/4,1/8 mm) = 0.9120824600016898 (0.8 to 1.2)
+INFO v12 upwind u order Linf (1/4,1/8 mm) = 0.9029609745717455 (reported)
+PASS v12 upwind v order L1 (1/2,1/4 mm) = 0.859915112920952 (0.8 to 1.2)
+PASS v12 upwind v order L2 (1/2,1/4 mm) = 0.8327525065016599 (0.8 to 1.2)
+INFO v12 upwind v order Linf (1/2,1/4 mm) = 0.8372889231175629 (reported)
+PASS v12 upwind v order L1 (1/4,1/8 mm) = 0.9187335413130692 (0.8 to 1.2)
+PASS v12 upwind v order L2 (1/4,1/8 mm) = 0.9040768033853321 (0.8 to 1.2)
+INFO v12 upwind v order Linf (1/4,1/8 mm) = 0.8716189133839458 (reported)
+PASS v12 vanleer dx 1/2 mm: sweeps 25, BiCGStab iterations 1365, failures 0; u L1 0.006370212147695258 L2 0.008398735722368055 Linf 0.029092614028293218; v L1 0.002611700870338212 L2 0.004088916956828133 Linf 0.018557579951678504
+PASS v12 vanleer dx 1/4 mm: sweeps 26, BiCGStab iterations 2279, failures 0; u L1 0.0015873276161742418 L2 0.0021177583611566796 Linf 0.006768865287410164; v L1 0.0005814711097943284 L2 0.0008426729387362948 Linf 0.004210836584966349
+PASS v12 vanleer dx 1/8 mm: sweeps 18, BiCGStab iterations 3639, failures 0; u L1 0.000509189075406279 L2 0.0006627797407238927 Linf 0.0020183286507582388; v L1 0.0001445805466862882 L2 0.00019665386639306927 Linf 0.0005626404834740695
+PASS v12 vanleer u order L1 (1/2,1/4 mm) = 2.0047414958044705 (1.8 to 2.2)
+PASS v12 vanleer u order L2 (1/2,1/4 mm) = 1.9876341871764622 (1.8 to 2.2)
+INFO v12 vanleer u order Linf (1/2,1/4 mm) = 2.1036670211891026 (reported)
+FAIL v12 vanleer u order L1 (1/4,1/8 mm) = 1.640326551842031 (1.8 to 2.2)
+FAIL v12 vanleer u order L2 (1/4,1/8 mm) = 1.6759365761400862 (1.8 to 2.2)
+INFO v12 vanleer u order Linf (1/4,1/8 mm) = 1.7457528928205261 (reported)
+PASS v12 vanleer v order L1 (1/2,1/4 mm) = 2.167210249345818 (1.8 to 2.2)
+FAIL v12 vanleer v order L2 (1/2,1/4 mm) = 2.2786740620822137 (1.8 to 2.2)
+INFO v12 vanleer v order Linf (1/2,1/4 mm) = 2.1398297911298805 (reported)
+PASS v12 vanleer v order L1 (1/4,1/8 mm) = 2.007834062920905 (1.8 to 2.2)
+PASS v12 vanleer v order L2 (1/4,1/8 mm) = 2.0993142445440163 (1.8 to 2.2)
+INFO v12 vanleer v order Linf (1/4,1/8 mm) = 2.903821620948133 (reported)
+== mom momentum assembly on the plates (B7): M-matrix rows on the step-0 field, zero field
+INFO mom serp cpm 2 side kinds: Unknown 1105968, Known 37024, GhostWall 68624, InflowPlane 112, Fold 176
+PASS mom serp cpm 2 SP3 step 0: Poisson ok true, cold PCG iterations 1989, relRes 8.456512081731513e-11, max |div| / mdot_b 5.329061844583372e-13
+PASS mom serp cpm 2 SP3 step-0 field, dtau 0.026576 s (cfl 10): rows 201984, interior violations 0, outflowBackflow 0, min (a_P - sum a_nb) / a_P 0.034251989726278596
+INFO mom serp cpm 2 SP3 raw start field (no step 0), dtau 0.026576 s: rows 201984, interior violations 64, outflowBackflow 0, min (a_P - sum a_nb) / a_P -2.5863852679495136
+PASS mom serp cpm 2 SP3 step-0 field, dtau 1.700864 s (cfl 640): rows 201984, interior violations 0, outflowBackflow 0, min (a_P - sum a_nb) / a_P 0.000553861785600462
+INFO mom serp cpm 2 SP3 raw start field (no step 0), dtau 1.700864 s: rows 201984, interior violations 64, outflowBackflow 0, min (a_P - sum a_nb) / a_P -8.866076113734806
+PASS mom serp cpm 2 SP3 step-0 field, dtau 0.056014988290398124 s (visc 0.003): rows 201984, interior violations 0, outflowBackflow 0, min (a_P - sum a_nb) / a_P 0.01654856225811457
+INFO mom serp cpm 2 SP3 raw start field (no step 0), dtau 0.056014988290398124 s: rows 201984, interior violations 64, outflowBackflow 0, min (a_P - sum a_nb) / a_P -4.432454315140647
+PASS mom serp cpm 2 SP3 step-0 field, dtau 1.8671662763466044 s (visc 0.1): rows 201984, interior violations 0, outflowBackflow 0, min (a_P - sum a_nb) / a_P 0.0005045560524168925
+INFO mom serp cpm 2 SP3 raw start field (no step 0), dtau 1.8671662763466044 s: rows 201984, interior violations 64, outflowBackflow 0, min (a_P - sum a_nb) / a_P -8.890559802185
+INFO mom serp cpm 2 SP3 rMom(0) 0.00035571300649597483 (u 0.00025510731376504636, v 0.0002478951420540298, w 3.857193942157729e-15), rMom(0) / (mdot Ub) 0.6302285907091351
+PASS mom serp cpm 2 zero field, zero pressure, zero inflow (upwind): steady residual 0
+PASS mom serp cpm 2 zero field, zero pressure, zero inflow (vanleer): steady residual 0
+PASS mom bore cpm 2 zero field, zero pressure, zero inflow (upwind): steady residual 0
+PASS mom bore cpm 2 zero field, zero pressure, zero inflow (vanleer): steady residual 0
+PASS mom par cpm 2 zero field, zero pressure, zero inflow (upwind): steady residual 0
+PASS mom par cpm 2 zero field, zero pressure, zero inflow (vanleer): steady residual 0
+== v6 steadiness detector (synthetic sequences, window 50, factor 0.5, cap 3000)
+PASS v6(a) 0.97^n: stop converged at step 605, status converged, firstStallStep -1, last-window sign changes 0/0/0 (want converged at 605, flag never)
+PASS v6(b) 0.995^n (cap 4000): stop converged at step 3675, status converged, firstStallStep 150, last-window sign changes 0/0/0 (want converged at 3675 with firstStallStep 150: converged-slow)
+PASS v6(c) plateau 1 + 0.1 sin(0.3 n) after step 120, probes on the same sine: stop plateau at step 400, status oscillating, firstStallStep 200, last-window sign changes 5/5/5 (want a plateau stop at 400, status oscillating)
+INFO v6(c) the plateau stop comes 280 steps after the plateau starts at step 121, not two windows: the window minima of the sampled sine still decrease slightly for several windows (see the report)
+PASS v6(d) the same plateau, monotone drifting probes: stop plateau at step 400, status stalled, firstStallStep 200, last-window sign changes 0/0/0 (want stalled, never oscillating)
+PASS v6(e) 0.999^n: stop cap at step 3000, status cap, firstStallStep 150, last-window sign changes 0/0/0 (want cap at 3000)
+== v7 developed duct flow, bore cpm 2, 3, 4, mdot 6.832e-5 kg/s (Re 20), van Leer, visc rule c 0.03
+PASS v7 series f Re: square 56.908307538711234 (56.908), aspect 0.5 62.1922245862929 (62.192), to 1e-4
+PASS v7 cpm 2 projection: status converged, steps 366, dtau 0.5601498829039813 s, rMom0 2.728363674371237e-07, rMomFinal 2.6671190362718264e-15, rContFinal 5.843603862189024e-18, firstStallStep -1
+INFO v7 cpm 2 iterations: Poisson cold step 0 278, warm mean 264.05737704918033, warm max 280, total 98017; BiCGStab u/v/w total 6872/6293/6293, max 106/46/46; momFloorMargin 146.54807427234925
+PASS v7 cpm 2 stage 1: G3D 6.145911988712317 Pa/m, G2D 6.14591198651254 Pa/m (2-D PCG 10 iterations, 64 section cells), |G3D/G2D - 1| = 3.5792524499811407e-10 (<= 1e-3)
+PASS v7 cpm 2 stage 1: profile at x = 50 mm, max |u3D - u2D| / U = 1.414681238079477e-11 (<= 1e-3), U 0.0042845675296006415 m/s
+INFO v7 cpm 2 f Re 3-D 53.74913162865541 (-5.550833575849778 %), 2-D discrete 53.74913160941724 (-5.550833609655514 %), D_h 0.004
+PASS v7 cpm 2 v8 telescoping identity, max over steps and bores 2.283750098739363e-16 mdot_b (<= 1e-12)
+PASS v7 cpm 2 v8 at convergence: |in - out| / mdot_b [0] (<= 1e-10), max |div| / mdot_b 5.843603862189024e-18 (<= 1e-9)
+PASS v7 cpm 2 v8 every step n >= 1: max over steps of max |div| / mdot_b 1.5141406919884957e-13 (<= 1e-9)
+PASS v7 cpm 2 v8 momentum rows after step 0: rows 8994816, interior violations 0, outflowBackflow 0, min (a_P - sum a_nb) / a_P 0.04559448543031452, outlet backflow faces 0
+PASS v7 cpm 3 projection: status converged, steps 721, dtau 0.5601498829039813 s, rMom0 2.639008325825002e-07, rMomFinal 2.6006982487850526e-15, rContFinal 2.9345229396319605e-18, firstStallStep -1
+INFO v7 cpm 3 iterations: Poisson cold step 0 422, warm mean 383.1456310679612, warm max 426, total 279950; BiCGStab u/v/w total 17185/15498/15495, max 168/73/74; momFloorMargin 242.23310952452965
+PASS v7 cpm 3 stage 1: G3D 6.339371194870464 Pa/m, G2D 6.339371193948159 Pa/m (2-D PCG 21 iterations, 144 section cells), |G3D/G2D - 1| = 1.4548828808358394e-10 (<= 1e-3)
+PASS v7 cpm 3 stage 1: profile at x = 50 mm, max |u3D - u2D| / U = 5.618480163941758e-12 (<= 1e-3), U 0.004284567529600642 m/s
+INFO v7 cpm 3 f Re 3-D 55.44103095224921 (-2.577790552735637 %), 2-D discrete 55.441030944183176 (-2.5777905669094436 %), D_h 0.004
+PASS v7 cpm 3 v8 telescoping identity, max over steps and bores 2.6232850285850217e-16 mdot_b (<= 1e-12)
+PASS v7 cpm 3 v8 at convergence: |in - out| / mdot_b [0] (<= 1e-10), max |div| / mdot_b 2.9345229396319605e-18 (<= 1e-9)
+PASS v7 cpm 3 v8 every step n >= 1: max over steps of max |div| / mdot_b 9.38839662411388e-14 (<= 1e-9)
+PASS v7 cpm 3 v8 momentum rows after step 0: rows 61671456, interior violations 0, outflowBackflow 0, min (a_P - sum a_nb) / a_P 0.024038190442176127, outlet backflow faces 0
+PASS v7 cpm 4 projection: status converged, steps 1207, dtau 0.5601498829039813 s, rMom0 2.5930041812057184e-07, rMomFinal 2.5771066169711607e-15, rContFinal 1.5227523510440104e-18, firstStallStep 350
+INFO v7 cpm 4 iterations: Poisson cold step 0 565, warm mean 451.5874067937034, warm max 573, total 552651; BiCGStab u/v/w total 33250/30763/30773, max 240/97/101; momFloorMargin 341.79463017820956
+PASS v7 cpm 4 stage 1: G3D 6.411207687005775 Pa/m, G2D 6.411207686269957 Pa/m (2-D PCG 34 iterations, 256 section cells), |G3D/G2D - 1| = 1.1477041539365018e-10 (<= 1e-3)
+PASS v7 cpm 4 stage 1: profile at x = 50 mm, max |u3D - u2D| / U = 4.426116967083038e-12 (<= 1e-3), U 0.0042845675296006415 m/s
+INFO v7 cpm 4 f Re 3-D 56.06927767602482 (-1.4738214732114674 %), 2-D discrete 56.06927766958972 (-1.4738214845193776 %), D_h 0.004
+PASS v7 cpm 4 v8 telescoping identity, max over steps and bores 2.6838492603321277e-16 mdot_b (<= 1e-12)
+PASS v7 cpm 4 v8 at convergence: |in - out| / mdot_b [0] (<= 1e-10), max |div| / mdot_b 1.5227523510440104e-18 (<= 1e-9)
+PASS v7 cpm 4 v8 every step n >= 1: max over steps of max |div| / mdot_b 3.3784945193495894e-14 (<= 1e-9)
+PASS v7 cpm 4 v8 momentum rows after step 0: rows 248429568, interior violations 0, outflowBackflow 0, min (a_P - sum a_nb) / a_P 0.014940677379803034, outlet backflow faces 0
+PASS v7 stage 2: Richardson (4 f16 - f8) / 3 = 56.84265969181462 (-0.11481743899870445 % of 56.908, within 0.5 %)
+INFO v7 stage 2: observed order of f Re from 8, 12, 16 cells = 1.8354374304459307 (reported; expected about 1.83, G1's band 1.8 to 2.2)
+== proj one-step projection identity (plan 2.6 steps 2 to 4; added after the B0-B10 review)
+PASS proj bore cpm 2 mdot 6.832e-05: 3 steps recorded (3), dtau 0.5601498829039813 s (visc rule here: 0.5601498829039813 s)
+PASS proj bore cpm 2 mdot 6.832e-05 step 1 (a) outflow m* = m* of the Interior face upstream, bit for bit: 64 of 64 faces
+PASS proj bore cpm 2 mdot 6.832e-05 step 1 (b) inflow faces unchanged, bit for bit: 64 of 64 faces
+INFO proj bore cpm 2 mdot 6.832e-05 step 1 max |m^{n+1} - m*| / mdot_b = 0.007935520543172026 (the size of the correction)
+PASS proj bore cpm 2 mdot 6.832e-05 step 1 (c) Interior m^{n+1} - m* = -dtau dx (dp_hi - dp_lo): max deviation / mdot_b 1.549752904080614e-18 over 24576 faces (<= 1e-12)
+PASS proj bore cpm 2 mdot 6.832e-05 step 1 (d) outflow m^{n+1} - m* = s 2 dtau dx dp_P: max deviation / mdot_b 1.549752904080614e-18 over 64 faces (<= 1e-12)
+PASS proj bore cpm 2 mdot 6.832e-05 step 1 (e) sum_f m^{n+1}_f = -dtau r_P (r = Q - A dp, Q = -div(m*) / dtau): max deviation / mdot_b 6.248866651872226e-18 (<= 1e-12)
+PASS proj bore cpm 2 mdot 6.832e-05 step 1 (f) mass closes at the step: max |sum_f m^{n+1}_f| / mdot_b 1.2733223397256098e-13 (<= 1e-9; max |div m*| / mdot_b 0.00761267397510135)
+PASS proj bore cpm 2 mdot 6.832e-05 step 2 (a) outflow m* = m* of the Interior face upstream, bit for bit: 64 of 64 faces
+PASS proj bore cpm 2 mdot 6.832e-05 step 2 (b) inflow faces unchanged, bit for bit: 64 of 64 faces
+INFO proj bore cpm 2 mdot 6.832e-05 step 2 max |m^{n+1} - m*| / mdot_b = 0.005076629755561535 (the size of the correction)
+PASS proj bore cpm 2 mdot 6.832e-05 step 2 (c) Interior m^{n+1} - m* = -dtau dx (dp_hi - dp_lo): max deviation / mdot_b 2.2936342980393086e-16 over 24576 faces (<= 1e-12)
+PASS proj bore cpm 2 mdot 6.832e-05 step 2 (d) outflow m^{n+1} - m* = s 2 dtau dx dp_P: max deviation / mdot_b 1.9371911301007676e-18 over 64 faces (<= 1e-12)
+PASS proj bore cpm 2 mdot 6.832e-05 step 2 (e) sum_f m^{n+1}_f = -dtau r_P (r = Q - A dp, Q = -div(m*) / dtau): max deviation / mdot_b 1.1379047097964798e-15 (<= 1e-12)
+PASS proj bore cpm 2 mdot 6.832e-05 step 2 (f) mass closes at the step: max |sum_f m^{n+1}_f| / mdot_b 1.5141406919884957e-13 (<= 1e-9; max |div m*| / mdot_b 0.007066079144149154)
+PASS proj bore cpm 2 mdot 6.832e-05 step 3 (a) outflow m* = m* of the Interior face upstream, bit for bit: 64 of 64 faces
+PASS proj bore cpm 2 mdot 6.832e-05 step 3 (b) inflow faces unchanged, bit for bit: 64 of 64 faces
+INFO proj bore cpm 2 mdot 6.832e-05 step 3 max |m^{n+1} - m*| / mdot_b = 0.004419841046688628 (the size of the correction)
+PASS proj bore cpm 2 mdot 6.832e-05 step 3 (c) Interior m^{n+1} - m* = -dtau dx (dp_hi - dp_lo): max deviation / mdot_b 2.291697106909208e-16 over 24576 faces (<= 1e-12)
+PASS proj bore cpm 2 mdot 6.832e-05 step 3 (d) outflow m^{n+1} - m* = s 2 dtau dx dp_P: max deviation / mdot_b 2.324629356120921e-18 over 64 faces (<= 1e-12)
+PASS proj bore cpm 2 mdot 6.832e-05 step 3 (e) sum_f m^{n+1}_f = -dtau r_P (r = Q - A dp, Q = -div(m*) / dtau): max deviation / mdot_b 1.1113277821104233e-15 (<= 1e-12)
+PASS proj bore cpm 2 mdot 6.832e-05 step 3 (f) mass closes at the step: max |sum_f m^{n+1}_f| / mdot_b 1.218249203476947e-13 (<= 1e-9; max |div m*| / mdot_b 0.006535406343799712)
+PASS proj serp cpm 2 mdot 0.003: 2 steps recorded (2), dtau 0.5601498829039813 s (visc rule here: 0.5601498829039813 s)
+PASS proj serp cpm 2 mdot 0.003 step 1 (a) outflow m* = m* of the Interior face upstream, bit for bit: 64 of 64 faces
+PASS proj serp cpm 2 mdot 0.003 step 1 (b) inflow faces unchanged, bit for bit: 64 of 64 faces
+INFO proj serp cpm 2 mdot 0.003 step 1 max |m^{n+1} - m*| / mdot_b = 0.03547311701423962 (the size of the correction)
+PASS proj serp cpm 2 mdot 0.003 step 1 (c) Interior m^{n+1} - m* = -dtau dx (dp_hi - dp_lo): max deviation / mdot_b 4.517509052022935e-18 over 201984 faces (<= 1e-12)
+PASS proj serp cpm 2 mdot 0.003 step 1 (d) outflow m^{n+1} - m* = s 2 dtau dx dp_P: max deviation / mdot_b 2.2587545260114674e-18 over 64 faces (<= 1e-12)
+PASS proj serp cpm 2 mdot 0.003 step 1 (e) sum_f m^{n+1}_f = -dtau r_P (r = Q - A dp, Q = -div(m*) / dtau): max deviation / mdot_b 1.2841389767997493e-17 (<= 1e-12)
+PASS proj serp cpm 2 mdot 0.003 step 1 (f) mass closes at the step: max |sum_f m^{n+1}_f| / mdot_b 7.346101463995787e-13 (<= 1e-9; max |div m*| / mdot_b 0.01572598379806013)
+PASS proj serp cpm 2 mdot 0.003 step 2 (a) outflow m* = m* of the Interior face upstream, bit for bit: 64 of 64 faces
+PASS proj serp cpm 2 mdot 0.003 step 2 (b) inflow faces unchanged, bit for bit: 64 of 64 faces
+INFO proj serp cpm 2 mdot 0.003 step 2 max |m^{n+1} - m*| / mdot_b = 0.037711166028832205 (the size of the correction)
+PASS proj serp cpm 2 mdot 0.003 step 2 (c) Interior m^{n+1} - m* = -dtau dx (dp_hi - dp_lo): max deviation / mdot_b 5.31033189065296e-15 over 201984 faces (<= 1e-12)
+PASS proj serp cpm 2 mdot 0.003 step 2 (d) outflow m^{n+1} - m* = s 2 dtau dx dp_P: max deviation / mdot_b 3.3881317890172014e-18 over 64 faces (<= 1e-12)
+PASS proj serp cpm 2 mdot 0.003 step 2 (e) sum_f m^{n+1}_f = -dtau r_P (r = Q - A dp, Q = -div(m*) / dtau): max deviation / mdot_b 3.1842898923242573e-14 (<= 1e-12)
+PASS proj serp cpm 2 mdot 0.003 step 2 (f) mass closes at the step: max |sum_f m^{n+1}_f| / mdot_b 9.625815820287062e-13 (<= 1e-9; max |div m*| / mdot_b 0.017846625340777904)
+== v9 field file round trip (bore cpm 2, synthetic field)
+PASS v9 save, load, save: the two files are byte-identical (269380 bytes)
+PASS v9 the loaded arrays equal the originals bit for bit (including -0 and a subnormal)
+PASS v9 header fields: version 2, case 2, cpm 2, status 3, steps 1234, fluidCells 8960
+PASS v9 file size 269380 = 68 header bytes + 8 per value (no padding)
+PASS v9 loading into bore cpm 3 is refused (loadField: the header (case, cpm, fluid count, face counts) does not match the case)
+PASS v9 a truncated file is refused (loadField: file too short in p)
+FAILURES 3

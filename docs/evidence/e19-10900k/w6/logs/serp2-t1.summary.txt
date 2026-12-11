@@ -1,0 +1,17 @@
+﻿tag serp2-t1
+command: e19_alpha.exe flow --case serp --cpm 2 --mdot-total-kg-s 0.003 --scheme vanleer --dtau-rule visc --dtau-c 0.03 --max-steps 40 --cold-probe-every 10 --save-field --threads 1 --out D:\thermetery-wt-e19-scratch\w6\serp2-t1
+env: CRYO_HOST_THREADS=1 CRYO_SOLVER_THREADS=unset
+start 2026-12-11 16:16:35Z
+query session before:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+serp2-t1 exit 0 wall 127.03 s peakWorkingSet 88403968 bytes maxPrivateSampled 81981440 bytes
+query session after:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      

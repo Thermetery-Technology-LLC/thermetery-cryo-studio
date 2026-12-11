@@ -1,0 +1,2 @@
+﻿flow serp cpm 2 mdot 0.003: status cap, steps 40, firstStallStep -1, rMom0 0.00035571300649597483, rMomFinal 0.00019389587428136922, rContFinal 6.85044107666862e-13
+

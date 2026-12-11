@@ -1,0 +1,95 @@
+{
+  "schema": "e19-alpha-flow-2",
+  "case": "bore",
+  "cpm": 2,
+  "nx": 160,
+  "ny": 36,
+  "nz": 20,
+  "totalCells": 115200,
+  "solidCells": 106240,
+  "fluidCells": 8960,
+  "bores": 1,
+  "inflowFaces": [64],
+  "outflowFaces": [64],
+  "interiorFaces": {
+    "x": 8896,
+    "y": 7840,
+    "z": 7840
+  },
+  "wettedFaces": 4608,
+  "mdotTotal": 6.832e-05,
+  "mdotPerBore": 6.832e-05,
+  "rho": 996.6,
+  "mu": 0.000854,
+  "uIn": 0.0042845675296006415,
+  "Ub": 0.0042845675296006415,
+  "reBore300K": 19.999999999999996,
+  "scheme": "vanleer",
+  "dtauRule": "visc",
+  "dtauC": 0.03,
+  "dtau": 0.5601498829039813,
+  "poissonTol": 1e-10,
+  "bicgTol": 1e-10,
+  "status": "converged",
+  "steps": 366,
+  "firstStallStep": -1,
+  "stepsToNorm": [235, 364, -1],
+  "rMom0": 2.728363674371237e-07,
+  "rMomFinal": 2.6671190362718264e-15,
+  "rMomNormFinal": 9.111451111550078e-09,
+  "rContFinal": 5.843603862189024e-18,
+  "momFloorMargin": 146.54807427234925,
+  "massImbalanceRel": [0],
+  "poisson": {
+    "coldStep0": 278,
+    "coldProbes": [[1, 281], [50, 277], [100, 273], [150, 270], [200, 270], [250, 270], [300, 270], [350, 269]],
+    "warmMean": 264.05737704918033,
+    "warmMax": 280,
+    "warmOverCold": 0.9690178974281847,
+    "total": 99103
+  },
+  "bicgstab": {
+    "u": {
+      "total": 6872,
+      "max": 106
+    },
+    "v": {
+      "total": 6293,
+      "max": 46
+    },
+    "w": {
+      "total": 6293,
+      "max": 46
+    },
+    "breakdownRestarts": 0,
+    "residualRestarts": 0,
+    "breakdowns": 0,
+    "stagnated": 0,
+    "maxReached": 0
+  },
+  "mMatrixViolations": {
+    "interior": 0,
+    "outflowBackflow": 0
+  },
+  "outletBackflowFaces": 0,
+  "dpCorePa": [0.4473114754675312],
+  "passMidPressurePa": [0.21664339756856324],
+  "recirculationFaceFraction": 0,
+  "probesFinal": [0.008380620686987032, 0.00837961634302107, 0.008380620702437443],
+  "stallLastRatio": 0.17307723658201724,
+  "extra": {
+    "maxSteps": 3000,
+    "bNormFinal": 1.861753344708417e-07,
+    "telescopeMaxRel": 2.283750098739363e-16,
+    "rContStepMax": 1.5141406919884957e-13,
+    "probeSwingLast": [3.469446951953614e-18, 3.452099717193846e-16, 3.469446951953614e-18],
+    "probeSwingPrev": [3.469446951953614e-18, 6.617970060851519e-15, 3.469446951953614e-18],
+    "mMatrixRows": 8994816,
+    "mMatrixMinRelMargin": 0.04559448543031452,
+    "poissonWarmTotal": 96645,
+    "poissonFailures": 0,
+    "bicgNonFinite": 0,
+    "recirculationFaces": 0,
+    "straightFaces": 7872
+  }
+}

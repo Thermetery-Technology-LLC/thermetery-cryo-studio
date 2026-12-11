@@ -1,0 +1,17 @@
+﻿tag check-all
+command: e19_alpha.exe check --which all --out D:\thermetery-wt-e19-scratch\w6\check-all --rss-file D:\thermetery-wt-e19-scratch\w6\check-all.rss.txt
+env: CRYO_HOST_THREADS=unset CRYO_SOLVER_THREADS=unset
+start 2026-12-11 16:11:54Z
+query session before:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+check-all exit 1 wall 258.03 s peakWorkingSet 116318208 bytes maxPrivateSampled 146157568 bytes
+query session after:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      

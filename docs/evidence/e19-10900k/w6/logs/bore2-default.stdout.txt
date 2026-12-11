@@ -1,0 +1,2 @@
+﻿flow bore cpm 2 mdot 6.832e-05: status converged, steps 366, firstStallStep -1, rMom0 2.728363674371237e-07, rMomFinal 2.6671190362718264e-15, rContFinal 5.843603862189024e-18
+

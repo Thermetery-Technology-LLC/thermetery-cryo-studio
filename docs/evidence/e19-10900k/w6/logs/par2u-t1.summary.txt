@@ -1,0 +1,17 @@
+﻿tag par2u-t1
+command: e19_alpha.exe flow --case par --cpm 2 --mdot-total-kg-s 0.020 --scheme upwind --dtau-rule cfl --dtau-c 0.5 --max-steps 25 --cold-probe-every 10 --save-field --threads 1 --out D:\thermetery-wt-e19-scratch\w6\par2u-t1
+env: CRYO_HOST_THREADS=1 CRYO_SOLVER_THREADS=unset
+start 2026-12-11 16:16:31Z
+query session before:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+par2u-t1 exit 0 wall 4.05 s peakWorkingSet 86560768 bytes maxPrivateSampled 80019456 bytes
+query session after:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      

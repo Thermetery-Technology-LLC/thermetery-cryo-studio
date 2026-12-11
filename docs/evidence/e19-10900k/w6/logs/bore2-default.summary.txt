@@ -1,0 +1,17 @@
+﻿tag bore2-default
+command: e19_alpha.exe flow --case bore --cpm 2 --mdot-total-kg-s 6.832e-5 --scheme vanleer --dtau-rule visc --dtau-c 0.03 --cold-probe-every 50 --save-field --out D:\thermetery-wt-e19-scratch\w6\bore2-default
+env: CRYO_HOST_THREADS=unset CRYO_SOLVER_THREADS=unset
+start 2026-12-11 16:18:43Z
+query session before:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+bore2-default exit 0 wall 7.26 s peakWorkingSet 16773120 bytes maxPrivateSampled 13369344 bytes
+query session after:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      

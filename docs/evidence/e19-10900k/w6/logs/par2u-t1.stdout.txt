@@ -1,0 +1,2 @@
+﻿flow par cpm 2 mdot 0.02: status cap, steps 25, firstStallStep -1, rMom0 2.823835561574666e-05, rMomFinal 1.3675890580973302e-05, rContFinal 2.1524135643798873e-17
+
