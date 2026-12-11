@@ -1,0 +1,126 @@
+﻿nvidia-smi: C:\Windows\system32\nvidia-smi.exe
+name, driver_version, memory.total [MiB]
+NVIDIA TITAN RTX, 621.24, 24576 MiB
+before: 2026/12/11 03:42:19.578, 650 MiB
+during: 2026/12/11 03:42:19.626, 621 MiB
+during: 2026/12/11 03:42:19.672, 617 MiB
+during: 2026/12/11 03:42:19.720, 617 MiB
+during: 2026/12/11 03:42:19.766, 623 MiB
+during: 2026/12/11 03:42:19.798, 624 MiB
+during: 2026/12/11 03:42:19.828, 624 MiB
+during: 2026/12/11 03:42:19.860, 624 MiB
+during: 2026/12/11 03:42:19.892, 624 MiB
+during: 2026/12/11 03:42:19.924, 624 MiB
+during: 2026/12/11 03:42:19.956, 624 MiB
+during: 2026/12/11 03:42:20.002, 624 MiB
+during: 2026/12/11 03:42:20.066, 841 MiB
+during: 2026/12/11 03:42:20.114, 1306 MiB
+during: 2026/12/11 03:42:20.146, 1306 MiB
+during: 2026/12/11 03:42:20.178, 1306 MiB
+during: 2026/12/11 03:42:20.209, 1306 MiB
+during: 2026/12/11 03:42:20.240, 1306 MiB
+during: 2026/12/11 03:42:20.272, 1306 MiB
+during: 2026/12/11 03:42:20.304, 1306 MiB
+during: 2026/12/11 03:42:20.336, 1306 MiB
+during: 2026/12/11 03:42:20.366, 1444 MiB
+during: 2026/12/11 03:42:20.398, 1446 MiB
+during: 2026/12/11 03:42:20.430, 1446 MiB
+during: 2026/12/11 03:42:20.462, 1446 MiB
+during: 2026/12/11 03:42:20.510, 1446 MiB
+during: 2026/12/11 03:42:20.540, 1446 MiB
+during: 2026/12/11 03:42:20.572, 1446 MiB
+during: 2026/12/11 03:42:20.604, 1446 MiB
+during: 2026/12/11 03:42:20.636, 1446 MiB
+during: 2026/12/11 03:42:20.667, 1446 MiB
+during: 2026/12/11 03:42:20.713, 1446 MiB
+during: 2026/12/11 03:42:20.744, 1446 MiB
+during: 2026/12/11 03:42:20.776, 1446 MiB
+during: 2026/12/11 03:42:20.808, 1446 MiB
+during: 2026/12/11 03:42:20.840, 1446 MiB
+during: 2026/12/11 03:42:20.872, 1446 MiB
+during: 2026/12/11 03:42:20.904, 1446 MiB
+during: 2026/12/11 03:42:20.935, 1482 MiB
+during: 2026/12/11 03:42:20.966, 1482 MiB
+during: 2026/12/11 03:42:20.998, 1482 MiB
+during: 2026/12/11 03:42:21.030, 1482 MiB
+during: 2026/12/11 03:42:21.062, 1482 MiB
+during: 2026/12/11 03:42:21.094, 1482 MiB
+during: 2026/12/11 03:42:21.126, 1482 MiB
+during: 2026/12/11 03:42:21.158, 1482 MiB
+during: 2026/12/11 03:42:21.190, 1482 MiB
+during: 2026/12/11 03:42:21.222, 1482 MiB
+during: 2026/12/11 03:42:21.254, 1482 MiB
+during: 2026/12/11 03:42:21.285, 1482 MiB
+during: 2026/12/11 03:42:21.316, 1482 MiB
+during: 2026/12/11 03:42:21.348, 1482 MiB
+during: 2026/12/11 03:42:21.380, 1482 MiB
+during: 2026/12/11 03:42:21.412, 1482 MiB
+during: 2026/12/11 03:42:21.444, 1482 MiB
+during: 2026/12/11 03:42:21.476, 1482 MiB
+during: 2026/12/11 03:42:21.508, 1482 MiB
+during: 2026/12/11 03:42:21.539, 1482 MiB
+during: 2026/12/11 03:42:21.570, 1482 MiB
+during: 2026/12/11 03:42:21.601, 1482 MiB
+during: 2026/12/11 03:42:21.633, 1482 MiB
+during: 2026/12/11 03:42:21.664, 1482 MiB
+during: 2026/12/11 03:42:21.696, 1482 MiB
+during: 2026/12/11 03:42:21.728, 1482 MiB
+during: 2026/12/11 03:42:21.760, 1482 MiB
+during: 2026/12/11 03:42:21.790, 1482 MiB
+during: 2026/12/11 03:42:21.822, 1482 MiB
+during: 2026/12/11 03:42:21.854, 1482 MiB
+during: 2026/12/11 03:42:21.885, 1482 MiB
+during: 2026/12/11 03:42:21.916, 1482 MiB
+during: 2026/12/11 03:42:21.948, 1482 MiB
+during: 2026/12/11 03:42:21.980, 1482 MiB
+during: 2026/12/11 03:42:22.012, 1482 MiB
+during: 2026/12/11 03:42:22.043, 1482 MiB
+during: 2026/12/11 03:42:22.075, 1482 MiB
+during: 2026/12/11 03:42:22.107, 1482 MiB
+during: 2026/12/11 03:42:22.137, 1482 MiB
+during: 2026/12/11 03:42:22.168, 1482 MiB
+during: 2026/12/11 03:42:22.199, 1482 MiB
+during: 2026/12/11 03:42:22.231, 1482 MiB
+during: 2026/12/11 03:42:22.263, 1482 MiB
+during: 2026/12/11 03:42:22.295, 1482 MiB
+during: 2026/12/11 03:42:22.325, 1482 MiB
+during: 2026/12/11 03:42:22.357, 1482 MiB
+during: 2026/12/11 03:42:22.389, 1482 MiB
+during: 2026/12/11 03:42:22.421, 1482 MiB
+during: 2026/12/11 03:42:22.469, 1482 MiB
+during: 2026/12/11 03:42:22.501, 1482 MiB
+during: 2026/12/11 03:42:22.533, 1482 MiB
+during: 2026/12/11 03:42:22.565, 1482 MiB
+during: 2026/12/11 03:42:22.597, 1482 MiB
+during: 2026/12/11 03:42:22.645, 1482 MiB
+during: 2026/12/11 03:42:22.677, 1482 MiB
+during: 2026/12/11 03:42:22.709, 1482 MiB
+during: 2026/12/11 03:42:22.741, 1482 MiB
+during: 2026/12/11 03:42:22.773, 1482 MiB
+during: 2026/12/11 03:42:22.805, 1482 MiB
+during: 2026/12/11 03:42:22.837, 1482 MiB
+during: 2026/12/11 03:42:22.868, 1482 MiB
+during: 2026/12/11 03:42:22.914, 1482 MiB
+during: 2026/12/11 03:42:22.945, 1482 MiB
+during: 2026/12/11 03:42:22.977, 1482 MiB
+during: 2026/12/11 03:42:23.008, 1482 MiB
+during: 2026/12/11 03:42:23.039, 1482 MiB
+during: 2026/12/11 03:42:23.071, 1482 MiB
+during: 2026/12/11 03:42:23.119, 819 MiB
+during: 2026/12/11 03:42:23.149, 623 MiB
+during: 2026/12/11 03:42:23.181, 617 MiB
+exit 0 wall 3.59 s samples 107 peak memory.used 1482 MiB
+Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+plate-e2e: run-plate ok=1 Tmax 293.53 K Rjc 0.1040 K/W 100 iters
+plate-e2e: wrote D:\thermetery-wt-e19-scratch\w4\p175-gpu-smi.json
+after: 2026/12/11 03:42:23.735, 617 MiB
+pid, process_name, used_gpu_memory [MiB]
+1376, C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\TextInputHost.exe, [N/A]
+18824, C:\Windows\SystemApps\ShellExperienceHost_cw5n1h2txyewy\ShellExperienceHost.exe, [N/A]
+7104, C:\Windows\explorer.exe, [N/A]
+11076, C:\Windows\SystemApps\Microsoft.Windows.Search_cw5n1h2txyewy\SearchApp.exe, [N/A]
+3584, C:\Program Files\TeamViewer\TeamViewer.exe, [N/A]
+23896, C:\Program Files\WindowsApps\Claude_18.57950.2.0_x64__pzs8sxrjxfjjc\app\claude.exe, [N/A]
+1380, C:\Windows\System32\dwm.exe, [N/A]
+10160, D:\thermetery-cryo-studio\.claude\worktrees\opus5-subagents-continuation-75cec5\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe, [N/A]
+12232, C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe, [N/A]

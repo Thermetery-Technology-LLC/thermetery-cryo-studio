@@ -1,0 +1,24 @@
+﻿command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe --open <design> --run-plate --cpu-threads 0 --dump-plate-json <out>; thread variables cleared
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+2026-12-11 11:43:10Z
+t1-waterblock-0p125mm exit 0 wall 48.18 s peakWorkingSet 987394048 bytes maxPrivateSampled 914432000 bytes
+Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+plate-e2e: run-plate ok=1 Tmax 364.96 K Rjc 0.2906 K/W 315 iters
+plate-e2e: wrote D:\thermetery-wt-e19-scratch\w4\t1-waterblock-0p125mm.json
+
+2026-12-11 11:43:58Z
+t2-tec-cold-plate-0p175mm exit 0 wall 261.32 s peakWorkingSet 946466816 bytes maxPrivateSampled 997969920 bytes
+Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+plate-e2e: run-plate ok=1 Tmax 239.15 K Rjc 3.3129 K/W 264 iters
+plate-e2e: wrote D:\thermetery-wt-e19-scratch\w4\t2-tec-cold-plate-0p175mm.json
+
+2026-12-11 11:48:19Z
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      

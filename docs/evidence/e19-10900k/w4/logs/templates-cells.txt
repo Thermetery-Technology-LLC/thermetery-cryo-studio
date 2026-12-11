@@ -1,0 +1,2 @@
+t1-waterblock-0p125mm.json sha256 787376328102d7977ad210eb11e623f6613415d4079ac4bdb4de447f0220ddb6 grid 480 160 64 total 4915200 solid 4341760 warnings []
+t2-tec-cold-plate-0p175mm.json sha256 8e4d6beea0e61709ab8006c5b0bf96d5556db07f513c908a28d44606d4a7b343 grid 229 229 138 total 7236858 solid 4547617 warnings ['BATH_SLURRY_UNCERTAINTY']

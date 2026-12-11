@@ -1,0 +1,5 @@
+﻿GPU0:
+deviceType        = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
+deviceName        = NVIDIA TITAN RTX
+maxStorageBufferRange                           = 4294967295
+driverName                                           = NVIDIA

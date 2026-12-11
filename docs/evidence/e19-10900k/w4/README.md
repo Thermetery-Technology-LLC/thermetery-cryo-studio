@@ -73,9 +73,72 @@ of `result.solid`). The defaults admit it without any override.
 | CPU, second | 0 | the same | 41.60 s | 1,017,393,152 bytes (sampled every 100 ms; largest private bytes seen 919,179,264) | the same |
 | GPU (`--plate-backend gpu`) | 0 | `plate-e2e: run-plate ok=1 Tmax 293.53 K Rjc 0.1040 K/W 100 iters` | 3.89 s | 1,686,122,496 bytes (largest private bytes seen 2,498,179,072) | `c21d2fe84a9bb3a2f279731f4453f2ff9db17994834e47ef5b099c3830112455` |
 
-The GPU run did not fall back to the CPU. A fallback in this path prints `plate-e2e: SKIP — <reason>`
-and exits 125 (`plate_e2e_cli.cpp`), and the output has no such line. The iteration count (100,
-against 1474 on the CPU) and the field also differ from the CPU run. CPU against GPU: `T_{max}`
+The GPU run's own output does not show whether a fallback happened. `plate-e2e: SKIP — <reason>` with exit 125 covers only a GPU backend that cannot be built (`plate_e2e_cli.cpp:580-587`). A fallback during the solve (`libs/conduction/src/vk/cg_gpu.cpp:525-539`) prints nothing and leaves no field in the dump (reading by the Spark's W3c verifier). What shows that this run solved on the GPU is the rest: 100 iterations against 1474 on the CPU, a different dump hash, a different field, and 3.89 s against 41.6 s. CPU against GPU: `T_{max}`
 293.5287721917328 K against 293.52879688694225 K, and the largest `|T_{CPU} - T_{GPU}|` over the
 field is 1.526e-04 K. The wall times include start-up, voxelization and the dump write of each
 process.
+
+## Where each number comes from
+
+The README's numbers are in these files under `logs/`:
+
+- `raw-tool-results.txt`: the verbatim tool results, extracted from this session's transcript by
+  `extract_results.py`, with the command that produced each one.
+  - The build's exit code and time: "build exit 0 234.7620087 s".
+  - The battery's exit code and wall time, read from the wrapper output: "ctest exit 8 593.051114 s".
+  - The keys against no-keys byte equality: the line "37259663 37259663 True" and the command that
+    printed it.
+  - The 0.175 mm CPU and GPU runs: exit, wall time, peak working set and largest private bytes, as the
+    sampling wrapper printed them. The first CPU run printed "peakWS  bytes", empty because the value
+    was read after the process had ended, which is why the CPU run was repeated with sampling.
+  - The largest `|T_{CPU} - T_{GPU}|`, `T_{max}`, iterations and residuals.
+  - The gate script's exit code and wall time: "gate exit 0 58.2767193 s". That is the wall time of
+    the whole script. `gpu-gates.log` gives ctest's own "Total Test time (real) = 57.85 sec".
+- `battery-wrapper-output.txt`: the background command's own output for the battery (`query
+  session` before and after, start and end times, "ctest exit 8 593.051114 s").
+- `w2-repeat-times.txt`: the per-run exit codes and times of the W2 repeats and their hash groups.
+- `extract_results.py` is the extractor.
+
+## Supplement for the owner's default number (runbook 10.10), at the request of the DGX Spark
+
+These runs use the W4 binary of `0824370e`, one run at a time, in the console session (`query
+session` printed `>console Administrator 1 Active` before and after). The thread variables were
+cleared. The numbers are data, not a gate. The raw output is in the files named for each item.
+
+**Plate devices and their buffer limit** (`logs/list-plate-devices.txt`, `logs/vulkaninfo-limits.txt`,
+`logs/vulkaninfo-summary.txt`). `cryostudio.exe --list-plate-devices` exits 0 and prints one device,
+`8b0e5b9db0d10d5ef7bb846bda96b205 NVIDIA TITAN RTX`. The driver's `vulkaninfo` lists one GPU, GPU0
+(`PHYSICAL_DEVICE_TYPE_DISCRETE_GPU`, NVIDIA TITAN RTX, driver 621.24), with `maxStorageBufferRange`
+4294967295.
+
+**GPU memory during a GPU run of `probe-0p175mm.design.json`** (`logs/nvsmi-p175-gpu.txt`).
+`nvidia-smi --query-gpu=memory.used` was sampled in a loop while the run lasted (107 samples, about
+every 30 to 50 ms). The card has 24576 MiB in all.
+
+| When | memory.used |
+|---|---|
+| Before | 650 MiB |
+| Highest seen during the run | 1482 MiB |
+| After | 617 MiB |
+
+That figure is for the whole card: the desktop and other processes are in it. Under WDDM,
+`--query-compute-apps` gives no per-process figure. The run exited 0 in 3.59 s with "plate-e2e:
+run-plate ok=1 Tmax 293.53 K Rjc 0.1040 K/W 100 iters", and its dump has the same sha256 as the W4
+GPU run (`c21d2fe8…`).
+
+**Two shipped templates near the cap, CPU at the default width** (`logs/templates-wrapper-output.txt`,
+`logs/templates-cells.txt`). The designs are the two lines the Spark sent, written byte for byte with
+no newline at the end: `t1-waterblock-0p125mm.design.json`, sha256 `2aecea1a6dc33a83c7d78c70491b4553239f59b8e2d078dfbebc5d1e09fda5e0`, 4691 bytes; and
+`t2-tec-cold-plate-0p175mm.design.json`, sha256 `7de3254659f643ca96b18dcaeab910b5ff0cfb21534c8ae96ec79a0a66ab8653`, 5388 bytes. Both hashes equal
+the Spark's. The command was `cryostudio.exe --open <design> --run-plate --cpu-threads 0
+--dump-plate-json <out>`, with no `--plate-use-sample`.
+
+| Run | Exit | Line | Grid; solid of total | Wall | Peak working set | Dump sha256 |
+|---|---|---|---|---|---|---|
+| T1 waterblock, 0.125 mm | 0 | `ok=1 Tmax 364.96 K Rjc 0.2906 K/W 315 iters` | 480 × 160 × 64; 4,341,760 of 4,915,200 | 48.18 s | 987,394,048 bytes (largest private bytes seen 914,432,000) | `787376328102d7977ad210eb11e623f6613415d4079ac4bdb4de447f0220ddb6` |
+| T2 tec-cold-plate, 0.175 mm | 0 | `ok=1 Tmax 239.15 K Rjc 3.3129 K/W 264 iters`, warning `BATH_SLURRY_UNCERTAINTY` | 229 × 229 × 138; 4,547,617 of 7,236,858 | 261.32 s | 946,466,816 bytes (largest private bytes seen 997,969,920) | `8e4d6beea0e61709ab8006c5b0bf96d5556db07f513c908a28d44606d4a7b343` |
+
+The cell counts, printed lines and warning equal what the Spark reported. The dump hashes differ from
+the Spark's (`fa5e4fc1…` and `de586f3c…`); that is recorded as data. Against the Spark's times (16.40
+s and 82.45 s), this downclocked machine took 2.9 and 3.2 times as long. The wall times include
+start-up, voxelization and the dump write.

@@ -1,0 +1,22 @@
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+
+   Id Path                                                                                                                                          
+   -- ----                                                                                                                                          
+10160 D:\thermetery-cryo-studio\.claude\worktrees\opus5-subagents-continuation-75cec5\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe
+
+
+
+2026-12-11 10:54:58Z
+ctest exit 8 593.051114 s
+2026-12-11 11:04:51Z
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+
+[exited with code 1]

@@ -1,0 +1,3 @@
+﻿Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+8b0e5b9db0d10d5ef7bb846bda96b205	NVIDIA TITAN RTX
+
