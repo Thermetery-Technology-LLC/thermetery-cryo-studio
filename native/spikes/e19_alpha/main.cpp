@@ -15,6 +15,7 @@
 
 #include "checks.hpp"
 #include "common.hpp"
+#include "geometry.hpp"
 
 #ifndef E19A_GIT_SHA
 #define E19A_GIT_SHA "unknown"
@@ -29,6 +30,8 @@ void printUsage(std::FILE* to) {
       "usage:\n"
       "  e19_alpha check --which NAME[,NAME...] [--threads N] [--out DIR]\n"
       "                               analytic checks (built so far: v1)\n"
+      "  e19_alpha geometry --case par|serp|bore --cpm 2|3|4 [--out DIR]\n"
+      "                               build the case and print its counts as JSON\n"
       "  e19_alpha --version          print the git SHA the build was configured at\n"
       "  e19_alpha --help             print this text\n"
       "\n"
@@ -107,6 +110,16 @@ int runMode(const std::string& mode, Args& args) {
     const std::vector<std::string> names = splitComma(args.str("--which", ""));
     args.rejectUnused();
     rc = e19a::runChecks(names, opt);
+  } else if (mode == "geometry") {
+    const e19a::CaseSpec spec{e19a::parseCaseKind(args.str("--case", "")), args.integer("--cpm", 0)};
+    const std::string out = args.str("--out", "");
+    args.rejectUnused();
+    if (!out.empty()) e19a::makeOutDir(out);
+    const e19a::Geometry g = e19a::buildCase(spec);
+    const std::string json = e19a::geometryJson(g);
+    std::fputs(json.c_str(), stdout);
+    if (!out.empty()) e19a::writeFile(out + "/geometry.json", json);
+    rc = 0;
   } else {
     std::fprintf(stderr, "e19_alpha: unknown mode '%s'\n\n", mode.c_str());
     printUsage(stderr);
