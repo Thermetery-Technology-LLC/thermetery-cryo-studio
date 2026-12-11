@@ -1585,6 +1585,15 @@ if(CRYO_BUILD_TESTS)
   set_tests_properties("cryostudio::run_plate_host_memory" PROPERTIES
     LABELS "cpu;app"
     ENVIRONMENT "CRYO_HOST_MEMORY_BYTES=1048576")
+  # The same through --run-transient: transient_cli reads the budget and prints the refused
+  # claim's own error (its own copy of the branch; the "transient:" prefix shows which ran).
+  add_test(NAME "cryostudio::run_transient_host_memory"
+    COMMAND cryostudio --open "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-six-faces.design.json"
+      --plate-use-sample --run-transient --transient-duration 5 --transient-dtmax 1)
+  set_tests_properties("cryostudio::run_transient_host_memory" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_HOST_MEMORY_BYTES=1048576"
+    PASS_REGULAR_EXPRESSION "transient: beginRunPlate returned nullopt: Not enough memory for this run")
 
   # E19 no-cap (S9): a GPU solve that falls back to the CPU during the run (here the Uniform GPU
   # buffer guard: a 256 MiB budget admits the ~74 MB CPU run but leaves less than the GPU path's

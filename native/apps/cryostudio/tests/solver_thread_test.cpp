@@ -1714,6 +1714,24 @@ void checkOutOfMemoryRecovery() {
   }
   check(autoDone && autoDone->result && autoDone->result->ok && built.load() == 4,
         "E19: after the transient's bad_alloc the next job builds backend 4 and solves");
+  // The plate-auto lane (the window's Run): backend 5 throws during a plate-auto job.
+  worker.setCpuThreadCount(3);  // new settings: the worker builds backend 5, which throws
+  worker.submitPlateAuto(sampleInput());
+  autoDone.reset();
+  for (int i = 0; i < 4000 && !autoDone; ++i) {
+    autoDone = worker.takePlateAutoResult();
+    if (!autoDone) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(autoDone && autoDone->result && outOfMemoryShape(*autoDone->result) && built.load() == 5,
+        "E19: bad_alloc in a plate-auto job publishes ok=false with HOST_MEMORY_EXCEEDED");
+  worker.submitPlateAuto(sampleInput());
+  autoDone.reset();
+  for (int i = 0; i < 4000 && !autoDone; ++i) {
+    autoDone = worker.takePlateAutoResult();
+    if (!autoDone) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(autoDone && autoDone->result && autoDone->result->ok && built.load() == 6,
+        "E19: after the plate-auto bad_alloc the next job builds backend 6 and solves");
 }
 }  // namespace
 
