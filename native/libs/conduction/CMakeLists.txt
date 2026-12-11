@@ -105,6 +105,12 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cpu::conduction_workspace" COMMAND conduction_workspace_test)
   set_tests_properties("cpu::conduction_workspace" PROPERTIES LABELS "cpu")
 
+  # The Uniform memory model (cryo/conduction_memory.hpp): pinned constants, the evidence table
+  # of every measured run, and the GPU arena plan checks — label cpu.
+  cryo_add_conduction_test(conduction_memory_test tests/conduction_memory_test.cpp)
+  add_test(NAME "cpu::memory_model" COMMAND conduction_memory_test)
+  set_tests_properties("cpu::memory_model" PROPERTIES LABELS "cpu")
+
   cryo_add_conduction_test(cpu_threads_test tests/cpu_threads_test.cpp)
   add_test(NAME "cpu::thread_budget" COMMAND cpu_threads_test)
   set_tests_properties("cpu::thread_budget" PROPERTIES LABELS "cpu")
