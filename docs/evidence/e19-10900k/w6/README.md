@@ -30,7 +30,7 @@ own `--rss-file` agree. The three failures, as printed:
     FAIL v12 vanleer u order L2 (1/4,1/8 mm) = 1.6759365761400862 (1.8 to 2.2)
     FAIL v12 vanleer v order L2 (1/2,1/4 mm) = 2.2786740620822137 (1.8 to 2.2)
 
-These are the same three lines as the Spark's, to the last digit. The full output is
+These are the same three lines as the Spark's, to the last digit. The rest of the output is not identical between the machines. The Spark compared `logs/check-all.stdout.txt` with its own output, after removing the CRs and the byte-order mark: 28 of 279 lines differ in their low digits, and no PASS, FAIL or INFO verdict changes. The differing lines are in v4 and v4-lite at cpm 3, v5 at 1/8 mm and the v component of v12 at 1/8 mm. For example, the PCG relative residual of "PASS v4 cpm 3" is 8.442797995066479e-14 here and 8.442797986016029e-14 on the Spark. The cause is not traced. The Spark records it as a named item for gate α. The full output is
 `logs/check-all.stdout.txt`, and the files the check wrote are in `check-all/`.
 
 ## Flow runs
@@ -50,3 +50,13 @@ All twelve files (`result.json`, `history.tsv` and `field.bin` of each run) equa
 sha256 and in size (`sha256-and-bytes.txt`). Bore2 is byte-identical at one thread and at the default
 width. `result.json` and `history.tsv` of each run are kept here. `field.bin` is listed by hash
 only, and `run-info.json` and `admission.json` were not compared, at the Spark's request.
+
+## Line endings and byte-order marks
+
+The files under `logs/` that end in `.stdout.txt`, `.stderr.txt` and `.summary.txt` were written by
+PowerShell's `Out-File -Encoding utf8`. They start with a UTF-8 byte-order mark (`EF BB BF`) and end
+their lines with CR LF. `Out-File` also adds one line ending at the end. `check-all/check.txt`, which
+the program wrote itself, has no byte-order mark but also ends its lines with CR LF. Before hashing or
+diffing any of these against a file from Linux, remove the byte-order mark and the CRs. The six
+`result.json` and `history.tsv` files are copied byte for byte from the program's output; their hashes
+are in `sha256-and-bytes.txt`.
