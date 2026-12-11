@@ -532,7 +532,9 @@ struct VoxelAdvisorCard {
   /// Which authored feature forced it (the advisor's `reason` sentence).
   std::string detail;
   /// What the recommended grid would cost: cells, host memory of a Uniform run (E19 no-cap:
-  /// cryo::conduction::memory::uniformHostBytes), solid unknowns.
+  /// cryo::conduction::memory::uniformHostBytes), solid unknowns. The memory clause is left out
+  /// when limitLine is present: past the structural limit the figure is saturated, so it would be
+  /// false (lead ruling 21).
   std::string projection;
   /// E19 no-cap: present IFF the projection saturates past the solver's structural limit
   /// (MAX_STRUCTURAL_CELLS).
