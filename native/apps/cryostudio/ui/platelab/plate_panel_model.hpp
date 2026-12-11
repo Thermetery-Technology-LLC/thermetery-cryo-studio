@@ -40,8 +40,14 @@ std::optional<double> estimateGridCells(
     const std::optional<std::array<std::array<double, 3>, 2>>& bounds,
     double voxelSize);
 std::string formatGridCells(double count);
-/// D-V4-2: approximate solver working-set memory for `cells` at ~64 B/cell (decimal MB/GB).
-std::string formatCellMemory(double cells);
+/// E19 no-cap: the host memory a Uniform run of `totalCells` grid cells and `solidCells` solid
+/// cells needs (cryo::conduction::memory::uniformHostBytes), as "X GB" (decimal, one place).
+std::string formatRunMemory(std::int64_t totalCells, std::int64_t solidCells);
+/// E19 no-cap: the voxel hint's memory note. `totalCells` is the bounding-box estimate, also taken
+/// as the solid count (an upper bound). Returns " — may need more memory than this machine can give
+/// a run (up to about X GB of Y GB)" when that estimate is above `budget`; nullopt otherwise or
+/// when no budget is set.
+std::optional<std::string> gridMemoryNote(double totalCells, std::optional<std::uint64_t> budget);
 /// D-V4-7 (review MINOR-1): the note against the active total AND solid caps — both branches track
 /// the design's keys. E19 no-cap: the one- and two-argument default-cap overloads were removed; a
 /// caller passes MAX_STRUCTURAL_CELLS for an absent key.
@@ -525,9 +531,14 @@ struct VoxelAdvisorCard {
   std::string question;
   /// Which authored feature forced it (the advisor's `reason` sentence).
   std::string detail;
-  /// What the recommended grid would cost: cells, memory at 64 B/cell, solid unknowns.
+  /// What the recommended grid would cost: cells, host memory of a Uniform run (E19 no-cap:
+  /// cryo::conduction::memory::uniformHostBytes), solid unknowns.
   std::string projection;
-  /// Present IFF the recommendation would cross a cell cap: WHICH cap and BY HOW MUCH, with
+  /// E19 no-cap: present IFF the projection saturates past the solver's structural limit
+  /// (MAX_STRUCTURAL_CELLS).
+  std::optional<std::string> limitLine;
+  /// Present IFF the recommendation would cross a cell cap the design carries (E19 no-cap: no
+  /// key, no line): WHICH cap and BY HOW MUCH, with
   /// raising it offered as an explicit second choice (never done for the user).
   std::optional<std::string> capLine;
   std::string applyLabel;    ///< e.g. "Use 0.4 mm"

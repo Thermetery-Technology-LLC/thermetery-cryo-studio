@@ -10,6 +10,7 @@
 
 #include "cryo/app/units.hpp"
 #include "cryo/app/voxel_advisor.hpp"  // E14 (D-E14-24): the offer card's numbers
+#include "cryo/conduction_memory.hpp"  // E19 no-cap: the run memory estimate (no constant here)
 #include "cryo/plate/cold_plate_generator.hpp"  // E18 2A.4: the card's limits and readouts
 #include "cryo/plate/stl.hpp"
 #include "cryo/plate/thin_features.hpp"  // E18 2A.4: kMinCellsAcross, floorToTwoSigFigs (2C)
@@ -143,9 +144,24 @@ std::string formatGridCells(double count) {
   return cryo::app::fmt(count, 0);
 }
 
-std::string formatCellMemory(double cells) {
-  const double bytes = cells * 64.0;
-  return bytes >= 1e9 ? cryo::app::fmt(bytes / 1e9, 1) + " GB" : cryo::app::fmt(bytes / 1e6, 0) + " MB";
+std::string formatRunMemory(std::int64_t totalCells, std::int64_t solidCells) {
+  namespace mem = cryo::conduction::memory;
+  const std::uint64_t bytes = mem::uniformHostBytes(static_cast<std::uint64_t>(std::max<std::int64_t>(totalCells, 0)),
+                                                    static_cast<std::uint64_t>(std::max<std::int64_t>(solidCells, 0)));
+  return mem::formatGigabytes(bytes) + " GB";
+}
+
+std::optional<std::string> gridMemoryNote(double totalCells, std::optional<std::uint64_t> budget) {
+  namespace mem = cryo::conduction::memory;
+  // Past the structural ceiling the estimate is a sentinel and the cap note already speaks.
+  if (!budget || !std::isfinite(totalCells) || totalCells < 0.0 ||
+      totalCells > static_cast<double>(cryo::plate::MAX_STRUCTURAL_CELLS))
+    return std::nullopt;
+  const auto cells = static_cast<std::uint64_t>(totalCells);
+  const std::uint64_t need = mem::uniformHostBytes(cells, cells);
+  if (need <= *budget) return std::nullopt;
+  return " — may need more memory than this machine can give a run (up to about " +
+         mem::formatGigabytes(need) + " GB of " + mem::formatGigabytes(*budget) + " GB)";
 }
 
 // D-V4-7 (review MINOR-1): both branches track the ACTIVE caps (a raised solid cap must not
@@ -1054,12 +1070,17 @@ VoxelAdvisorCard voxelAdvisorCard(const cryo::app::PlateLabState& plate,
                   " adjust it to the smallest size recommended by the current data, " + rd + "?";
   card.detail = rec.reason;
   card.projection = "At " + rd + ": grid " + kAlmostEqual + " " +
-                    formatGridCells(static_cast<double>(rec.projectedTotalCells)) + " cells, " +
-                    kAlmostEqual + " " +
-                    formatCellMemory(static_cast<double>(rec.projectedTotalCells)) +
-                    " at 64 B/cell, " + kAlmostEqual + " " +
+                    formatGridCells(static_cast<double>(rec.projectedTotalCells)) + " cells, about " +
+                    formatRunMemory(rec.projectedTotalCells, rec.projectedSolidCells) +
+                    " of memory, " + kAlmostEqual + " " +
                     formatGridCells(static_cast<double>(rec.projectedSolidCells)) +
                     " solid unknowns.";
+  // E19 no-cap: a projection the advisor saturated is past the structural ceiling, the one limit
+  // that remains without a key.
+  if (rec.projectedTotalCells > cryo::plate::MAX_STRUCTURAL_CELLS ||
+      rec.projectedSolidCells > cryo::plate::MAX_STRUCTURAL_CELLS)
+    card.limitLine = "That grid is past the solver's " + cellCount(cryo::plate::MAX_STRUCTURAL_CELLS) +
+                     "-cell limit.";
 
   if (rec.exceedsCaps) {
     // WHICH cap and BY HOW MUCH, naming the fields the user would have to raise. Raising a cap

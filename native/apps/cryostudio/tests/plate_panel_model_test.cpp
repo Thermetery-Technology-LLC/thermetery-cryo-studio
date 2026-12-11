@@ -140,9 +140,26 @@ int main() {
             gridCellCapNote(2'500'001, 2'500'000, 8'000'000) ==
                 std::optional<std::string>(" — exceeds the total-grid solver cap"),
         "grid cap note honors the active solid cap (mirror of platePanelModel.test.ts)");
-  check(formatCellMemory(2'500'000.0) == "160 MB" && formatCellMemory(8'000'000.0) == "512 MB" &&
-            formatCellMemory(40'000'000.0) == "2.6 GB",
-        "cell-memory estimate is ~64 B/cell (mirror of formatCellMemory)");
+  // E19 no-cap: the run memory is the engine's Uniform estimate (uniformHostBytes), not 64 B/cell.
+  check(formatRunMemory(1'000'000, 0) == "0.1 GB" && formatRunMemory(10'000'000, 5'000'000) == "1.6 GB" &&
+            formatRunMemory(0, 0) == "0.1 GB",
+        "run memory is the Uniform estimate (64 MiB + 24 B per cell + 256 B per solid cell): " +
+            formatRunMemory(10'000'000, 5'000'000));
+  // E19 no-cap: the voxel hint's memory note, against the budget, with S = T as the upper bound.
+  // 1e8 cells: 67,108,864 + 24e8 + 256e8 = 28,067,108,864 B.
+  check(gridMemoryNote(1e8, 1'000'000'000) ==
+            std::optional<std::string>(" — may need more memory than this machine can give a run "
+                                       "(up to about 28.1 GB of 1.0 GB)"),
+        "memory note: over the budget it names the estimate and the budget:" +
+            gridMemoryNote(1e8, 1'000'000'000).value_or(" (none)"));
+  check(!gridMemoryNote(1e3, 1'000'000'000'000).has_value(), "memory note: none under the budget");
+  check(!gridMemoryNote(1e8, std::nullopt).has_value() && !gridMemoryNote(1e3, std::nullopt).has_value(),
+        "memory note: none when no budget is set");
+  check(!gridMemoryNote(1e8, 28'067'108'864).has_value() &&
+            gridMemoryNote(1e8, 28'067'108'863).has_value(),
+        "memory note: an estimate equal to the budget fits; one byte over does not");
+  check(!gridMemoryNote(static_cast<double>(cryo::plate::MAX_STRUCTURAL_CELLS) + 1.0, 1).has_value(),
+        "memory note: none past the structural ceiling (the cap note speaks there)");
 
   // ==========================================================================================
   // E5β responsive row packing — pins of the ACTUAL defect scenario (Gate-β review ui NOTE-1
@@ -1080,7 +1097,7 @@ int main() {
               "two voxels through it needs 0.35 mm or finer.",
           "E14 D-E14-24: the detail line names the feature that forced it");
     check(card.projection ==
-              "At 0.35 mm: grid \xE2\x89\x88 740 k cells, \xE2\x89\x88 47 MB at 64 B/cell, "
+              "At 0.35 mm: grid \xE2\x89\x88 740 k cells, about 0.3 GB of memory, "
               "\xE2\x89\x88 688 k solid unknowns.",
           "E14 D-E14-24: the consequence is stated in the same breath (cells, memory, unknowns)");
     check(card.capLine ==
@@ -1099,9 +1116,24 @@ int main() {
     check(clean.visible && !clean.capLine.has_value(),
           "E14 D-E14-24: an offer inside both caps ships no cap line");
     check(clean.projection ==
-              "At 0.4 mm: grid \xE2\x89\x88 495 k cells, \xE2\x89\x88 32 MB at 64 B/cell, "
+              "At 0.4 mm: grid \xE2\x89\x88 495 k cells, about 0.2 GB of memory, "
               "\xE2\x89\x88 456 k solid unknowns.",
-          "E14 D-E14-24: the 0.4 mm projection (REALIZED)");
+          "E14 D-E14-24: the 0.4 mm projection (REALIZED; E19 no-cap: Uniform memory estimate): " +
+              clean.projection);
+    check(!clean.limitLine.has_value() && !card.limitLine.has_value(),
+          "E19 no-cap: a projection under the structural limit ships no limit line");
+    // E19 no-cap: no key, a 2 m cube at 0.4 mm saturates the projection past the structural limit.
+    {
+      cryo::app::PlateLabState huge = withBody(0.0008);
+      huge.meshBounds = std::array<std::array<double, 3>, 2>{{{0.0, 0.0, 0.0}, {2.0, 2.0, 2.0}}};
+      const VoxelAdvisorCard saturated = voxelAdvisorCard(huge, 7, std::nullopt);
+      check(saturated.visible &&
+                saturated.limitLine ==
+                    std::optional<std::string>("That grid is past the solver's 2,147,483,647-cell limit.") &&
+                !saturated.capLine.has_value(),
+            "E19 no-cap: a saturated projection gets the structural-limit line and no cap line: " +
+                saturated.limitLine.value_or("(none)") + " | " + saturated.projection);
+    }
     check(clean.applyLabel == "Use 0.4 mm" && clean.applyVoxelSize == 4e-4,
           "E14 D-E14-24: 0.4 mm reads as a round number (2 significant figures)");
 

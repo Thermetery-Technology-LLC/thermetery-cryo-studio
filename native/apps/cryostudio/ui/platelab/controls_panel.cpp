@@ -1144,7 +1144,8 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     mutedText("Voxel size");
     const double voxelMm = cryo::app::toMm(plate.voxelSize);
     // Resolution is hardware/workload policy, not a UI policy. Keep this field unbounded and let
-    // the engine's finite-positive validation plus the authored total/solid-cell caps govern it.
+    // the engine's finite-positive validation, any authored total/solid-cell cap and (E19 no-cap)
+    // the run's memory admission govern it.
     if (auto v = plateNumberField(ui, "Voxel size", voxelMm, 6, std::nullopt,
                                   std::nullopt, "mm")) {
       plate.voxelSize = cryo::app::fromMm(*v);
@@ -1162,6 +1163,9 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
               *cellEstimate, plate.maxTotalCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS),
               plate.maxSolidCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS)))
         note += *cap;
+      // E19 no-cap: the estimate against this machine's per-run memory budget.
+      if (const std::optional<std::string> memory = gridMemoryNote(*cellEstimate, st.hostMemoryBudget))
+        note += *memory;
       hintText(note);
     }
 
@@ -1179,6 +1183,7 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
         warnText(advisor.question);
         hintText(advisor.detail);
         hintText(advisor.projection);
+        if (advisor.limitLine.has_value()) warnText(*advisor.limitLine);
         if (advisor.capLine.has_value()) warnText(*advisor.capLine);
         ImGui::PushID("voxel-advisor");
         if (ImGui::SmallButton(advisor.applyLabel.c_str()))
@@ -1195,38 +1200,42 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     }
   }
 
-  // ---- Grid cell cap (D-V4-2, mirror of ControlsPanel.tsx) ----
-  {
+  // ---- Grid cell cap (D-V4-2) ----
+  // E19 no-cap: there is no default cap. The field is drawn only for a design that carries the
+  // key (a web v5 file, or a design saved with a cap), and "Remove cap" drops the key in the
+  // panel's one edit transaction (inputChanged), so it is one undoable edit. No UI adds a cap.
+  if (plate.maxTotalCells.has_value()) {
     mutedText("Grid cell cap");
-    const int64_t activeCellCap = plate.maxTotalCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS);
     // The NATIVE field clamps only at the STRUCTURAL ceiling — deliberately higher than the web
     // field's 8M clamp (the recorded same-field-different-clamp divergence). Floor on commit.
-    if (auto v = plateNumberField(ui, "Grid cell cap", static_cast<double>(activeCellCap), 0, 1.0,
+    if (auto v = plateNumberField(ui, "Grid cell cap", static_cast<double>(*plate.maxTotalCells), 0, 1.0,
                                   static_cast<double>(cryo::plate::MAX_STRUCTURAL_CELLS), "")) {
       plate.maxTotalCells = static_cast<int64_t>(std::floor(*v));
       inputChanged = true;
     }
-    hintText("Solver working set is about 64 B per cell.");
-    hintText("≈ " + formatCellMemory(static_cast<double>(activeCellCap)) + " at this cap");
-    // D-V4-7: the old solid-cell-solve-limit disclosure hint is now FALSE (the Solid cell cap field
-    // below lifts that limit) — removed from both engines + the manifest; the two cap fields' own
-    // helper copy carries the story.
-    hintText("The GPU backend pairs well with large grids.");
+    if (ImGui::SmallButton("Remove cap##grid")) {
+      plate.maxTotalCells.reset();
+      inputChanged = true;
+    }
+    hintText("Set by this design. Runs over it are refused; remove it to run without a cap.");
   }
 
-  // ---- Solid cell cap (D-V4-7, mirror of ControlsPanel.tsx) ----
-  {
+  // ---- Solid cell cap (D-V4-7) ----
+  // E19 no-cap: as the Grid cell cap, drawn only for a design that carries the key.
+  if (plate.maxSolidCells.has_value()) {
     mutedText("Solid cell cap");
-    const int64_t activeSolidCap = plate.maxSolidCells.value_or(cryo::plate::MAX_STRUCTURAL_CELLS);
     // The NATIVE field clamps only at the STRUCTURAL ceiling — deliberately higher than the web
     // field's 2M clamp (the recorded same-field-different-clamp divergence). Floor on commit.
-    if (auto v = plateNumberField(ui, "Solid cell cap", static_cast<double>(activeSolidCap), 0, 1.0,
+    if (auto v = plateNumberField(ui, "Solid cell cap", static_cast<double>(*plate.maxSolidCells), 0, 1.0,
                                   static_cast<double>(cryo::plate::MAX_STRUCTURAL_CELLS), "")) {
       plate.maxSolidCells = static_cast<int64_t>(std::floor(*v));
       inputChanged = true;
     }
-    hintText("Solid cells are the linear solver's unknowns.");
-    hintText("The GPU backend handles large solid counts best.");
+    if (ImGui::SmallButton("Remove cap##solid")) {
+      plate.maxSolidCells.reset();
+      inputChanged = true;
+    }
+    hintText("Set by this design. Runs over it are refused; remove it to run without a cap.");
   }
 
   }  // Uniform/manual resolution controls

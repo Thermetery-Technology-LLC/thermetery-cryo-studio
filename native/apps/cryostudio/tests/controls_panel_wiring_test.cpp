@@ -18,6 +18,13 @@
 //      disabled item); the same tooltip text also rides an in-panel hint whenever the entry is
 //      disabled or selected; and the advisory jetFromCycleDriveNote gets the residual conjunct's
 //      stand-in (st.cycleStale). The policy itself is pinned by cryostudio::plate_panel_model.
+//   3. E19 no-cap (2026-12-11): there is no default cell cap. The Grid cell cap and Solid cell
+//      cap fields are drawn only for a design that carries the key, each with a "Remove cap"
+//      button that drops the key and marks inputChanged, so the removal joins the panel's one
+//      edit transaction (st.markPlateInputChanged in the epilogue) and is one undoable edit.
+//      Their hint is the plan's one sentence; the 64 B/cell hints are gone. The voxel hint
+//      appends gridMemoryNote against st.hostMemoryBudget, and the advisor card draws its
+//      structural-limit line. The texts themselves are pinned by cryostudio::plate_panel_model.
 //
 // Why a source check
 //   The panel is an ImGui renderer. No headless test can drive it: there is no ImGui harness
@@ -139,6 +146,45 @@ int main(int argc, char** argv) {
     check(contains(src, norm(R"cpp(if (auto note = cryostudio::ui::jetFromCycleDriveNote(jet.drive, poolFromCycleSource,
                                                              poolSpecResolved, st.cycleStale)))cpp")),
           std::string(kCase) + "the advisory is handed the residual conjunct's stand-in (st.cycleStale)");
+  }
+
+  // ---- Case 3: E19 no-cap — cap fields only for a present key, with Remove cap ----
+  {
+    const char* kCase = "no-cap fields: ";
+    const std::string src = norm(raw);
+    const std::string hint =
+        "hintText(\"Set by this design. Runs over it are refused; remove it to run without a cap.\");";
+    struct Field { const char* key; const char* label; const char* button; };
+    for (const Field& f : {Field{"maxTotalCells", "Grid cell cap", "Remove cap##grid"},
+                           Field{"maxSolidCells", "Solid cell cap", "Remove cap##solid"}}) {
+      const std::string key = f.key;
+      const std::string label = f.label;
+      const std::string guard = "if (plate." + key + ".has_value()) { mutedText(\"" + label + "\");";
+      const std::size_t at = src.find(guard);
+      check(at != std::string::npos,
+            std::string(kCase) + label + ": the field is drawn only when plate." + key + " is present");
+      // The guarded block: from the guard to the next card comment.
+      const std::size_t end = at == std::string::npos ? at : src.find("// ----", at);
+      const std::string block =
+          at == std::string::npos ? std::string() : src.substr(at, end == std::string::npos ? end : end - at);
+      check(contains(block, "plateNumberField(ui, \"" + label + "\", static_cast<double>(*plate." + key + ")"),
+            std::string(kCase) + label + ": the field shows the design's own value (no default)");
+      check(contains(block, "if (ImGui::SmallButton(\"" + std::string(f.button) + "\")) { plate." + key +
+                                ".reset(); inputChanged = true; }"),
+            std::string(kCase) + label + ": Remove cap drops the key and marks inputChanged (one edit)");
+      check(contains(block, hint), std::string(kCase) + label + ": the hint is the plan's sentence");
+    }
+    check(contains(src, "if (inputChanged || transition.changed) st.markPlateInputChanged();"),
+          std::string(kCase) + "inputChanged joins the panel's one edit transaction");
+    check(!contains(raw, "64 B") && !contains(raw, "formatCellMemory") &&
+              !contains(raw, "value_or(cryo::plate::MAX_TOTAL_CELLS)") &&
+              !contains(raw, "value_or(cryo::plate::MAX_SOLID_CELLS)"),
+          std::string(kCase) + "no 64 B/cell hint and no default cap remain in the panel");
+    check(contains(src, "if (const std::optional<std::string> memory = gridMemoryNote(*cellEstimate, "
+                        "st.hostMemoryBudget)) note += *memory;"),
+          std::string(kCase) + "the voxel hint appends the memory note against the run budget");
+    check(contains(src, "if (advisor.limitLine.has_value()) warnText(*advisor.limitLine);"),
+          std::string(kCase) + "the advisor card draws its structural-limit line");
   }
 
   return cryo::testing::exitCode();
