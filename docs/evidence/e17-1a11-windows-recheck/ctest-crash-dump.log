@@ -1,0 +1,40 @@
+UpdateCTestConfiguration  from :D:/thermetery-wt-e17-w31/native/build/dev-w64devkit-full/DartConfiguration.tcl
+Test project D:/thermetery-wt-e17-w31/native/build/dev-w64devkit-full
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 244
+    Start 244: cryostudio::crash_dump
+
+244: Test command: D:\thermetery-wt-e17-w31\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio_crash_dump_test.exe
+244: Working Directory: D:/thermetery-wt-e17-w31/native/build/dev-w64devkit-full/apps/cryostudio
+244: Test timeout computed to be: 10000000
+244: crash_dump: filtered report says: minidump: C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-18484-1192398375\filtered\CryoStudio\crashes\crash-20261211-020656-18792.dmp (written; filtered by the app: 497 stack words kept, 1075 non-zero stack words cleared, 621 other non-zero bytes cleared; 3 threads, 13 modules)
+244: crash_dump: filtered dump C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-18484-1192398375\filtered\CryoStudio\crashes\crash-20261211-020656-18792.dmp is 32874 bytes, flags 0x1028, 13 streams
+244: crash_dump: filtered dump stacks: 3 threads, 13 modules (0 ignored), 257 words into a module, 240 into a stack, 2182 zero, 0 other
+244: crash_dump: filtered dump thread 0 (id 0x1604): 251 words into a module, 232 into a stack, 1950 zero, 0 other
+244: crash_dump: filtered dump thread 1 (id 0x1204): 3 words into a module, 4 into a stack, 116 zero, 0 other
+244: crash_dump: filtered dump thread 2 (id 0xea0): 3 words into a module, 4 into a stack, 116 zero, 0 other
+244: crash_dump: filtered dump: the exception stream names thread 0 (id 0x1604)
+244: crash_dump: library report says: minidump: C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-18484-1192398375\library\CryoStudio\crashes\crash-20261211-020656-20624.dmp (written; not filtered by the app: test seam)
+244: crash_dump: library dump C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-18484-1192398375\library\CryoStudio\crashes\crash-20261211-020656-20624.dmp is 32874 bytes, flags 0x1028, 13 streams
+244: crash_dump: the library alone left S in the dump (16 of 16 32-byte pieces of S found, Flags 0x1028)
+244: crash_dump: control report says: minidump: C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-18484-1192398375\control\CryoStudio\crashes\crash-20261211-020656-16908.dmp (written; not filtered by the app: test seam)
+244: crash_dump: control dump C:\Users\ADMINI~1\AppData\Local\Temp\cryo-crash-dump-18484-1192398375\control\CryoStudio\crashes\crash-20261211-020656-16908.dmp is 105330 bytes, flags 0x1060, 13 streams
+244: crash_dump: 23 Windows cases ran and pass
+244: crash_dump: dump types, minidump reading, refusals, byte search, patterns and the app's stack filter pass
+1/1 Test #244: cryostudio::crash_dump ...........   Passed    0.22 sec
+
+The following tests passed:
+	cryostudio::crash_dump
+
+100% tests passed, 0 tests failed out of 1
+
+Label Time Summary:
+app    =   0.22 sec*proc (1 test)
+cpu    =   0.22 sec*proc (1 test)
+
+Total Test time (real) =   0.23 sec

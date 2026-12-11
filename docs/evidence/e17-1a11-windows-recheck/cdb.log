@@ -1,0 +1,202 @@
+﻿===== FILTERED (app filter) C:\Users\Administrator\AppData\Local\Temp\cryo-1a11-dump\CryoStudio\crashes\crash-20261211-021510-27212.dmp
+
+************* Preparing the environment for Debugger Extensions Gallery repositories **************
+   ExtensionRepository : Implicit
+   UseExperimentalFeatureForNugetShare : true
+   AllowNugetExeUpdate : true
+   NonInteractiveNuget : true
+   AllowNugetMSCredentialProviderInstall : true
+   AllowParallelInitializationOfLocalRepositories : true
+   EnableRedirectToChakraJsProvider : false
+
+   -- Configuring repositories
+      ----> Repository : LocalInstalled, Enabled: true
+      ----> Repository : UserExtensions, Enabled: true
+
+>>>>>>>>>>>>> Preparing the environment for Debugger Extensions Gallery repositories completed, duration 0.000 seconds
+
+************* Waiting for Debugger Extensions Gallery to Initialize **************
+
+>>>>>>>>>>>>> Waiting for Debugger Extensions Gallery to Initialize completed, duration 0.016 seconds
+   ----> Repository : UserExtensions, Enabled: true, Packages count: 0
+   ----> Repository : LocalInstalled, Enabled: true, Packages count: 30
+
+Microsoft (R) Windows Debugger Version 10.0.28000.2705 AMD64
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+
+Loading Dump File [C:\Users\Administrator\AppData\Local\Temp\cryo-1a11-dump\CryoStudio\crashes\crash-20261211-021510-27212.dmp]
+User Mini Dump File: Only registers, stack and portions of memory are available
+
+
+************* Path validation summary **************
+Response                         Time (ms)     Location
+OK                                             D:\thermetery-wt-e17-w31\native\build\dev-w64devkit-full\apps\cryostudio
+Symbol search path is: D:\thermetery-wt-e17-w31\native\build\dev-w64devkit-full\apps\cryostudio
+Executable search path is: 
+Windows 10 Version 19044 MP (20 procs) Free x64
+Product: WinNt, suite: SingleUserTS
+Edition build lab: 19041.1.amd64fre.vb_release.191206-1406
+Debug session time: Fri Dec 11 02:15:10.000 2026 (UTC - 8:00)
+System Uptime: not available
+Process Uptime: not available
+.............
+This dump file has an exception of interest stored in it.
+The stored exception information can be accessed via .ecxr
+(6a4c.2d34): Unknown exception - code e0c1a10a (first/second chance not available)
+For analysis of this file, run !analyze -v
+ntdll!NtGetContextThread+0x14:
+00007ffb`19e8eef4 0000            add     byte ptr [rax],al ds:00000000`000000f2=??
+0:000> cdb: Reading initial command '.ecxr; k; ~*k; q'
+rax=00007ff7800de600 rbx=00000000005ffb20 rcx=00009490275fd96e
+rdx=00007ffb19e147b1 rsi=0000000000000003 rdi=0000000000000009
+rip=00007ffb1776cd29 rsp=00000000005ffa10 rbp=0000000000c22410
+ r8=00000000007764d0  r9=00000000c000000f r10=00007ffb1776fd43
+r11=00000000c000000f r12=00007ff7800de698 r13=0000000000c22410
+r14=0000000000000000 r15=0000000000c22360
+iopl=0         nv up ei pl nz na pe nc
+cs=0033  ss=002b  ds=002b  es=002b  fs=0053  gs=002b             efl=00000202
+KERNELBASE!RaiseException+0x69:
+00007ffb`1776cd29 0000            add     byte ptr [rax],al ds:00007ff7`800de600=??
+  *** Stack trace for last set context - .thread/.cxr resets it
+*** WARNING: Unable to verify timestamp for cryostudio_crash_dump_test.exe
+Child-SP          RetAddr               Call Site
+00000000`005ffa10 00007ff7`7fba15ff     KERNELBASE!RaiseException+0x69
+00000000`005ffaf0 00007ff7`7fca33ab     cryostudio_crash_dump_test+0x15ff
+00000000`005ffd30 00007ff7`7fba10da     cryostudio_crash_dump_test+0x1033ab
+00000000`005ffe60 00007ff7`7fba1456     cryostudio_crash_dump_test+0x10da
+00000000`005fff00 00007ffb`18357034     cryostudio_crash_dump_test+0x1456
+00000000`005fff30 00007ffb`19e426a1     kernel32!BaseThreadInitThunk+0x14
+00000000`005fff60 00000000`00000000     ntdll!RtlUserThreadStart+0x21
+
+.  0  Id: 6a4c.2d34 Suspend: 0 Teb: 00000000`002e0000 Unfrozen
+Child-SP          RetAddr               Call Site
+00000000`005fb3f8 00000000`00000000     ntdll!NtGetContextThread+0x14
+
+   1  Id: 6a4c.bb4 Suspend: 0 Teb: 00000000`002e2000 Unfrozen
+Child-SP          RetAddr               Call Site
+00000000`00a6fc28 00007ffb`19e42e17     ntdll!ZwWaitForWorkViaWorkerFactory+0x14
+00000000`00a6fc30 00007ffb`18357034     ntdll!TpReleaseCleanupGroupMembers+0x747
+00000000`00a6ff30 00007ffb`19e426a1     kernel32!BaseThreadInitThunk+0x14
+00000000`00a6ff60 00000000`00000000     ntdll!RtlUserThreadStart+0x21
+
+   2  Id: 6a4c.1cac Suspend: 0 Teb: 00000000`002e4000 Unfrozen
+Child-SP          RetAddr               Call Site
+00000000`0142fc28 00007ffb`19e42e17     ntdll!ZwWaitForWorkViaWorkerFactory+0x14
+00000000`0142fc30 00007ffb`18357034     ntdll!TpReleaseCleanupGroupMembers+0x747
+00000000`0142ff30 00007ffb`19e426a1     kernel32!BaseThreadInitThunk+0x14
+00000000`0142ff60 00000000`00000000     ntdll!RtlUserThreadStart+0x21
+quit:
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\atlmfc.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\concurrency.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\cpp_rest.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\ObjectiveC.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\stl.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Data.Json.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Geolocation.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Sensors.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Media.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\windows.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\winrt.natvis'
+cdb exit 0
+===== LIBRARY only C:\Users\Administrator\AppData\Local\Temp\cryo-1a11-libdump\CryoStudio\crashes\crash-20261211-021510-14560.dmp
+
+************* Preparing the environment for Debugger Extensions Gallery repositories **************
+   ExtensionRepository : Implicit
+   UseExperimentalFeatureForNugetShare : true
+   AllowNugetExeUpdate : true
+   NonInteractiveNuget : true
+   AllowNugetMSCredentialProviderInstall : true
+   AllowParallelInitializationOfLocalRepositories : true
+   EnableRedirectToChakraJsProvider : false
+
+   -- Configuring repositories
+      ----> Repository : LocalInstalled, Enabled: true
+      ----> Repository : UserExtensions, Enabled: true
+
+>>>>>>>>>>>>> Preparing the environment for Debugger Extensions Gallery repositories completed, duration 0.000 seconds
+
+************* Waiting for Debugger Extensions Gallery to Initialize **************
+
+>>>>>>>>>>>>> Waiting for Debugger Extensions Gallery to Initialize completed, duration 0.015 seconds
+   ----> Repository : UserExtensions, Enabled: true, Packages count: 0
+   ----> Repository : LocalInstalled, Enabled: true, Packages count: 30
+
+Microsoft (R) Windows Debugger Version 10.0.28000.2705 AMD64
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+
+Loading Dump File [C:\Users\Administrator\AppData\Local\Temp\cryo-1a11-libdump\CryoStudio\crashes\crash-20261211-021510-14560.dmp]
+User Mini Dump File: Only registers, stack and portions of memory are available
+
+
+************* Path validation summary **************
+Response                         Time (ms)     Location
+OK                                             D:\thermetery-wt-e17-w31\native\build\dev-w64devkit-full\apps\cryostudio
+Symbol search path is: D:\thermetery-wt-e17-w31\native\build\dev-w64devkit-full\apps\cryostudio
+Executable search path is: 
+Windows 10 Version 19044 MP (20 procs) Free x64
+Product: WinNt, suite: SingleUserTS
+Edition build lab: 19041.1.amd64fre.vb_release.191206-1406
+Debug session time: Fri Dec 11 02:15:10.000 2026 (UTC - 8:00)
+System Uptime: not available
+Process Uptime: not available
+.............
+This dump file has an exception of interest stored in it.
+The stored exception information can be accessed via .ecxr
+(38e0.1324): Unknown exception - code e0c1a10a (first/second chance not available)
+For analysis of this file, run !analyze -v
+ntdll!NtGetContextThread+0x14:
+00007ffb`19e8eef4 c3              ret
+0:000> cdb: Reading initial command '.ecxr; k; ~*k; q'
+rax=00007ff7800de600 rbx=00000000005ffb20 rcx=0000d0608ad4d83c
+rdx=00007ffb19e147b1 rsi=0000000000000003 rdi=0000000000000008
+rip=00007ffb1776cd29 rsp=00000000005ffa10 rbp=0000000000ac2410
+ r8=00000000000f64d0  r9=00000000c000000f r10=00007ffb1776fd43
+r11=00000000c000000f r12=00007ff7800de698 r13=0000000000ac2410
+r14=0000000000000000 r15=0000000000ac2360
+iopl=0         nv up ei pl nz na pe nc
+cs=0033  ss=002b  ds=002b  es=002b  fs=0053  gs=002b             efl=00000202
+KERNELBASE!RaiseException+0x69:
+00007ffb`1776cd29 0f1f440000      nop     dword ptr [rax+rax]
+  *** Stack trace for last set context - .thread/.cxr resets it
+*** WARNING: Unable to verify timestamp for cryostudio_crash_dump_test.exe
+Child-SP          RetAddr               Call Site
+00000000`005ffa10 00007ff7`7fba15ff     KERNELBASE!RaiseException+0x69
+00000000`005ffaf0 00007ff7`7fca33ab     cryostudio_crash_dump_test+0x15ff
+00000000`005ffd30 00007ff7`7fba10da     cryostudio_crash_dump_test+0x1033ab
+00000000`005ffe60 00007ff7`7fba1456     cryostudio_crash_dump_test+0x10da
+00000000`005fff00 00007ffb`18357034     cryostudio_crash_dump_test+0x1456
+00000000`005fff30 00007ffb`19e426a1     kernel32!BaseThreadInitThunk+0x14
+00000000`005fff60 00000000`00000000     ntdll!RtlUserThreadStart+0x21
+
+.  0  Id: 38e0.1324 Suspend: 0 Teb: 00000000`0030a000 Unfrozen
+Child-SP          RetAddr               Call Site
+00000000`005fb3f8 00000000`00000000     ntdll!NtGetContextThread+0x14
+
+   1  Id: 38e0.7330 Suspend: 0 Teb: 00000000`0030c000 Unfrozen
+Child-SP          RetAddr               Call Site
+00000000`008cfc28 00007ffb`19e42e17     ntdll!ZwWaitForWorkViaWorkerFactory+0x14
+00000000`008cfc30 00007ffb`18357034     ntdll!TpReleaseCleanupGroupMembers+0x747
+00000000`008cff30 00007ffb`19e426a1     kernel32!BaseThreadInitThunk+0x14
+00000000`008cff60 00000000`00000000     ntdll!RtlUserThreadStart+0x21
+
+   2  Id: 38e0.6dec Suspend: 0 Teb: 00000000`0030e000 Unfrozen
+Child-SP          RetAddr               Call Site
+00000000`0121fc28 00007ffb`19e42e17     ntdll!ZwWaitForWorkViaWorkerFactory+0x14
+00000000`0121fc30 00007ffb`18357034     ntdll!TpReleaseCleanupGroupMembers+0x747
+00000000`0121ff30 00007ffb`19e426a1     kernel32!BaseThreadInitThunk+0x14
+00000000`0121ff60 00000000`00000000     ntdll!RtlUserThreadStart+0x21
+quit:
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\atlmfc.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\concurrency.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\cpp_rest.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\ObjectiveC.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\stl.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Data.Json.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Geolocation.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Sensors.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Media.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\windows.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\winrt.natvis'
+cdb exit 0

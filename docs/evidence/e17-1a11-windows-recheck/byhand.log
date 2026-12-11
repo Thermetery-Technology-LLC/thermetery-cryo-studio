@@ -1,0 +1,53 @@
+﻿exists before: False False
+
+child exit -524181238
+
+child exit -524181238
+== filtered listing
+
+Name                            Length
+----                            ------
+crash-20261211-021510-27212.dmp  32874
+crash-20261211-021510-27212.txt    818
+
+
+
+minidump: C:\Users\ADMINI~1\AppData\Local\Temp\cryo-1a11-dump\CryoStudio\crashes\crash-20261211-021510-27212.dmp (written; filtered by the app: 497 stack words kept, 1058 non-zero stack words cleared, 621 other non-zero bytes cleared; 3 threads, 13 modules)
+== library listing
+
+Name                            Length
+----                            ------
+crash-20261211-021510-14560.dmp  32874
+crash-20261211-021510-14560.txt    722
+
+
+
+minidump: C:\Users\ADMINI~1\AppData\Local\Temp\cryo-1a11-libdump\CryoStudio\crashes\crash-20261211-021510-14560.dmp (written; not filtered by the app: test seam)
+== before second child
+
+Name                            Length
+----                            ------
+crash-20261211-021510-27212.dmp  32874
+crash-20261211-021510-27212.txt    818
+crash-leftover.dmp.part              0
+crash-leftover.dmp.tmp               0
+crash-leftover.txt                   0
+
+
+
+
+child exit -524181238
+== after second child
+
+Name                            Length
+----                            ------
+crash-20261211-021510-27212.dmp  32874
+crash-20261211-021510-27212.txt    818
+crash-20261211-021527-3168.dmp   32874
+crash-20261211-021527-3168.txt     816
+crash-leftover.txt                   0
+
+
+
+minidump: C:\Users\ADMINI~1\AppData\Local\Temp\cryo-1a11-dump\CryoStudio\crashes\crash-20261211-021510-27212.dmp (written; filtered by the app: 497 stack words kept, 1058 non-zero stack words cleared, 621 other non-zero bytes cleared; 3 threads, 13 modules)
+minidump: C:\Users\ADMINI~1\AppData\Local\Temp\cryo-1a11-dump\CryoStudio\crashes\crash-20261211-021527-3168.dmp (written; filtered by the app: 488 stack words kept, 1071 non-zero stack words cleared, 621 other non-zero bytes cleared; 3 threads, 13 modules)
