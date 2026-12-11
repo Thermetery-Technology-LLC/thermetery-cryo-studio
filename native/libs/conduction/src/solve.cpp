@@ -137,6 +137,7 @@ class DefaultThreadsBackend final : public ConductionBackend {
   void setHostHeadroom(std::optional<std::uint64_t> bytes) override { backend_->setHostHeadroom(bytes); }
   std::uint64_t retainedHostBytes() const override { return backend_->retainedHostBytes(); }
   void releaseRetained() override { backend_->releaseRetained(); }
+  void setSolveMonitor(SolveMonitor monitor) override { backend_->setSolveMonitor(std::move(monitor)); }
 
  private:
   std::unique_ptr<ConductionBackend> backend_;

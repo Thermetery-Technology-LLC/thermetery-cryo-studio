@@ -43,6 +43,8 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -221,6 +223,28 @@ struct GpuFieldHandle;
 /// no shaderFloat64 Vulkan device is reachable; Cpu is the forced mode the CPU test suites use.
 enum class BackendPreference { Gpu, Cpu };
 
+/// Measured state of a running Uniform PCG solve, reported by the backend to its monitor:
+/// set-up polls (iteration 0, both residuals NaN) after assembly (CPU, GPU) and after the
+/// device arena is ready (GPU); then iteration 0 with residual == initialResidual; then one
+/// report per CPU iteration or per GPU chunk boundary (iteration chunk-quantized), each right
+/// after the residual is appended to residualHistory and before the convergence test.
+/// residual/initialResidual are the recursive relative residual the convergence test reads.
+struct SolveIteration {
+  std::int64_t iteration{0};
+  std::int64_t maxIterations{0};
+  double initialResidual{std::numeric_limits<double>::quiet_NaN()};
+  double residual{std::numeric_limits<double>::quiet_NaN()};
+  double tolerance{0.0};
+};
+/// Report-and-poll hook. Called on the thread that called solve(), never inside a parallel
+/// pass; it must not alter solver state. It may stop the solve by throwing SolveCancelled,
+/// which solve() propagates with no CPU fallback, no published field and fallbackReason()
+/// empty. Absent => never called and nothing changes.
+using SolveMonitor = std::function<void(const SolveIteration&)>;
+/// Thrown to stop a run (by a SolveMonitor or a progress callback; from round 2 also by an
+/// engine pass whose cancel predicate is true). Deliberately NOT a std::exception.
+struct SolveCancelled {};
+
 /// A conduction solver engine. Both engines consume the SAME assembly (assemble.cpp) and honor
 /// the same ConductionProblem/ConductionSolution shapes. Backend objects are caller-owned and
 /// must outlive each synchronous solve; portable callers serialize calls to one instance. The
@@ -265,6 +289,9 @@ class ConductionBackend {
   virtual std::uint64_t retainedHostBytes() const { return 0; }
   /// Free the state retainedHostBytes() counts; the next solve rebuilds it. Default: nothing.
   virtual void releaseRetained() {}
+  /// Install (empty function: clear) the monitor every later solve() on this instance reports
+  /// to. Set only between solves, by the thread that runs them. Default: ignored.
+  virtual void setSolveMonitor(SolveMonitor /*monitor*/) {}
 };
 
 struct ConductionDevice {

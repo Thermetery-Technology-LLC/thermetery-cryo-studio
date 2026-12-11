@@ -101,6 +101,12 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cpu::thread_pool" COMMAND thread_pool_test)
   set_tests_properties("cpu::thread_pool" PROPERTIES LABELS "cpu" TIMEOUT 60)
 
+  # E19 run window: the solve-monitor contract (types, defaulted virtual, the default-width
+  # wrapper's forwarding); the engine report and cancel cases join it in later steps.
+  cryo_add_conduction_test(conduction_monitor_test tests/conduction_monitor_test.cpp)
+  add_test(NAME "cpu::conduction_monitor" COMMAND conduction_monitor_test)
+  set_tests_properties("cpu::conduction_monitor" PROPERTIES LABELS "cpu;determinism")
+
   cryo_add_conduction_test(conduction_workspace_test tests/conduction_workspace_test.cpp)
   add_test(NAME "cpu::conduction_workspace" COMMAND conduction_workspace_test)
   set_tests_properties("cpu::conduction_workspace" PROPERTIES LABELS "cpu")
