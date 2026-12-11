@@ -4,7 +4,7 @@
 # The source list grows with the build steps of the alpha plan (section 7); each step adds the
 # files it builds.
 add_executable(e19_alpha
-  main.cpp common.cpp geometry.cpp mac.cpp bicgstab.cpp poisson.cpp energy.cpp checks.cpp)
+  main.cpp common.cpp geometry.cpp mac.cpp bicgstab.cpp poisson.cpp energy.cpp momentum.cpp checks.cpp)
 target_include_directories(e19_alpha PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${CMAKE_SOURCE_DIR}/libs/conduction/src")   # thread_pool.hpp, cpu_threads.hpp, faces.hpp,

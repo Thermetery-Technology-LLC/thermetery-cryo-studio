@@ -50,9 +50,20 @@ $E check --which v1,geom,mac,v2,v3,v4-lite    # analytic checks; --out DIR write
 Checks built so far (build steps B1 to B5): `v1` (writer, fixed-block reductions at widths 1, 3,
 8, 20), `geom` (the nine rows of the plan's counts table, port faces, Robin order), `mac` (face
 spaces), `v2` (BiCGStab), `v3` (Poisson operator identity), `v4` (Poisson manufactured solution
-on `bore` at cpm 2, 3, 4; cpm 4 has 921,600 total cells and belongs to the repeat set) 
-`v4-lite` (cpm 2 and 3 only) and `v5` (the fluid energy operator on a 4 x 4 x 16 mm box at three
-spacings, upwind and van Leer orders in L1 and L2).
+on `bore` at cpm 2, 3, 4; cpm 4 has 921,600 total cells and belongs to the repeat set),
+`v4-lite` (cpm 2 and 3 only), `v5` (the fluid energy operator on a 4 x 4 x 16 mm box at three
+spacings, upwind and van Leer orders in L1 and L2), `v12` (the momentum convection operator on the
+same box, inflow on -x and -y, outflow on +x and +y) and `mom` (build step B7 on the plates: the
+diagonal dominance of the momentum rows on the step-0 field of `serp cpm 2` at 3 g/s, and a zero
+residual for a zero field).
+
+`v12` with van Leer does not pass as written at B7: three of its eight order conditions fall
+outside 1.8 to 2.2 (u at the fine pair, 1.64 in L1; v at the coarse pair, 2.28 in L2). The cause
+is in the boundary treatment of plan 2.5, which the manufactured fields excite: the tangential
+inflow-plane ghost (value at `\Delta x/2`, coefficient `2\mu\Delta x`) has an `O(1)` local
+truncation where `\partial^2 u_t/\partial n^2 \neq 0`, and the inflow convection carries the
+resulting error through the box; the axial outflow fold sets the zero gradient `\Delta x/2` inside
+the outflow plane. The check is left as written; the diagnosis is with the lead.
 
 Run outputs never go into the repository; they go under the E19 scratch folder
 (`e19-scratch/alpha/runs/<series>/<label>/`).

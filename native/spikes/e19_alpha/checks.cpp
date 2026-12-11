@@ -10,6 +10,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <utility>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -20,6 +21,7 @@
 #include "energy.hpp"
 #include "geometry.hpp"
 #include "mac.hpp"
+#include "momentum.hpp"
 #include "poisson.hpp"
 
 namespace e19a {
@@ -738,6 +740,263 @@ void checkV5(Reporter& rep, const CheckOptions& opt) {
   if (!opt.outDir.empty()) writeFile(opt.outDir + "/v5.json", j.finish());
 }
 
+// ---- V12: momentum convection operator, manufactured solution ---------------------------------------
+/// Centre of face f of F[axis] in metres (grid origin at 0).
+std::array<double, 3> faceCentre(const Geometry& g, const Mac& mac, int axis, int32_t f) {
+  const FaceSpace& F = mac.F[static_cast<std::size_t>(axis)];
+  const int32_t L = F.lo[static_cast<std::size_t>(f)], H = F.hi[static_cast<std::size_t>(f)];
+  const int32_t P = L >= 0 ? L : H;
+  int64_t c[3] = {0, 0, 0};
+  g.ijk(g.cellOf[static_cast<std::size_t>(P)], c[0], c[1], c[2]);
+  std::array<double, 3> x{};
+  for (int q = 0; q < 3; ++q) x[static_cast<std::size_t>(q)] = (static_cast<double>(c[q]) + 0.5) * g.dx;
+  x[static_cast<std::size_t>(axis)] += (L >= 0 ? 0.5 : -0.5) * g.dx;
+  return x;
+}
+
+struct V12Level {
+  int cpmm;
+  std::array<NormErr, 2> e;  // u (x-faces), v (y-faces)
+  int sweeps{0};
+  bool sweepCap{false};
+  int64_t bicgIterations{0};
+  int bicgFailures{0};
+};
+
+/// The 4 x 4 x 16 mm box with inflow port faces on -x and -y, outflow on +x and +y, walls on +-z;
+/// frozen uniform flux (U, V, 0), V = U / 2, U for a cell Reynolds number of 10 at dx = 0.5 mm.
+/// u = cos(pi xi) cos(pi eta) sin(pi zeta) on x-faces, v = u / 2 on y-faces, w = 0.
+V12Level v12Solve(int cpmm, Scheme scheme, int threads) {
+  const Props props;
+  const double dx = 1e-3 / static_cast<double>(cpmm);
+  const Geometry g = makeBoxGeometry(16 * cpmm, 4 * cpmm, 4 * cpmm, dx, {0, 2}, {1, 3});
+  const Mac mac = buildMac(g);
+  const std::array<MomentumTopology, 3> topo = buildMomentumTopologies(g, mac);
+  const double L = 16e-3, W = 4e-3, H = 4e-3;
+  const double pi = 3.14159265358979323846;
+  const double kx = pi / L, ky = pi / W, kz = pi / H, k2 = kx * kx + ky * ky + kz * kz;
+  const double U = 10.0 * props.mu / (props.rho * 0.5e-3);
+  const double V = 0.5 * U;
+  const double amp[2] = {1.0, 0.5};
+  const auto exact = [&](int comp, const std::array<double, 3>& x) {
+    return amp[comp] * std::cos(kx * x[0]) * std::cos(ky * x[1]) * std::sin(kz * x[2]);
+  };
+  const auto source = [&](int comp, const std::array<double, 3>& x) {
+    const double cx = std::cos(kx * x[0]), sx = std::sin(kx * x[0]), cy = std::cos(ky * x[1]),
+                 sy = std::sin(ky * x[1]), sz = std::sin(kz * x[2]);
+    const double u = amp[comp] * cx * cy * sz;
+    const double ux = -amp[comp] * kx * sx * cy * sz, uy = -amp[comp] * ky * cx * sy * sz;
+    return props.rho * (U * ux + V * uy) + props.mu * k2 * u;
+  };
+  const double rdx2 = props.rho * dx * dx;
+  Flow adv, fld;
+  std::array<std::vector<double>, 3> src;
+  for (int a = 0; a < 3; ++a) {
+    const FaceSpace& F = mac.F[static_cast<std::size_t>(a)];
+    const double mAdv = a == 0 ? props.rho * U * dx * dx : (a == 1 ? props.rho * V * dx * dx : 0.0);
+    adv.m[static_cast<std::size_t>(a)].assign(static_cast<std::size_t>(F.size()), mAdv);
+    fld.m[static_cast<std::size_t>(a)].assign(static_cast<std::size_t>(F.size()), 0.0);
+    src[static_cast<std::size_t>(a)].assign(static_cast<std::size_t>(F.size()), 0.0);
+    if (a == 2) continue;
+    for (int64_t f = 0; f < F.size(); ++f) {
+      const std::array<double, 3> x = faceCentre(g, mac, a, static_cast<int32_t>(f));
+      if (F.kind[static_cast<std::size_t>(f)] != FaceKind::Interior)
+        fld.m[static_cast<std::size_t>(a)][static_cast<std::size_t>(f)] = rdx2 * exact(a, x);
+      else
+        src[static_cast<std::size_t>(a)][static_cast<std::size_t>(f)] = source(a, x) * dx * dx * dx;
+    }
+  }
+  MomentumExtras ex;
+  ex.field = &fld;
+  ex.source = &src;
+  ex.inflowTangent = [&](int axis, int32_t f, int dir) {
+    std::array<double, 3> x = faceCentre(g, mac, axis, f);
+    x[static_cast<std::size_t>(dir / 2)] = 0.0;  // the inflow planes are -x and -y, at 0
+    return axis < 2 ? exact(axis, x) : 0.0;
+  };
+  Pool pool(resolveWidth(threads, mac.F[0].unknowns()));
+  V12Level lv;
+  lv.cpmm = cpmm;
+  const bool vl = scheme == Scheme::VanLeer;
+  while (true) {
+    double change = 0.0;
+    for (int a = 0; a < 2; ++a) {
+      Op7 A;
+      std::vector<double> rhs;
+      assembleMomentum(pool, g, mac, topo[static_cast<std::size_t>(a)], props, adv,
+                       std::numeric_limits<double>::infinity(), scheme, A, rhs, &ex);
+      std::vector<double> x = rowVelocities(mac, props, dx, a, fld);
+      const std::vector<double> x0 = x;
+      const KrylovResult k = bicgstab(pool, A, rhs.data(), x.data(), 1e-12, 20000);
+      lv.bicgIterations += k.iterations;
+      if (k.status != KrylovStatus::Converged) ++lv.bicgFailures;
+      const FaceSpace& F = mac.F[static_cast<std::size_t>(a)];
+      for (int64_t r = 0; r < A.n; ++r) {
+        change = std::max(change, std::fabs(x[static_cast<std::size_t>(r)] - x0[static_cast<std::size_t>(r)]));
+        fld.m[static_cast<std::size_t>(a)][static_cast<std::size_t>(F.faceOf[static_cast<std::size_t>(r)])] =
+            x[static_cast<std::size_t>(r)] * rdx2;
+      }
+    }
+    ++lv.sweeps;
+    if (!vl || change <= 1e-10) break;
+    if (lv.sweeps >= 200) {
+      lv.sweepCap = true;
+      break;
+    }
+  }
+  for (int a = 0; a < 2; ++a) {
+    const FaceSpace& F = mac.F[static_cast<std::size_t>(a)];
+    double s1 = 0.0, s2 = 0.0, smax = 0.0;
+    for (int64_t r = 0; r < F.unknowns(); ++r) {
+      const int32_t f = F.faceOf[static_cast<std::size_t>(r)];
+      const double u = fld.m[static_cast<std::size_t>(a)][static_cast<std::size_t>(f)] / rdx2;
+      const double e = std::fabs(u - exact(a, faceCentre(g, mac, a, f)));
+      s1 += e;
+      s2 += e * e;
+      smax = std::max(smax, e);
+    }
+    const double n = static_cast<double>(F.unknowns());
+    lv.e[static_cast<std::size_t>(a)] = {s1 / n, std::sqrt(s2 / n), smax};
+  }
+  return lv;
+}
+
+void checkV12(Reporter& rep, const CheckOptions& opt) {
+  rep.line("== v12 momentum convection operator, manufactured solution (4 x 4 x 16 mm box, dx 0.5, 0.25, 0.125 mm)");
+  const int cpmms[3] = {2, 4, 8};
+  JsonWriter j;
+  j.kv("schema", "e19-alpha-check-v12-1");
+  j.kvArray("cellsPerMm", std::vector<int>{2, 4, 8});
+  for (const Scheme s : {Scheme::Upwind, Scheme::VanLeer}) {
+    const std::string sn = schemeName(s);
+    std::vector<V12Level> lv;
+    for (const int c : cpmms) {
+      lv.push_back(v12Solve(c, s, opt.threads));
+      const V12Level& l = lv.back();
+      rep.expect(!l.sweepCap && l.bicgFailures == 0,
+                 "v12 " + sn + " dx 1/" + fmt(c) + " mm: sweeps " + fmt(l.sweeps) + ", BiCGStab iterations " +
+                     fmt(l.bicgIterations) + ", failures " + fmt(l.bicgFailures) + "; u L1 " + fmt(l.e[0].l1) + " L2 " +
+                     fmt(l.e[0].l2) + " Linf " + fmt(l.e[0].linf) + "; v L1 " + fmt(l.e[1].l1) + " L2 " +
+                     fmt(l.e[1].l2) + " Linf " + fmt(l.e[1].linf));
+    }
+    const double lo = s == Scheme::Upwind ? 0.8 : 1.8, hi = s == Scheme::Upwind ? 1.2 : 2.2;
+    j.beginObject(sn);
+    for (int comp = 0; comp < 2; ++comp) {
+      const std::string cn = comp == 0 ? "u" : "v";
+      std::vector<double> l1, l2, li, p1s, p2s, pis;
+      for (const V12Level& l : lv) {
+        l1.push_back(l.e[static_cast<std::size_t>(comp)].l1);
+        l2.push_back(l.e[static_cast<std::size_t>(comp)].l2);
+        li.push_back(l.e[static_cast<std::size_t>(comp)].linf);
+      }
+      for (std::size_t q = 0; q < 2; ++q) {
+        const double p1 = order2(l1[q], l1[q + 1]), p2 = order2(l2[q], l2[q + 1]), pi = order2(li[q], li[q + 1]);
+        p1s.push_back(p1);
+        p2s.push_back(p2);
+        pis.push_back(pi);
+        const std::string pair = "(1/" + fmt(cpmms[q]) + ",1/" + fmt(cpmms[q + 1]) + " mm)";
+        const std::string band = " (" + fmt(lo) + " to " + fmt(hi) + ")";
+        rep.expect(p1 >= lo && p1 <= hi, "v12 " + sn + " " + cn + " order L1 " + pair + " = " + fmt(p1) + band);
+        rep.expect(p2 >= lo && p2 <= hi, "v12 " + sn + " " + cn + " order L2 " + pair + " = " + fmt(p2) + band);
+        rep.line("INFO v12 " + sn + " " + cn + " order Linf " + pair + " = " + fmt(pi) + " (reported)");
+      }
+      j.beginObject(cn);
+      j.kvArray("L1", l1);
+      j.kvArray("L2", l2);
+      j.kvArray("Linf", li);
+      j.kvArray("pL1", p1s);
+      j.kvArray("pL2", p2s);
+      j.kvArray("pLinf", pis);
+      j.endObject();
+    }
+    std::vector<int64_t> sw, its;
+    for (const V12Level& l : lv) {
+      sw.push_back(l.sweeps);
+      its.push_back(l.bicgIterations);
+    }
+    j.kvArray("sweeps", sw);
+    j.kvArray("bicgIterations", its);
+    j.endObject();
+  }
+  if (!opt.outDir.empty()) writeFile(opt.outDir + "/v12.json", j.finish());
+}
+
+// ---- mom: the other conditions of build step B7 ------------------------------------------------------
+std::string violationsLine(const MatrixViolations& v) {
+  return "rows " + fmt(v.rows) + ", interior violations " + fmt(v.interior) + ", outflowBackflow " +
+         fmt(v.outflowBackflow) + ", min (a_P - sum a_nb) / a_P " + fmt(v.minRelMargin);
+}
+
+void checkMom(Reporter& rep, const CheckOptions& opt) {
+  rep.line("== mom momentum assembly on the plates (B7): M-matrix rows on the step-0 field, zero field");
+  const Props props;
+  // serp cpm 2 at SP3 (3 g/s): the step-0 field
+  {
+    const Geometry g = buildCase({CaseKind::Serpentine, 2});
+    const Mac mac = buildMac(g);
+    const std::array<MomentumTopology, 3> topo = buildMomentumTopologies(g, mac);
+    std::array<int64_t, 5> kinds{};
+    for (const MomentumTopology& t : topo)
+      for (const MomentumSide& s : t.side) ++kinds[static_cast<std::size_t>(s.kind)];
+    rep.line("INFO mom serp cpm 2 side kinds: Unknown " + fmt(kinds[0]) + ", Known " + fmt(kinds[1]) + ", GhostWall " +
+             fmt(kinds[2]) + ", InflowPlane " + fmt(kinds[3]) + ", Fold " + fmt(kinds[4]));
+    const double mdot = 0.003;
+    Pool pool(resolveWidth(opt.threads, g.fluidCells()));
+    Flow raw = initialFlow(g, mac, mdot);
+    Flow flow = raw;
+    PoissonWrapper pw(g, opt.threads);
+    std::vector<double> phi;
+    const PoissonWrapper::Out o = projectStartField(pool, g, mac, pw, flow, 1e-10, phi);
+    std::vector<double> div;
+    cellDivergence(pool, g, mac, flow, div);
+    const double rCont = maxAbs(pool, div.data(), g.fluidCells()) / mdot;
+    rep.expect(o.ok && rCont <= 1e-9, "mom serp cpm 2 SP3 step 0: Poisson ok " + std::string(o.ok ? "true" : "false") +
+                                          ", cold PCG iterations " + fmt(o.iterations) + ", relRes " + fmt(o.relRes) +
+                                          ", max |div| / mdot_b " + fmt(rCont));
+    // pseudo-time steps spanning the calibration range of 6.5 (cfl C 10 and 640, visc c 0.003 and 0.1)
+    const double Ub = mdot / (props.rho * 16e-6);
+    const double tVisc = props.rho * 16e-6 / props.mu;
+    const std::vector<std::pair<std::string, double>> dts = {
+        {"cfl 10", 10.0 * g.dx / Ub}, {"cfl 640", 640.0 * g.dx / Ub}, {"visc 0.003", 0.003 * tVisc}, {"visc 0.1", 0.1 * tVisc}};
+    for (const auto& dt : dts) {
+      MatrixViolations v;
+      for (int a = 0; a < 3; ++a) {
+        Op7 A;
+        std::vector<double> rhs;
+        assembleMomentum(pool, g, mac, topo[static_cast<std::size_t>(a)], props, flow, dt.second, Scheme::VanLeer, A, rhs,
+                         nullptr, &v);
+      }
+      rep.expect(v.interior == 0, "mom serp cpm 2 SP3 step-0 field, dtau " + fmt(dt.second) + " s (" + dt.first +
+                                      "): " + violationsLine(v));
+      MatrixViolations vr;
+      for (int a = 0; a < 3; ++a) {
+        Op7 A;
+        std::vector<double> rhs;
+        assembleMomentum(pool, g, mac, topo[static_cast<std::size_t>(a)], props, raw, dt.second, Scheme::VanLeer, A, rhs,
+                         nullptr, &vr);
+      }
+      rep.line("INFO mom serp cpm 2 SP3 raw start field (no step 0), dtau " + fmt(dt.second) + " s: " + violationsLine(vr));
+    }
+    std::array<double, 3> per{};
+    const double r0 = steadyMomentumResidual(pool, g, mac, topo, props, flow, Scheme::VanLeer, &per);
+    rep.line("INFO mom serp cpm 2 SP3 rMom(0) " + fmt(r0) + " (u " + fmt(per[0]) + ", v " + fmt(per[1]) + ", w " +
+             fmt(per[2]) + "), rMom(0) / (mdot Ub) " + fmt(r0 / (mdot * Ub)));
+  }
+  // zero field, zero pressure, zero inflow: a zero residual
+  for (const CaseKind k : {CaseKind::Serpentine, CaseKind::Bore, CaseKind::Parallel}) {
+    const Geometry g = buildCase({k, 2});
+    const Mac mac = buildMac(g);
+    const std::array<MomentumTopology, 3> topo = buildMomentumTopologies(g, mac);
+    Pool pool(resolveWidth(opt.threads, g.fluidCells()));
+    const Flow zero = initialFlow(g, mac, 0.0);
+    for (const Scheme s : {Scheme::Upwind, Scheme::VanLeer}) {
+      const double r = steadyMomentumResidual(pool, g, mac, topo, props, zero, s);
+      rep.expect(r == 0.0, "mom " + std::string(caseName(k)) + " cpm 2 zero field, zero pressure, zero inflow (" +
+                               schemeName(s) + "): steady residual " + fmt(r));
+    }
+  }
+}
+
 const std::vector<CheckEntry>& registry() {
   static const std::vector<CheckEntry> r = {
       {"v1", checkV1},
@@ -748,6 +1007,8 @@ const std::vector<CheckEntry>& registry() {
       {"v4", checkV4},
       {"v4-lite", checkV4Lite},
       {"v5", checkV5},
+      {"v12", checkV12},
+      {"mom", checkMom},
   };
   return r;
 }
