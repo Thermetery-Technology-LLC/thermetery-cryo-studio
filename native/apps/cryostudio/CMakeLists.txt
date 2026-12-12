@@ -971,6 +971,20 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::plate_cli_json" COMMAND cryostudio_plate_cli_json_test)
   set_tests_properties("cryostudio::plate_cli_json" PROPERTIES LABELS "cpu;app")
 
+  # E19 run window (round 2, P9): a cancel predicate inside a Uniform plate preparation; never
+  # true, the canonical result dump is byte-identical; true at a poll, simulatePlate throws.
+  add_executable(cryostudio_prep_cancel_test
+    tests/prep_cancel_test.cpp
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_prep_cancel_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_prep_cancel_test PRIVATE cryo_plate)
+  cryo_target_warnings(cryostudio_prep_cancel_test)
+  cryo_fp_strict(cryostudio_prep_cancel_test)
+  add_test(NAME "cryostudio::prep_cancel" COMMAND cryostudio_prep_cancel_test)
+  set_tests_properties("cryostudio::prep_cancel" PROPERTIES LABELS "cpu;app")
+
   # E17 1C.1: the export stamp — FNV vectors, the submission envelope hash, MeshEncoding, mesh
   # descriptors, the compiled build identity (build_info.cpp carries the two definitions), the
   # engineStamp/ResultProvenance member-count pin and knownEngineVersions. cryo_plate brings the

@@ -7,6 +7,7 @@
 // problem and another size); clearing stops the reports; every report is on the caller's thread.
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <exception>
@@ -19,6 +20,7 @@
 
 #include "cryo/conduction.hpp"
 #include "default_threads_backend.hpp"
+#include "faces.hpp"  // classifyVoids (E19 run window, P9)
 #include "golden.hpp"
 
 using namespace cryo::conduction;
@@ -440,6 +442,73 @@ void cpuCallingThread() {
   }
 }
 
+// E19 run window (P9), test (d): the cancel predicate of classifyVoids. An 80 x 80 x 40 grid
+// with a solid 40 x 40 x 20 block holding a closed 20 x 20 x 10 cavity: 224,000 outside voids,
+// so the flood fill pops 224,000 cells and polls before pops 1, 65,537, 131,073 and 196,609.
+struct CountingPredicate {
+  std::thread::id owner{std::this_thread::get_id()};
+  std::int64_t calls{0};
+  std::int64_t foreign{0};
+  std::int64_t trueAt{0};  // 0: never
+  std::function<bool()> predicate() {
+    return [this] {
+      ++calls;
+      if (std::this_thread::get_id() != owner) ++foreign;
+      return trueAt > 0 && calls >= trueAt;
+    };
+  }
+};
+
+void classifyVoidsCancel() {
+  constexpr std::int64_t nx = 80, ny = 80, nz = 40;
+  std::vector<std::uint8_t> solid(static_cast<std::size_t>(nx * ny * nz), 0);
+  for (std::int64_t k = 10; k < 30; k++)
+    for (std::int64_t j = 20; j < 60; j++)
+      for (std::int64_t i = 20; i < 60; i++) {
+        const bool cavity = i >= 30 && i < 50 && j >= 30 && j < 50 && k >= 15 && k < 25;
+        solid[static_cast<std::size_t>(i + nx * (j + ny * k))] = cavity ? 0 : 1;
+      }
+  const GridView grid{nx, ny, nz, 1e-3, &solid};
+  const std::vector<std::uint8_t> plain = classifyVoids(grid);
+  std::int64_t outside = 0, internal = 0;
+  for (const std::uint8_t c : plain) {
+    outside += c == VOID_OUTSIDE ? 1 : 0;
+    internal += c == VOID_INTERNAL ? 1 : 0;
+  }
+  check(outside == 224'000 && internal == 4'000,
+        "(d) the rig has 224,000 outside voids and a 4,000-cell cavity",
+        std::to_string(outside) + " outside, " + std::to_string(internal) + " internal");
+  const std::int64_t expected = nz + (outside + 65'535) / 65'536;
+
+  CountingPredicate never;
+  const std::vector<std::uint8_t> polled = classifyVoids(grid, never.predicate());
+  check(polled == plain, "(d) classifyVoids with a never-true predicate gives the same classes");
+  std::printf("[p9] classifyVoids: %lld polls (expected %lld: %lld k-layers + %lld in the fill)\n",
+              static_cast<long long>(never.calls), static_cast<long long>(expected),
+              static_cast<long long>(nz), static_cast<long long>(expected - nz));
+  check(never.calls == expected,
+        "(d) classifyVoids polls once per k-layer and once per 65,536 pops of the fill",
+        "polls=" + std::to_string(never.calls) + " expected=" + std::to_string(expected));
+  check(never.foreign == 0, "(d) every classifyVoids poll is on the calling thread");
+
+  // A true answer at poll j throws SolveCancelled and is the last poll: in the seed loop (3),
+  // the fill's first and second poll (nz + 1, nz + 2) and the last poll.
+  for (const std::int64_t j : {std::int64_t{3}, nz + 1, nz + 2, expected}) {
+    CountingPredicate stopAt;
+    stopAt.trueAt = j;
+    bool thrown = false;
+    try {
+      (void)classifyVoids(grid, stopAt.predicate());
+    } catch (const SolveCancelled&) {
+      thrown = true;
+    }
+    check(thrown && stopAt.calls == j,
+          "(d) a true answer at poll " + std::to_string(j) +
+              (j > nz ? " (flood fill)" : " (seed loop)") + " throws SolveCancelled and polls no more",
+          "thrown=" + std::to_string(thrown) + " polls=" + std::to_string(stopAt.calls));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -456,6 +525,7 @@ int main() {
     cpuInitialGuessConverged();
     cpuCancelAndReuse();
     cpuClearStopsReports();
+    classifyVoidsCancel();
   } catch (const std::exception& error) {
     fail("conduction_monitor_test threw", error.what());
   } catch (const SolveCancelled&) {

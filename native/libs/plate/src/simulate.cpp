@@ -74,7 +74,7 @@ cryo::PlateSimResult simulatePlateForward(
   // boundary faces → E0 uniform-h Robin → heat loads) moved VERBATIM to simulate_prep.hpp
   // (preparePlate) so transient.cpp shares it. The bindings below keep every remaining call
   // site textually unchanged — the forward path is byte-identical (plate goldens gate it).
-  PreparedPlate prep = preparePlate(input, table, progress, thinFeatureCache);
+  PreparedPlate prep = preparePlate(input, table, progress, thinFeatureCache, {}, cancelled);
   if (prep.refusal.has_value()) return std::move(*prep.refusal);
   std::vector<SimWarning> warnings = std::move(prep.warnings);
 

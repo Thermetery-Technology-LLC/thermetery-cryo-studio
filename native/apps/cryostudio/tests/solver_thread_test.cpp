@@ -1657,6 +1657,57 @@ class OutOfMemoryBackend final : public cryo::conduction::ConductionBackend {
   bool throws_;
 };
 
+// E19 run window (P9): the legacy plate lane passes its token's cancel predicate to
+// simulatePlate, whose Uniform preparation now throws SolveCancelled on a true answer. The lane
+// catches it: the process keeps running, nothing is published, the token is dropped, and the
+// worker serves the next job. The cancel is landed deterministically from the backend factory,
+// which the worker calls on its own thread right before simulatePlate prepares the job; the
+// backend counts solve() calls, so 0 shows the job stopped inside the preparation.
+class CountingSolveBackend final : public cryo::conduction::ConductionBackend {
+ public:
+  explicit CountingSolveBackend(std::atomic<int>& solves) : solves_(solves) {}
+  std::unique_ptr<cryo::conduction::ConductionBackend> cpu =
+      cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Cpu, 1);
+  cryo::conduction::ConductionSolution solve(const cryo::conduction::ConductionProblem& problem,
+                                             int threads) override {
+    ++solves_;
+    return cpu->solve(problem, threads);
+  }
+  const char* kind() const override { return "cpu"; }
+  const std::string& fallbackReason() const override { return cpu->fallbackReason(); }
+
+ private:
+  std::atomic<int>& solves_;
+};
+
+void checkLegacyPrepCancel() {
+  std::atomic<int> solves{0};
+  std::atomic<bool> accepted{false};
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 960};
+  cryostudio::SolverThread worker;
+  worker.setBackendFactoryForTesting([&]() -> std::unique_ptr<cryo::conduction::ConductionBackend> {
+    accepted = worker.requestPlateCancel(token);
+    return std::make_unique<CountingSolveBackend>(solves);
+  });
+  worker.submit(sampleInput(), std::nullopt, token);
+  for (int i = 0; i < 4000 && (!accepted.load() || worker.plateJobLive(token)); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  check(accepted.load() && !worker.plateJobLive(token),
+        "P9: a legacy plate job cancelled before its preparation is dropped (plateJobLive false)");
+  check(solves.load() == 0,
+        "P9: the cancelled legacy job stopped inside its preparation (no conduction solve ran)");
+  check(!worker.takeResult().has_value(), "P9: the cancelled legacy job publishes nothing");
+  // The worker survived the throw and serves an untokened legacy job.
+  worker.submit(sampleInput(), std::nullopt);
+  std::optional<cryostudio::SolverThread::Done> done;
+  for (int i = 0; i < 4000 && !done; ++i) {
+    done = worker.takeResult();
+    if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  check(done && done->result && done->result->ok && solves.load() == 1,
+        "P9: after the cancelled legacy job the worker solves the next one");
+}
+
 bool outOfMemoryShape(const cryo::PlateSimResult& r) {
   return !r.ok && r.error == std::optional<std::string>("Out of memory during the run") &&
          r.warnings.size() == 1 && r.warnings[0].code == "HOST_MEMORY_EXCEEDED" &&
@@ -3407,6 +3458,7 @@ int main(int argc, char** argv) {
   }
   checkPlatePublicationCancellation();
   checkOutOfMemoryRecovery();  // E19 no-cap (S5)
+  checkLegacyPrepCancel();     // E19 run window (P9)
   // E19 run window (P4): mid-solve cancel and the measured solve progress of the plate-auto lane.
   checkProgressCallsOnCallingThread();  // ruling 12
   checkPlateMidSolveCancel();           // (a), (e)

@@ -1887,6 +1887,10 @@ void SolverThread::run() {
     }
 
     // ---- plate: simulatePlate (N3.3 path — UNCHANGED) --------------------------------------
+    // E19 run window (P9): simulatePlate's preparation throws SolveCancelled once the token's
+    // cancel predicate turns true (voxelize, void classification, between those phases). This
+    // lane installs no monitor and its onProgress never throws, so that is its only throw; the
+    // catch keeps it inside the lane, and the placeholder is dropped with the cancelled token.
     if (doPlate && admitPlateToken(plateToken)) {
       publishProgress(std::nullopt, {}, plateToken, cryo::app::PlateBackendJobPhase::Solving);
       auto onProgress = [this, plateToken](std::optional<double> pct, const std::string& msg) {
@@ -1898,6 +1902,8 @@ void SolverThread::run() {
         result = std::make_shared<cryo::PlateSimResult>(
             cryo::plate::simulatePlate(plateJob, plateTable, conductionBackend(engines.plate), onProgress,
                 std::nullopt, std::nullopt, [this,plateToken]{return plateCancellationRequested(plateToken);}));
+      } catch (const cryo::conduction::SolveCancelled&) {
+        result = std::make_shared<cryo::PlateSimResult>(errorPlateResult("cancelled"));  // never published
       } catch (const std::bad_alloc&) {
         resetBackendAfterOutOfMemory();
         result = std::make_shared<cryo::PlateSimResult>(outOfMemoryPlateResult());

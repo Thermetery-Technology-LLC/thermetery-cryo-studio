@@ -1042,6 +1042,81 @@ void testRemarchCancel() {
             "remarch cancel: the same backend then re-marches byte-equal to a fresh one");
 }
 
+// E19 run window (P9): the cancel predicate inside the march's plate preparation. runTransient
+// polls `cancelled` first inside voxelize; a true answer there is a set-up cancel (ok,
+// cancelled, empty series), nothing escapes. remarchFieldAtStep polls it once on entry, then
+// inside the preparation; a true answer there returns the empty field. Never true: the march and
+// the re-march are byte-identical to the runs without a predicate.
+struct PrepCancel {
+  int64_t calls{0};
+  int64_t trueAt{0};  // 0: never
+  std::function<bool()> predicate() {
+    return [this] { return trueAt > 0 && ++calls >= trueAt; };
+  }
+  std::function<bool()> counting() {
+    return [this] { ++calls; return false; };
+  }
+};
+
+void testPrepCancel() {
+  const cp::TransientInput in = lumpedRig();
+  const cp::TransientSpec spec = lumpedSpec(2.0, 0.25);
+  const cp::TransientResult plain = cp::runTransient(in, spec);
+
+  PrepCancel never;
+  const cp::TransientResult polled =
+      cp::runTransient(in, spec, {}, std::nullopt, nullptr, 0, nullptr, never.counting());
+  compareResults(plain, polled, "prep cancel: a never-true predicate (runTransient)");
+  ct::check(never.calls > 0, "prep cancel: runTransient polls the predicate");
+
+  PrepCancel first;
+  first.trueAt = 1;
+  int64_t steps = 0;
+  bool escaped = false;
+  cp::TransientResult stopped;
+  try {
+    stopped = cp::runTransient(
+        in, spec,
+        [&steps](int64_t, int64_t, double, const cp::TransientStepScalars&) {
+          ++steps;
+          return true;
+        },
+        std::nullopt, nullptr, 0, nullptr, first.predicate());
+  } catch (const cryo::conduction::SolveCancelled&) {
+    escaped = true;
+  }
+  ct::check(!escaped && stopped.ok && stopped.cancelled && stopped.timeS.empty() && steps == 0 &&
+                first.calls == 1,
+            "prep cancel: a true answer at the first poll (inside voxelize) is a set-up cancel",
+            "calls=" + std::to_string(first.calls) + " rows=" + std::to_string(stopped.timeS.size()));
+
+  // Only the seed keyframe kept, so step 3 is re-marched (with all keyframes it is a lookup).
+  cp::TransientResult seedOnly = plain;
+  seedOnly.keyframes.resize(1);
+  PrepCancel neverRemarch;
+  const std::vector<double> field = cp::remarchFieldAtStep(in, spec, seedOnly, 3);
+  const std::vector<double> fieldPolled =
+      cp::remarchFieldAtStep(in, spec, seedOnly, 3, {}, nullptr, 0, neverRemarch.counting());
+  ct::check(!field.empty() && sameDoubles(field, fieldPolled) && neverRemarch.calls > 1,
+            "prep cancel: a never-true predicate leaves the re-marched field byte-identical");
+
+  // (f) The scrub lane's predicate turning true during the re-march's preparation: poll 1 is
+  // remarchFieldAtStep's entry check, poll 2 the first one inside voxelize.
+  PrepCancel second;
+  second.trueAt = 2;
+  bool remarchEscaped = false;
+  std::vector<double> stoppedField{1.0};
+  try {
+    stoppedField = cp::remarchFieldAtStep(in, spec, seedOnly, 3, {}, nullptr, 0, second.predicate());
+  } catch (const cryo::conduction::SolveCancelled&) {
+    remarchEscaped = true;
+  }
+  ct::check(!remarchEscaped && stoppedField.empty() && second.calls == 2,
+            "prep cancel: (f) a true answer inside the re-march's preparation returns the empty "
+            "field and nothing escapes",
+            "calls=" + std::to_string(second.calls));
+}
+
 // solveWaterStep's args restorer: after a SolveCancelled unwinds out of the step's water solve,
 // the march-owned args no longer point at the step's TecFold or hold its Tⁿ.
 void testWaterArgsRestoredOnCancel() {
@@ -2071,6 +2146,7 @@ int main() {
   testSeedCancel();
   testOutOfMemoryIsNotACancel();
   testRemarchCancel();
+  testPrepCancel();
   testWaterArgsRestoredOnCancel();
   testLimitReadouts();
   // E9/β dynamic pool (D-E9β-10 a/c/e/f + refusal/badge coverage):

@@ -69,7 +69,10 @@ inline constexpr const char* kSingleSolveProgressNote = "solving conduction (CG)
 /// warnings included, are the same bytes with or without it.
 ///
 /// A cryo::conduction::SolveCancelled thrown by `onProgress` or by the backend's solve monitor
-/// propagates out of simulatePlate: no result is built and the caller owns the catch.
+/// propagates out of simulatePlate: no result is built and the caller owns the catch. And when
+/// `cancelled` turns true during the preparation of a Uniform run (voxelize, void
+/// classification, between those phases; E19 P9), simulatePlate throws SolveCancelled. Empty, or
+/// never true there: the result is the same bytes as without it.
 cryo::PlateSimResult simulatePlate(
     const cryo::PlateSimInput& input,
     const std::optional<cryo::SatTable>& table,

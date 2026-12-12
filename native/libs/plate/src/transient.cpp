@@ -240,7 +240,7 @@ MarchContext buildMarchContext(const TransientInput& input, const TransientSpec&
   const simprep::AdmissionExtras marchExtras{
       cryo::conduction::memory::kTransientBytesPerTotalCell,
       frameBudget > 0 ? static_cast<std::uint64_t>(frameBudget) : std::uint64_t{0}, true};
-  ctx.prep = preparePlate(pin, table, noProgress, nullptr, marchExtras);
+  ctx.prep = preparePlate(pin, table, noProgress, nullptr, marchExtras, cancelled);
   if (ctx.prep.refusal.has_value()) {
     ctx.refusal = std::move(*ctx.prep.refusal);
     ctx.refused = true;
@@ -497,7 +497,8 @@ double trackTj(const LoadTrack& tr, const ContactTrack* ct, double powerW,
 
 /// E19 run window (P8): buildMarchContext for runTransient. A cryo::conduction::SolveCancelled
 /// thrown inside the seed (by the backend's solve monitor, in any seed solve: E0, bath, flooded
-/// pool or detailed water) unwinds out of buildMarchContext, which destroys the partial context;
+/// pool or detailed water) or, since P9, inside the plate preparation (preparePlate polls
+/// `cancelled`) unwinds out of buildMarchContext, which destroys the partial context;
 /// it comes back here as a refused context flagged `solveCancelled`, which runTransient turns
 /// into the set-up cancel's shape (ok, cancelled, empty series). Uncancelled, the context is
 /// buildMarchContext's own, returned in place.
@@ -1251,7 +1252,8 @@ std::vector<double> remarchFieldAtStep(const TransientInput& input, const Transi
                                        cryo::conduction::ConductionBackend* backend,
                                        int threadCount, const std::function<bool()>& cancelled) {
   // E19 run window (P8): a SolveCancelled thrown inside the re-march's seed or step solves (a
-  // solve monitor installed on `backend`) answers with the empty shape a cancel already gives.
+  // solve monitor installed on `backend`) or, since P9, inside its plate preparation (`cancelled`
+  // polled by preparePlate) answers with the empty shape a cancel already gives.
   // The rebuilt context and step solver are locals; the retained result is only read.
   try {
     return remarchFieldAtStepUncaught(input, spec, result, k, table, backend, threadCount,

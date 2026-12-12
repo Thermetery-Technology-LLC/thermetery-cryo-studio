@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -29,9 +30,14 @@ bool pointInRegion(const cryo::PortRegion& r, double x, double y, double z);
 /// region reaching above the plate never seals the room air a component grid adds there; that
 /// air floods as VOID_OUTSIDE exactly like the out-of-grid space of the component-free grid.
 /// Absent (and at plateTopLayer >= nz) the classification is the shipped one, byte for byte.
+/// `cancelled` (E19 run window, P9): as for cryo::conduction::classifyVoids, polled on the
+/// calling thread once per k-layer of the seal-mask loop and of the seed loop and once per
+/// 65,536 pops of the flood fill; true throws cryo::conduction::SolveCancelled. Empty, or never
+/// true: the same bytes as without it.
 std::vector<uint8_t> classifyVoidsSealed(const VoxelGrid& grid, const cryo::PortRegion& inlet,
                                          const cryo::PortRegion& outlet,
-                                         std::optional<int64_t> plateTopLayer = std::nullopt);
+                                         std::optional<int64_t> plateTopLayer = std::nullopt,
+                                         const std::function<bool()>& cancelled = {});
 
 struct LabelComponentsResult {
   /// Per cell: component id (≥0) for VOID_INTERNAL cells, −1 otherwise. Length nx·ny·nz.

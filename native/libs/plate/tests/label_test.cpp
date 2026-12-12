@@ -24,9 +24,12 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "cryo/conduction.hpp"  // SolveCancelled (E19 run window, P9)
 #include "cryo/plate/channels/label.hpp"
 #include "cryo/types.hpp"
 #include "golden.hpp"
@@ -126,6 +129,55 @@ std::vector<std::vector<int32_t>> loadArrayOfI32Arrays(const nlohmann::json& arr
   return out;
 }
 
+// E19 run window (P9): classifyVoidsSealed's cancel predicate. With no plateTopLayer the seal
+// loop and the seed loop poll once per k-layer each, and the fill once per 65,536 pops: 2·nz +
+// ceil(outside / 65,536) polls, every one on the calling thread. A true answer at poll j throws
+// SolveCancelled and is the last poll.
+void sealedCancelPredicate(const std::string& caseId, const cryo::plate::VoxelGrid& grid,
+                           const cryo::PortRegion& inlet, const cryo::PortRegion& outlet,
+                           const std::vector<uint8_t>& plain) {
+  struct Counting {
+    std::thread::id owner{std::this_thread::get_id()};
+    int64_t calls{0}, foreign{0}, trueAt{0};
+    std::function<bool()> predicate() {
+      return [this] {
+        ++calls;
+        if (std::this_thread::get_id() != owner) ++foreign;
+        return trueAt > 0 && calls >= trueAt;
+      };
+    }
+  };
+  const int64_t nz = grid.nz;
+  int64_t outside = 0;
+  for (const uint8_t c : plain) outside += c == 1 ? 1 : 0;  // VOID_OUTSIDE
+  const int64_t expected = 2 * nz + (outside + 65'535) / 65'536;
+  Counting never;
+  const std::vector<uint8_t> polled =
+      cryo::plate::classifyVoidsSealed(grid, inlet, outlet, std::nullopt, never.predicate());
+  check(u8Equal(polled, plain), caseId + ": P9 a never-true predicate leaves cls[] byte-identical");
+  check(never.calls == expected && never.foreign == 0,
+        caseId + ": P9 classifyVoidsSealed polls once per k-layer of the seal and seed loops and "
+                 "once per 65,536 pops of the fill, on the calling thread",
+        "polls=" + std::to_string(never.calls) + " expected=" + std::to_string(expected) +
+            " foreign=" + std::to_string(never.foreign));
+  std::vector<int64_t> stops{2, nz + 1};
+  if (outside > 0) stops.push_back(2 * nz + 1);
+  for (const int64_t j : stops) {
+    Counting stopAt;
+    stopAt.trueAt = j;
+    bool thrown = false;
+    try {
+      (void)cryo::plate::classifyVoidsSealed(grid, inlet, outlet, std::nullopt, stopAt.predicate());
+    } catch (const cryo::conduction::SolveCancelled&) {
+      thrown = true;
+    }
+    check(thrown && stopAt.calls == j,
+          caseId + ": P9 a true answer at poll " + std::to_string(j) +
+              " throws SolveCancelled and polls no more",
+          "thrown=" + std::to_string(thrown) + " polls=" + std::to_string(stopAt.calls));
+  }
+}
+
 void runCase(const std::string& caseId) {
   const nlohmann::json fixture = loadModuleCase("label", caseId);
   const nlohmann::json& in = fixture.at("inputs");
@@ -152,6 +204,7 @@ void runCase(const std::string& caseId) {
   const RunOutput r2 = runPipeline(grid, inlet, outlet);
 
   check(u8Equal(r1.cls, r2.cls), caseId + ": cls[] deterministic (memcmp)");
+  sealedCancelPredicate(caseId, grid, inlet, outlet, r1.cls);
   check(i32Equal(r1.compId, r2.compId), caseId + ": compId[] deterministic (memcmp)");
   check(r1.count == r2.count, caseId + ": count deterministic");
   check(i32Equal(r1.fedChannelIds, r2.fedChannelIds), caseId + ": fedChannelIds deterministic");

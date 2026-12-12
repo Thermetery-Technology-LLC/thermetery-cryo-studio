@@ -578,11 +578,20 @@ inline std::optional<cryo::PlateSimResult> memoryStageARefusal(const cryo::Plate
 /// before the cache. Either way the measurement is classified against this preparation's own grid.
 /// `extras` (E19 no-cap): what the caller adds to the steady memory estimate (the transient
 /// march passes its per-cell fields and keyframe budget); inert without a budget.
+/// `cancelled` (E19 run window, P9): polled on the calling thread inside voxelize and the void
+/// classification (see there) and between the phases (after voxelize, before the void
+/// classification, after the boundary faces). When it returns true preparePlate throws
+/// cryo::conduction::SolveCancelled; nothing is returned. Empty, or never true: the prepared
+/// plate is the same bytes as without it.
 inline PreparedPlate preparePlate(
     const cryo::PlateSimInput& input, const std::optional<cryo::SatTable>& table,
     const std::function<void(double, const std::string&)>& progress,
-    ThinFeatureMeasurementCache* thinFeatureCache = nullptr, AdmissionExtras extras = {}) {
+    ThinFeatureMeasurementCache* thinFeatureCache = nullptr, AdmissionExtras extras = {},
+    const std::function<bool()>& cancelled = {}) {
   namespace mem = cryo::conduction::memory;
+  const auto checkpoint = [&cancelled] {
+    if (cancelled && cancelled()) throw cryo::conduction::SolveCancelled{};
+  };
   PreparedPlate p;
   if (auto refusal = discretizationRefusal(input)) {
     p.refusal = std::move(refusal);
@@ -657,7 +666,9 @@ inline PreparedPlate preparePlate(
   progress(2, "voxelizing mesh");
   // D-V4-2/D-V4-7: pass the optional total- and solid-cell cap keys through (E19 no-cap: absent ⇒
   // no cap below MAX_STRUCTURAL_CELLS).
-  p.vox = voxelize(input.mesh, input.voxelSize, input.maxTotalCells, input.maxSolidCells);
+  p.vox = voxelize(input.mesh, input.voxelSize, input.maxTotalCells, input.maxSolidCells,
+                   cancelled);
+  checkpoint();
   const VoxelizeOutcome& vox = p.vox;
   for (const auto& w : vox.warnings) warnings.push_back(w);
   if (!vox.ok) {
@@ -1041,12 +1052,14 @@ inline PreparedPlate preparePlate(
   }
 
   // --- classify voids + boundary faces -------------------------------------------------------
+  checkpoint();
   progress(15, "classifying voids");
   // E7α bath (D-E7-18): seal the pot rim so the interior cavity classifies VOID_INTERNAL (the E1
   // seal mechanism, classifyVoidsSealed). The single logical top-seal is passed for both port
   // slots (the seal mask ORs them). Every other mode uses the plain boundary flood fill.
-  p.cls = isBath ? classifyVoidsSealed(grid, input.bath->seal, input.bath->seal)
-                 : cc::classifyVoids(gv);
+  p.cls = isBath ? classifyVoidsSealed(grid, input.bath->seal, input.bath->seal, std::nullopt,
+                                       cancelled)
+                 : cc::classifyVoids(gv, cancelled);
   const std::vector<uint8_t>& cls = p.cls;
   progress(22, "detecting wetted surfaces");
   // PINNED DECISION (E4/P2): cc::WettedMode STAYS 2-value — FloodedPool maps to
@@ -1131,6 +1144,7 @@ inline PreparedPlate preparePlate(
                                " m2): a loaded face is no longer a cooled face."));
     }
   }
+  checkpoint();
   const cc::BoundaryFaces& faces = p.faces;
   p.faceArea = grid.dx * grid.dx;
   p.wettedArea = static_cast<double>(faces.wetted.size()) * p.faceArea;

@@ -41,7 +41,9 @@
 // the snapshot. A cancelled transient march stops the same way inside its seed or step solve
 // (round 2, P8), but runTransient takes the throw as a cancel and the lane publishes the
 // completed steps, as a cancel between steps does, and releases nothing. The legacy, scrub,
-// cycle and boot lanes keep their own checkpoints (a running simulatePlate there finishes).
+// cycle and boot lanes keep their own checkpoints (a running conduction solve there finishes);
+// since P9 the legacy plate and scrub lanes also stop inside a Uniform plate preparation
+// (voxelize, void classification), where simulatePlate and the re-march poll their predicate.
 //
 // COOLPROP: the cycle/boot paths need the props backend, guarded on CRYO_HAVE_COOLPROP. Built
 // WITHOUT CoolProp, submitCycle still publishes an error-shaped SystemResult ("rebuild with
@@ -294,8 +296,8 @@ class SolverThread {
   std::optional<Done> takePlateAutoResult();
   // Cancels exactly a known queued/captured plate generation: its result is never published,
   // and a plate-auto, coupled or loop job stops at its next stage mark, CG iteration or GPU
-  // chunk (the legacy plate lane stops at its own checkpoints; a running simulatePlate there
-  // finishes).
+  // chunk (the legacy plate lane stops inside a Uniform plate preparation or at its own
+  // checkpoints; a running conduction solve there finishes).
   // An old/unknown token cannot cancel a later job. UI also releases its claim with
   // AppState::cancelRunPlate. Untokened legacy jobs are unaffected.
   bool requestPlateCancel(const cryo::app::EngineJobToken& token);

@@ -15,6 +15,7 @@
 
 #include <cmath>
 
+#include "cryo/conduction.hpp"  // SolveCancelled (E19 run window, P9)
 #include "parallel.hpp"
 
 namespace cryo::conduction {
@@ -22,7 +23,7 @@ namespace cryo::conduction {
 // ---------------------------------------------------------------------------
 // Void classification
 // ---------------------------------------------------------------------------
-std::vector<uint8_t> classifyVoids(const GridView& grid) {
+std::vector<uint8_t> classifyVoids(const GridView& grid, const std::function<bool()>& cancelled) {
   const int64_t nx = grid.nx;
   const int64_t ny = grid.ny;
   const int64_t nz = grid.nz;
@@ -38,7 +39,10 @@ std::vector<uint8_t> classifyVoids(const GridView& grid) {
       stack.push_back(idx);
     }
   };
+  // E19 run window (P9): the cancel polls are in this serial seed loop (one per k-layer) and in
+  // the serial flood fill below (one per 65,536 pops), never in the parallel sweep after them.
   for (int64_t k = 0; k < nz; k++) {
+    if (cancelled && cancelled()) throw SolveCancelled{};
     for (int64_t j = 0; j < ny; j++) {
       for (int64_t i = 0; i < nx; i++) {
         if (i == 0 || i == nx - 1 || j == 0 || j == ny - 1 || k == 0 || k == nz - 1) {
@@ -50,7 +54,9 @@ std::vector<uint8_t> classifyVoids(const GridView& grid) {
   // The exterior flood fill stays SERIAL. Its result (a reachability set) is order-free, so a
   // parallel labeling would be byte-safe in principle — but it is a rewrite of the traversal
   // for a pass that measures ~1% of a plate solve, so the risk buys nothing here.
+  std::uint64_t pops = 0;
   while (!stack.empty()) {
+    if ((pops++ & 0xFFFFu) == 0 && cancelled && cancelled()) throw SolveCancelled{};
     const int64_t idx = stack.back();
     stack.pop_back();
     const int64_t i = idx % nx;

@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace cryo::conduction {
@@ -54,7 +55,12 @@ struct BoundaryFaces {
 
 /// classifyVoids: CELL_SOLID for solids; voids 6-connected to a domain-boundary void are
 /// VOID_OUTSIDE; the rest (enclosed cavities) are VOID_INTERNAL.
-std::vector<uint8_t> classifyVoids(const GridView& grid);
+/// `cancelled` (E19 run window, P9) is called on the calling thread only: once per k-layer of
+/// the serial seed loop (before layer k) and once per 65,536 pops of the serial flood fill (just
+/// before pops 1, 65,537, ...), never in the parallel sweep. When it returns true, it throws
+/// cryo::conduction::SolveCancelled. Empty, or never true: the same bytes as without it.
+std::vector<uint8_t> classifyVoids(const GridView& grid,
+                                   const std::function<bool()>& cancelled = {});
 
 /// collectBoundaryFaces: enumerate solid boundary faces per WettedMode (dir order 0:-x 1:+x
 /// 2:-y 3:+y 4:-z 5:+z). E8/γ (D-E8γ-1): `baseLayers` (default 0) marks the meshed-IHS

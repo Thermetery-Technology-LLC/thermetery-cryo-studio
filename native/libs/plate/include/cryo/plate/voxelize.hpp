@@ -16,6 +16,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -63,9 +64,14 @@ struct VoxelizeOutcome {
 /// caps the solid (solver-unknown) cells (nullopt ⇒ MAX_STRUCTURAL_CELLS). A cap above
 /// MAX_STRUCTURAL_CELLS is refused (GRID_CAP_UNSUPPORTED). Mirror of the TS
 /// voxelize(mesh, voxelSize, maxTotalCells?, maxSolidCells?).
+///
+/// `cancelled` (E19 run window, P9): polled by rasterizeMeshInto (see there) on the calling
+/// thread. When it returns true, voxelize throws cryo::conduction::SolveCancelled and returns
+/// nothing. Empty, or never true: the outcome is the same bytes as without it.
 VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
                          std::optional<int64_t> maxTotalCells = std::nullopt,
-                         std::optional<int64_t> maxSolidCells = std::nullopt);
+                         std::optional<int64_t> maxSolidCells = std::nullopt,
+                         const std::function<bool()>& cancelled = {});
 
 /// E14/M3 (D-E14-13): what one rasterizeMeshInto pass contributed. `solidCount` counts cells this
 /// pass turned from 0 to 1 (so N passes into one mask sum to the union's population); `parity
@@ -94,9 +100,18 @@ struct RasterizeStats {
 /// Preconditions (the caller owns them; voxelize() checks them before calling): dx finite and > 0,
 /// nx/ny/nz ≥ 1, solid.size() == nx·ny·nz, and a finite mesh bbox. An empty mesh contributes
 /// nothing and returns {0, 0}.
+///
+/// `cancelled` (E19 run window, P9) is called only on the calling thread: once per 4096
+/// triangles of the serial bucket pass (triangles 0, 4096, 8192, ...), and once per 1024 columns
+/// of the column pass's block 0, which the calling thread runs (columns 0, 1024, ...). When it
+/// returns true in the bucket pass, rasterizeMeshInto throws cryo::conduction::SolveCancelled at
+/// once; in the column pass every block stops at its next column and the throw comes after the
+/// pass has joined, so no throw ever leaves a pool body. `solid` is then partly written. It must
+/// not throw. Empty, or never true: the mask and the counts are the same bytes as without it.
 RasterizeStats rasterizeMeshInto(std::vector<uint8_t>& solid, const cryo::TriangleMesh& mesh,
                                  double ox, double oy, double oz, int64_t nx, int64_t ny,
-                                 int64_t nz, double dx);
+                                 int64_t nz, double dx,
+                                 const std::function<bool()>& cancelled = {});
 
 // ---------------------------------------------------------------------------
 // E8/α — meshed IHS-slab augmentation (D-E8-1) + coverage geometry (D-E8-2/4).
