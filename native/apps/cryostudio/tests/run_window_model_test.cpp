@@ -236,6 +236,33 @@ void multiSolveBar() {
   }
 }
 
+// Lead ruling 49: once a multi-solve job moves to its next stage, station or step, the worker
+// drops the finished solve from the snapshot, and the window shows the stage alone: the new note,
+// no bar or overlay from a solve and no detail line. A transient keeps its step bar.
+void stageAloneWithoutSolve() {
+  for (RunWindowKind kind : {RunWindowKind::Plate, RunWindowKind::Loop, RunWindowKind::Prepare}) {
+    RunWindowFacts f = facts(kind, "station b1s2 (2/2)");
+    f.solve = solve(1, 300, 1.0, false, 9.0e-7, 1e-6);
+    const RunWindowView before = runWindowView(f);
+    checkText(before.overlay, "Solve 1 \xC2\xB7 99%", "the finished solve under its own note");
+    f.solve.reset();  // the worker's snapshot after the note change
+    const RunWindowView v = runWindowView(f);
+    checkText(v.stage, "Station b1s2 (2/2)", "the stage alone: the new note");
+    check(!v.fraction.has_value() && v.overlay.empty(), "the stage alone: no bar and no overlay");
+    check(v.detail.empty(), "the stage alone: no detail line");
+    checkText(v.cancelLabel, before.cancelLabel, "the stage alone keeps the button");
+  }
+  RunWindowFacts t = facts(RunWindowKind::Transient, "t = 2 s");
+  t.pct = 40.0;
+  t.solve = solve(3, 12, 1.0, false, 9.0e-7, 1e-6);
+  t.solve.reset();
+  const RunWindowView v = runWindowView(t);
+  checkText(v.stage, "T = 2 s", "a march between steps shows its step note");
+  check(v.fraction.has_value() && closeTo(*v.fraction, 0.40) && v.overlay == "40%",
+        "a march between steps keeps its step bar");
+  check(v.detail.empty(), "a march between steps has no detail line");
+}
+
 void transientAndSweepBar() {
   RunWindowFacts t = facts(RunWindowKind::Transient, "T = 0.25 s");
   check(!runWindowView(t).fraction.has_value(), "a transient with no step percent has no bar");
@@ -755,6 +782,7 @@ int main() {
   detailLine();
   planBar();
   multiSolveBar();
+  stageAloneWithoutSolve();  // lead ruling 49
   transientAndSweepBar();
   measuredBar();
   cancellingKeepsFacts();

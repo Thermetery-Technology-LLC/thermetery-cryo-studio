@@ -482,12 +482,23 @@ class SolverThread {
     std::string note;
     std::optional<cryo::app::EngineJobToken> token;
     std::optional<cryo::app::PlateBackendJobPhase> phase{};
-    /// E19 run window: the conduction solve in progress of a plate-auto job (nullopt before its
-    /// first measured report). Kept by later notes of the same token, cleared for a new token.
+    /// E19 run window: the conduction solve in progress of a job (nullopt before its first
+    /// measured report). Cleared for a new token. Under the same token a note that differs from
+    /// the current one clears a solve that is not a single solve (that solve has ended: the
+    /// job moved on to its next stage, station, probe or step), and the job's next measured
+    /// report puts the new solve in; a single solve is kept through post-processing and "done";
+    /// a note re-published with the same text keeps the solve (lead ruling 49).
     std::optional<SolveProgress> solve{};
   };
   /// One coherent copy of the last callback and the job generation that emitted it.
   ProgressSnapshot progressSnapshot() const;
+  /// The rule every progress note is published with, applied to `snapshot` (publishProgress
+  /// runs it under its lock; public so the rule is tested without a worker): pct, note, token
+  /// and phase are replaced (a missing phase keeps the current one for the same token) and
+  /// `solve` follows the rule on ProgressSnapshot::solve.
+  static void applyProgressNote(ProgressSnapshot& snapshot, std::optional<double> pct, std::string note,
+                                std::optional<cryo::app::EngineJobToken> token,
+                                std::optional<cryo::app::PlateBackendJobPhase> phase);
 
   // Choose the conduction engine for plate solves. Default Cpu, so every existing headless
   // gate keeps its byte behavior. May be called at ANY time (UI thread included): the worker
@@ -540,6 +551,13 @@ class SolverThread {
   /// takes m_ to drop or publish the job, so a test can land a cancel in that gap
   /// (requestPlateCancel from inside the hook). Call BEFORE the first plate submit.
   void setPlateAutoDropHookForTesting(std::function<void()> hook) { plateAutoDropHook_ = std::move(hook); }
+
+  /// Test seam (E19 run window): `observer` gets a copy of the snapshot after every publish of a
+  /// note or a solve, on the publishing thread (the worker; a submit's reset runs on the caller),
+  /// in publish order. It must not call back into this SolverThread. Call BEFORE the first submit.
+  void setProgressObserverForTesting(std::function<void(const ProgressSnapshot&)> observer) {
+    progressObserver_ = std::move(observer);
+  }
  private:
   struct EngineSettings {
     cryo::conduction::BackendPreference preference{cryo::conduction::BackendPreference::Cpu};
@@ -743,6 +761,7 @@ class SolverThread {
   std::shared_ptr<cryo::conduction::ConductionBackend> backend_;
   std::function<std::unique_ptr<cryo::conduction::ConductionBackend>()> backendFactory_;  // tests
   std::function<void()> plateAutoDropHook_;  // tests: setPlateAutoDropHookForTesting
+  std::function<void(const ProgressSnapshot&)> progressObserver_;  // tests: setProgressObserverForTesting
 
   std::atomic<bool> busy_{false};
   mutable std::mutex progressM_;

@@ -1975,6 +1975,56 @@ class MonitorGateBackend final : public cryo::conduction::ConductionBackend {
   }
 };
 
+// Every snapshot a worker publishes, in publish order (setProgressObserverForTesting).
+using Snapshot = cryostudio::SolverThread::ProgressSnapshot;
+struct ProgressLog {
+  std::mutex mutex;
+  std::vector<Snapshot> entries;
+  void attach(cryostudio::SolverThread& worker) {
+    worker.setProgressObserverForTesting([this](const Snapshot& s) {
+      std::lock_guard<std::mutex> lock(mutex);
+      entries.push_back(s);
+    });
+  }
+  std::vector<Snapshot> of(const cryo::app::EngineJobToken& token) {
+    std::lock_guard<std::mutex> lock(mutex);
+    std::vector<Snapshot> mine;
+    for (const Snapshot& s : entries)
+      if (s.token == std::optional(token)) mine.push_back(s);
+    return mine;
+  }
+};
+
+// Lead ruling 49, read from a job's published snapshots: at each note change, what became of the
+// solve that was shown.
+struct NoteChanges {
+  int multiDropped{0};  // a solve of a multi-solve job, dropped by the next note (the rule)
+  int multiKept{0};     // ... kept under the next note (what the ruling forbids)
+  int singleKept{0};    // a single solve kept under the next note (the rule)
+  int singleDropped{0};
+  std::int64_t maxSolveIndex{0};
+  int doneNotes{0};     // snapshots whose note is the engine's "done"
+};
+NoteChanges noteChanges(const std::vector<Snapshot>& log) {
+  NoteChanges c;
+  for (std::size_t i = 0; i < log.size(); ++i) {
+    if (log[i].solve) c.maxSolveIndex = std::max(c.maxSolveIndex, log[i].solve->solveIndex);
+    if (log[i].note == "done") ++c.doneNotes;
+    if (i == 0 || !log[i - 1].solve || log[i].note == log[i - 1].note) continue;
+    if (log[i - 1].solve->singleSolve) {
+      if (log[i].solve) ++c.singleKept; else ++c.singleDropped;
+    } else {
+      if (log[i].solve) ++c.multiKept; else ++c.multiDropped;
+    }
+  }
+  return c;
+}
+std::string noteChangesText(const NoteChanges& c) {
+  return "multiDropped=" + std::to_string(c.multiDropped) + " multiKept=" + std::to_string(c.multiKept) +
+         " singleKept=" + std::to_string(c.singleKept) + " singleDropped=" + std::to_string(c.singleDropped) +
+         " maxSolve=" + std::to_string(c.maxSolveIndex) + " doneNotes=" + std::to_string(c.doneNotes);
+}
+
 // The dry-ice pot (naturalConvection bath, embedded IPA table): props-free, several solves.
 cryo::PlateSimInput dryIceBathInput() {
   cryo::PlateSimInput in;
@@ -2129,6 +2179,8 @@ void checkPlateMidSolveCancel() {
   gate.gateReport = 5;  // the set-up poll is report 0, so this is iteration 4
   cryostudio::SolverThread worker;
   worker.setInjectedBackend(&gate);
+  ProgressLog log;
+  log.attach(worker);
   const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 501};
   worker.submitPlateAuto(sampleInput(), token);
   check(gate.waitGated(), "P4 (a): the job reaches CG iteration 4 of its solve");
@@ -2174,6 +2226,19 @@ void checkPlateMidSolveCancel() {
   check(after.token == std::optional(next) && after.solve.has_value() && after.solve->solveIndex == 1 &&
             after.solve->iteration == direct.iterations && after.solve->fraction == 1.0,
         "P4 (e): after a completed single solve the snapshot holds its last report (fraction 1)");
+  // Lead ruling 49: a single solve keeps its bar through post-processing and "done".
+  checkS(after.note == "done", "ruling 49: the completed single solve's last note is done (note '" +
+                                   after.note + "')");
+  {
+    const std::vector<Snapshot> mine = log.of(next);
+    const NoteChanges c = noteChanges(mine);
+    checkS(c.singleKept >= 2 && c.singleDropped == 0 && c.multiKept == 0 && c.multiDropped == 0,
+           "ruling 49: the single solve is kept under post-processing and done (" + noteChangesText(c) + ")");
+    const bool postProcessingWithSolve = std::any_of(mine.begin(), mine.end(), [](const Snapshot& s) {
+      return s.note == "post-processing" && s.solve.has_value() && s.solve->singleSolve;
+    });
+    check(postProcessingWithSolve, "ruling 49: the post-processing snapshot still holds the single solve");
+  }
   std::lock_guard<std::mutex> lock(gate.mutex);
   check(gate.releases == 1, "P4 (a): a run that is not cancelled releases nothing");
 }
@@ -2207,30 +2272,95 @@ void checkCancelBetweenStages() {
   check(gate.releases == 1, "P4 (b): the cancel released the backend's retained memory");
 }
 
-// (e): the solve in progress survives the next stage note of the same token. A bath parked at
-// the set-up poll of its second solve still shows solve 1, under the "outer evaluation" note.
-void checkSolveKeptAcrossNotes() {
+// Lead ruling 49, the rule itself (applyProgressNote, the rule publishProgress applies under its
+// lock): a note that differs from the current one, under the same token, drops a solve that is not
+// a single solve; the same note re-published keeps it; a single solve is kept; the fraction does
+// not decide; a new token starts with no solve.
+void checkProgressNoteRule() {
+  using cryostudio::SolverThread;
+  const cryo::app::EngineJobToken job{cryo::app::EngineJobKind::Plate, 571};
+  const cryo::app::EngineJobToken other{cryo::app::EngineJobKind::Plate, 572};
+  const auto progress = [](std::int64_t index, double fraction, bool single) {
+    cryostudio::SolveProgress p;
+    p.solveIndex = index;
+    p.iteration = 40;
+    p.residual = 1e-4;
+    p.tolerance = 1e-6;
+    p.fraction = fraction;
+    p.singleSolve = single;
+    return p;
+  };
+  Snapshot s;
+  SolverThread::applyProgressNote(s, 30.0, "outer evaluation 1/12", job,
+                                  cryo::app::PlateBackendJobPhase::Solving);
+  s.solve.emplace(progress(2, 1.0, false));
+  SolverThread::applyProgressNote(s, 31.0, "outer evaluation 1/12", job, std::nullopt);
+  check(s.solve.has_value() && s.solve->solveIndex == 2,
+        "ruling 49: the same note re-published keeps the solve of a multi-solve job");
+  check(s.pct == std::optional(31.0) && s.phase == std::optional(cryo::app::PlateBackendJobPhase::Solving),
+        "ruling 49: the re-published note still updates pct and keeps the phase");
+  SolverThread::applyProgressNote(s, 35.0, "outer evaluation 2/12", job, std::nullopt);
+  check(!s.solve.has_value(), "ruling 49: a new note drops the finished solve of a multi-solve job");
+  check(s.note == "outer evaluation 2/12" && s.pct == std::optional(35.0) && s.token == std::optional(job) &&
+            s.phase == std::optional(cryo::app::PlateBackendJobPhase::Solving),
+        "ruling 49: the new note, pct, token and phase are published");
+  s.solve.emplace(progress(3, 0.3, false));
+  SolverThread::applyProgressNote(s, 40.0, "outer evaluation 3/12", job, std::nullopt);
+  check(!s.solve.has_value(), "ruling 49: the note decides, not the fraction (a solve at 0.3 is dropped too)");
+  // A single solve keeps its bar through post-processing and done.
+  SolverThread::applyProgressNote(s, 30.0, "solving conduction (CG)", other, std::nullopt);
+  s.solve.emplace(progress(1, 1.0, true));
+  SolverThread::applyProgressNote(s, 99.0, "post-processing", other, std::nullopt);
+  check(s.solve.has_value() && s.solve->singleSolve, "ruling 49: a single solve is kept under post-processing");
+  SolverThread::applyProgressNote(s, 100.0, "done", other, std::nullopt);
+  check(s.solve.has_value() && s.solve->singleSolve, "ruling 49: a single solve is kept under done");
+  // A new token starts with no solve, single or not.
+  SolverThread::applyProgressNote(s, std::nullopt, "done", job, std::nullopt);
+  check(!s.solve.has_value() && !s.phase.has_value() && s.token == std::optional(job),
+        "a note of another token starts with no solve and no phase");
+}
+
+// Lead ruling 49 on the plate-auto lane: a bath closure (several solves). Parked at the set-up poll
+// of its second solve, the snapshot shows the outer-evaluation note and no solve (solve 1 ended);
+// parked again two reports later it holds solve 2. Every note change of the job dropped the solve
+// shown, and the job's last notes (post-processing, done) leave none.
+void checkSolveDroppedOnNoteChange() {
   MonitorGateBackend gate;
   gate.gateSolve = 2;
   gate.gateReport = 0;
   cryostudio::SolverThread worker;
   worker.setInjectedBackend(&gate);
+  ProgressLog log;
+  log.attach(worker);
   const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 521};
   worker.submitPlateAuto(dryIceBathInput(), token);
-  check(gate.waitGated(), "P4 (e): the bath job reaches the set-up poll of its second solve");
-  const cryostudio::SolverThread::ProgressSnapshot parked = worker.progressSnapshot();
+  check(gate.waitGated(), "ruling 49: the bath job reaches the set-up poll of its second solve");
+  const Snapshot parked = worker.progressSnapshot();
   check(parked.note.starts_with("bath outer evaluation"),
-        "P4 (e): the note published after solve 1 is the outer-evaluation mark");
-  check(parked.token == std::optional(token) && parked.solve.has_value() &&
-            parked.solve->solveIndex == 1 && !parked.solve->singleSolve,
-        "P4 (e): a later note of the same token keeps the solve in progress");
+        "ruling 49: the note published after solve 1 is the outer-evaluation mark");
+  check(parked.token == std::optional(token) && !parked.solve.has_value(),
+        "ruling 49: under the next note the finished solve 1 is no longer shown");
+  {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    gate.gated = false;
+    gate.gateReport = 2;  // solve 2, iteration 1
+  }
+  gate.release();
+  check(gate.waitGated(), "ruling 49: the bath job reaches iteration 1 of its second solve");
+  const Snapshot second = worker.progressSnapshot();
+  check(second.note == parked.note && second.solve.has_value() && second.solve->solveIndex == 2 &&
+            second.solve->iteration == 1 && !second.solve->singleSolve,
+        "ruling 49: the next measured report puts solve 2 in, under the same note");
   gate.release();
   const auto done = takeAutoWithin(worker, 120);
   check(done && done->token == std::optional(token) && done->result && done->result->ok,
-        "P4 (e): the parked bath job, not cancelled, completes and publishes");
-  const cryostudio::SolverThread::ProgressSnapshot last = worker.progressSnapshot();
-  check(last.solve.has_value() && last.solve->solveIndex > 1,
-        "P4 (e): the bath job's later solves are counted");
+        "ruling 49: the parked bath job, not cancelled, completes and publishes");
+  const NoteChanges c = noteChanges(log.of(token));
+  checkS(c.multiKept == 0 && c.multiDropped >= 2 && c.maxSolveIndex > 2 && c.singleKept == 0,
+         "ruling 49: every note change of the bath job dropped the solve shown (" + noteChangesText(c) + ")");
+  const Snapshot last = worker.progressSnapshot();
+  check(last.note == "done" && !last.solve.has_value(),
+        "ruling 49: after the closure's post-processing and done no solve is shown");
   // A second Run (a new token): parked at its set-up poll, before any measured report.
   {
     std::lock_guard<std::mutex> lock(gate.mutex);
@@ -2241,7 +2371,7 @@ void checkSolveKeptAcrossNotes() {
   const cryo::app::EngineJobToken next{cryo::app::EngineJobKind::Plate, 522};
   worker.submitPlateAuto(sampleInput(), next);
   check(gate.waitGated(), "P4 (e): the next job reaches the set-up poll of its solve");
-  const cryostudio::SolverThread::ProgressSnapshot fresh = worker.progressSnapshot();
+  const Snapshot fresh = worker.progressSnapshot();
   check(fresh.token == std::optional(next) && !fresh.solve.has_value(),
         "P4 (e): a new token's snapshot starts with no solve");
   gate.release();
@@ -2312,10 +2442,12 @@ void checkAutoMatchesSync() {
              "P4 (c): " + tag + ": the worker and the direct solve are ok");
       checkS(done && done->result && sameField(*done->result, direct),
              "P4 (c): " + tag + ": the monitored worker result equals a direct simulatePlate, bytewise");
+      // Lead ruling 49: the plain E0 run keeps its single solve to the end; the bath's last
+      // notes (post-processing, done) dropped its last solve.
       const cryostudio::SolverThread::ProgressSnapshot last = worker.progressSnapshot();
-      checkS(last.token == std::optional(token) && last.solve.has_value() &&
-                 last.solve->singleSolve == !bath,
-             "P4 (c): " + tag + ": the snapshot's solve is single exactly for the plain E0 run");
+      checkS(last.token == std::optional(token) && last.note == "done" &&
+                 (bath ? !last.solve.has_value() : last.solve.has_value() && last.solve->singleSolve),
+             "P4 (c): " + tag + ": the finished job shows its single solve (E0) or no solve (bath)");
     }
   }
 }
@@ -2694,6 +2826,8 @@ bool checkTransientMidStepCancel(bool gpu) {
   std::atomic<MonitorGateBackend*> gatePtr{nullptr};
   std::atomic<int> built{0};
   cryostudio::SolverThread worker;
+  ProgressLog log;
+  log.attach(worker);
   worker.setBackendFactoryForTesting([&]() -> std::unique_ptr<cryo::conduction::ConductionBackend> {
     auto gate = std::make_unique<MonitorGateBackend>(engine());
     gate->gateSolve = 3;
@@ -2749,9 +2883,24 @@ bool checkTransientMidStepCancel(bool gpu) {
              sameMarch(*again->result, direct),
          tag + ": the next march on the same backend (no release) equals a direct march on a fresh one");
   checkS(built.load() == 1, tag + ": the backend object survives the cancel");
+  // Lead ruling 49: each step note ("t = ... s") follows its step's solve and drops it; the next
+  // step's first report puts the next solve in. The step percent, which is the march's bar and
+  // does not come from the solve, is published with each note as before.
+  const std::vector<Snapshot> mine = log.of(next);
+  const NoteChanges c = noteChanges(mine);
+  checkS(c.maxSolveIndex == 6 && c.multiKept == 0 && c.multiDropped == 5 && c.singleKept == 0,
+         tag + ": the march counts six solves and each step note dropped its step's solve (" +
+             noteChangesText(c) + ")");
+  std::vector<double> stepPct;
+  for (std::size_t i = 0; i < mine.size(); ++i)
+    if (mine[i].note.rfind("t = ", 0) == 0 && (i == 0 || mine[i - 1].note != mine[i].note))
+      stepPct.push_back(mine[i].pct.value_or(-1.0));
+  checkS(stepPct == std::vector<double>{20.0, 40.0, 60.0, 80.0, 100.0},
+         tag + ": the five step notes carry the step percents 20 to 100, untouched");
   const cryostudio::SolverThread::ProgressSnapshot after = worker.progressSnapshot();
-  checkS(after.token == std::optional(next) && after.solve.has_value() && after.solve->solveIndex == 6,
-         tag + ": the completed march's snapshot holds its sixth solve (the seed and five steps)");
+  checkS(after.token == std::optional(next) && after.note.rfind("t = 5", 0) == 0 &&
+             after.pct == std::optional(100.0) && !after.solve.has_value(),
+         tag + ": the completed march ends on its last step note and percent, with no solve shown");
   return true;
 }
 
@@ -3101,6 +3250,8 @@ void checkLoopMatchesDirect() {
     const std::string expected = canonicalLoop(directLoop(loopSpecE0(), width));
     cryostudio::SolverThread worker;
     worker.setCpuThreadCount(width);
+    ProgressLog log;
+    log.attach(worker);
     std::optional<cryo::app::EngineJobToken> token;
     if (width == 1) token = cryo::app::EngineJobToken{cryo::app::EngineJobKind::Plate, 611};
     worker.submitPlateLoop(loopSpecE0(), token);
@@ -3113,6 +3264,13 @@ void checkLoopMatchesDirect() {
     checkS(last.token == token && last.solve.has_value() && last.solve->solveIndex == 2 &&
                !last.solve->singleSolve && last.solve->fraction == 1.0,
            tag + ": the snapshot holds the second station's last report (solve 2, fraction 1)");
+    if (token) {
+      // Lead ruling 49: the second station's note dropped the first station's finished solve; no
+      // note follows the last station, so its solve stays until the job ends.
+      const NoteChanges c = noteChanges(log.of(*token));
+      checkS(c.multiDropped >= 1 && c.multiKept == 0 && c.singleKept == 0 && c.maxSolveIndex == 2,
+             tag + ": the station note dropped the previous station's solve (" + noteChangesText(c) + ")");
+    }
   }
 }
 
@@ -3127,6 +3285,8 @@ void checkCoupledMidSolveCancel() {
   gate.gateReport = 5;
   cryostudio::SolverThread worker;
   worker.setInjectedBackend(&gate);
+  ProgressLog log;
+  log.attach(worker);
   const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 621};
   worker.submitPlateCoupled(coupledSampleInput(), cascadeSpec(), std::nullopt, token);
   check(gate.waitGated(), "P7 coupled: the first probe reaches CG iteration 4 of its solve");
@@ -3158,10 +3318,15 @@ void checkCoupledMidSolveCancel() {
         "P7 coupled: a later coupled job on the same backend publishes its search");
   check(done && done->result && canonicalPlate(*done->result) == expected,
         "P7 (c) coupled: the monitored worker result equals the direct runCoupledPlate, canonical dump");
+  // Lead ruling 49: every probe and forward solve is counted, and each note change dropped the
+  // solve shown; the forward solve's post-processing note leaves none at the end.
+  const NoteChanges c = noteChanges(log.of(next));
+  checkS(c.maxSolveIndex > 1 && c.multiDropped >= 1 && c.multiKept == 0 && c.singleKept == 0,
+         "P7 coupled: every probe solve of the job is counted; note changes drop the solve shown (" +
+             noteChangesText(c) + ")");
   const cryostudio::SolverThread::ProgressSnapshot last = worker.progressSnapshot();
-  check(last.token == std::optional(next) && last.solve.has_value() && last.solve->solveIndex > 1 &&
-            !last.solve->singleSolve,
-        "P7 coupled: every probe solve of the job is counted");
+  check(last.token == std::optional(next) && !last.solve.has_value(),
+        "ruling 49: the finished coupled job shows no solve under its last notes");
   std::lock_guard<std::mutex> lock(gate.mutex);
   checkS(gate.solveThreads.size() == 1 && gate.offThreadReports == 0,
          "ruling 12, coupled: every solve and every report ran on one thread, the worker (threads=" +
@@ -3463,7 +3628,8 @@ int main(int argc, char** argv) {
   checkProgressCallsOnCallingThread();  // ruling 12
   checkPlateMidSolveCancel();           // (a), (e)
   checkCancelBetweenStages();           // (b), (e)
-  checkSolveKeptAcrossNotes();          // (e)
+  checkProgressNoteRule();              // lead ruling 49
+  checkSolveDroppedOnNoteChange();      // (e), lead ruling 49
   checkAutoMatchesSync();               // (c)
   checkCancelledPlaceholderNeverPublished();  // ruling 13
   checkDestructorStopsSolve();          // (d)

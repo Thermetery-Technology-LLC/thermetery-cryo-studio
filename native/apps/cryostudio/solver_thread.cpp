@@ -1488,27 +1488,52 @@ void SolverThread::publishProgress(
     }
     crash::setBreadcrumb(bc);
   }
-  std::lock_guard<std::mutex> lk(progressM_);
-  const bool sameToken = progress_.token == token;
-  if (!phase && sameToken) phase = progress_.phase;
-  progress_.pct = pct;
-  progress_.note = std::move(note);
-  progress_.token = token;
-  progress_.phase = phase;
-  if (!sameToken) progress_.solve.reset();  // the solve in progress belongs to its own token
+  std::optional<ProgressSnapshot> observed;
+  {
+    std::lock_guard<std::mutex> lk(progressM_);
+    applyProgressNote(progress_, pct, std::move(note), token, phase);
+    if (progressObserver_) observed.emplace(progress_);
+  }
+  if (observed) progressObserver_(*observed);
+}
+
+void SolverThread::applyProgressNote(ProgressSnapshot& snapshot, std::optional<double> pct,
+                                     std::string note,
+                                     std::optional<cryo::app::EngineJobToken> token,
+                                     std::optional<cryo::app::PlateBackendJobPhase> phase) {
+  const bool sameToken = snapshot.token == token;
+  if (!phase && sameToken) phase = snapshot.phase;
+  if (!sameToken) {
+    snapshot.solve.reset();  // the solve in progress belongs to its own token
+  } else if (snapshot.solve.has_value() && !snapshot.solve->singleSolve && note != snapshot.note) {
+    // Lead ruling 49: a job with several solves moved to its next stage, station, probe or step,
+    // so the solve shown has ended; the job's next measured report puts the new one in. Decided
+    // by the note alone, never by the fraction (a GPU report can reach 1 before its solve ends).
+    // A single solve keeps its bar through post-processing.
+    snapshot.solve.reset();
+  }
+  snapshot.pct = pct;
+  snapshot.note = std::move(note);
+  snapshot.token = token;
+  snapshot.phase = phase;
 }
 
 void SolverThread::publishSolve(std::optional<cryo::app::EngineJobToken> token,
                                 const SolveProgress& solve) {
   // Called per CG iteration or GPU chunk: no breadcrumb here (publishProgress keeps the stage).
-  std::lock_guard<std::mutex> lk(progressM_);
-  if (progress_.token != token) {
-    progress_.pct.reset();
-    progress_.note.clear();
-    progress_.token = token;
-    progress_.phase.reset();
+  std::optional<ProgressSnapshot> observed;
+  {
+    std::lock_guard<std::mutex> lk(progressM_);
+    if (progress_.token != token) {
+      progress_.pct.reset();
+      progress_.note.clear();
+      progress_.token = token;
+      progress_.phase.reset();
+    }
+    progress_.solve.emplace(solve);
+    if (progressObserver_) observed.emplace(progress_);
   }
-  progress_.solve.emplace(solve);
+  if (observed) progressObserver_(*observed);
 }
 
 void SolverThread::releaseAfterCancel() {
