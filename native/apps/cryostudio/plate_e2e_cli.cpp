@@ -318,6 +318,10 @@ struct ProbeLane {
   /// Set for a lane whose cancelled job publishes its completed part (a march keeps its completed
   /// steps): after the take, whether that result is cancelled and its series length.
   std::function<std::pair<bool, std::size_t>()> publishedOutcome;
+  /// With publishedOutcome: the series length of a job that ran to its end (a march: the seed
+  /// row and one row per scheduled step), 0 when unknown. A cancelled result this long stopped
+  /// nothing (the cancel was taken after the last step's solve) and the probe exits 1.
+  std::size_t wholeSeries{0};
 };
 
 /// A plate-family lane: the submit and the take; the job's liveness and cancel are its token's.
@@ -367,10 +371,15 @@ ProbeLane loopProbeLane(cryo::PlateLoopSpec spec, std::optional<cryo::SystemSpec
 /// mailbox, cancelled by requestTransientCancel. The march is live until its result is published
 /// (the lane publishes one for every march, a cancelled one included), which this lane takes and
 /// keeps; its outcome is the result's cancelled flag and series length (the seed row and one row
-/// per completed step, as --run-transient's steps=).
+/// per completed step, as --run-transient's steps=). A whole series is the seed row plus the
+/// schedule's steps (buildTransientSchedule, which runTransient and the Adaptive march use).
 ProbeLane transientProbeLane(cryo::plate::TransientInput input, cryo::plate::TransientSpec spec,
                              std::optional<cryo::SystemSpec> cycleSpec,
                              std::optional<cryo::CoolantFluidSpec> fluid) {
+  const cryo::plate::TransientSchedule schedule = cryo::plate::buildTransientSchedule(input, spec);
+  const std::size_t wholeSeries =
+      schedule.ok && schedule.totalSteps > 0 ? static_cast<std::size_t>(schedule.totalSteps) + 1
+                                             : std::size_t{0};
   struct Job {
     cryo::plate::TransientInput input;
     cryo::plate::TransientSpec spec;
@@ -400,6 +409,7 @@ ProbeLane transientProbeLane(cryo::plate::TransientInput input, cryo::plate::Tra
     if (!job->done.has_value() || job->done->result == nullptr) return {false, 0};
     return {job->done->cancelled && job->done->result->cancelled, job->done->result->timeS.size()};
   };
+  lane.wholeSeries = wholeSeries;
   return lane;
 }
 
@@ -538,12 +548,15 @@ int runCancelProbe(const Options& opts, const cryo::app::EngineJobToken& token,
     return 1;
   }
   if (lane.publishedOutcome) {
-    // A march keeps its completed steps (ruling 41): it must publish, and as cancelled.
+    // A march keeps its completed steps (ruling 41): it must publish, and as cancelled. A
+    // cancelled result with the whole series stopped nothing: the cancel was taken by the last
+    // step's callback after its solve (the README's "published a whole result after the cancel").
     const auto [cancelled, steps] = lane.publishedOutcome();
     std::printf("plate-probe: stopped after %.1f ms; published=%d cancelled=%d steps=%zu\n",
                 stoppedMs, published ? 1 : 0, cancelled ? 1 : 0, steps);
     std::fflush(stdout);
     if (!published || !cancelled) return 1;
+    if (lane.wholeSeries > 0 && steps >= lane.wholeSeries) return 1;
   } else {
     std::printf("plate-probe: stopped after %.1f ms; published=%d\n", stoppedMs, published ? 1 : 0);
     std::fflush(stdout);

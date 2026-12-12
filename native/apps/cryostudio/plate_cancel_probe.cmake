@@ -25,8 +25,10 @@
 #                     (cmake -P cannot exit 125 before CMake 3.29).
 #   EXPECT=finished : exit 1 and "plate-probe: the job finished before the trigger" (a trigger
 #                     that never fires: the probe FAILS).
-#   EXPECT=late     : RUN=transient with a trigger on the march's last step: the march completes
-#                     uncancelled, so the probe FAILS (exit 1) with "published=1 cancelled=0" or
+#   EXPECT=late     : RUN=transient with a trigger on the march's last step: the march completes,
+#                     so the probe FAILS (exit 1) with "published=1 cancelled=0 steps=<K>", or
+#                     "published=1 cancelled=1 steps=<K>" when the cancel landed in the last
+#                     step's callback after its solve (the series is whole, so still exit 1), or
 #                     "the job finished before the cancel reached it".
 #   EXPECT=fallback : BACKEND=gpu under a CRYO_HOST_MEMORY_BYTES budget that admits the CPU run
 #                     but not the GPU path, so the solve falls back to the CPU: the cancel still
@@ -143,11 +145,12 @@ elseif(EXPECT STREQUAL "finished")
   endif()
   message(STATUS "plate_cancel_probe (${BACKEND}, ${TRIGGER}): exit 1, the job finished first\n${all}")
 elseif(EXPECT STREQUAL "late")
-  string(REGEX MATCH "plate-probe: stopped after [0-9]+\\.[0-9] ms; published=1 cancelled=0 steps=[0-9]+" uncancelled "${all}")
+  string(REGEX MATCH "plate-probe: stopped after [0-9]+\\.[0-9] ms; published=1 cancelled=[01] steps=[0-9]+" whole "${all}")
   string(FIND "${all}" "plate-probe: the job finished before the cancel reached it" finished)
-  if(NOT code EQUAL 1 OR (uncancelled STREQUAL "" AND finished EQUAL -1))
-    message(FATAL_ERROR "plate_cancel_probe: expected exit 1 with \"published=1 cancelled=0\" or "
-                        "\"the job finished before the cancel reached it\"; exit ${code}\n${all}")
+  if(NOT code EQUAL 1 OR (whole STREQUAL "" AND finished EQUAL -1))
+    message(FATAL_ERROR "plate_cancel_probe: expected exit 1 with \"published=1\" and a whole "
+                        "series, or \"the job finished before the cancel reached it\"; exit "
+                        "${code}\n${all}")
   endif()
   message(STATUS "plate_cancel_probe (${RUN}, ${BACKEND}, ${TRIGGER}): exit 1, not cancelled\n${all}")
 else()
