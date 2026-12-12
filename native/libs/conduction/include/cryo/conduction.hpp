@@ -227,7 +227,10 @@ enum class BackendPreference { Gpu, Cpu };
 /// set-up polls (iteration 0, both residuals NaN) after assembly (CPU, GPU) and after the
 /// device arena is ready (GPU); then iteration 0 with residual == initialResidual; then one
 /// report per CPU iteration or per GPU chunk boundary (iteration chunk-quantized), each right
-/// after the residual is appended to residualHistory and before the convergence test.
+/// after the residual is appended to residualHistory and before the convergence test. A
+/// monitored GPU solve whose fine chunk exists also reports after each fine sub-chunk inside a
+/// coarse chunk: nothing is appended to residualHistory there and no exit test follows (see
+/// SolveMonitor).
 /// residual/initialResidual are the recursive relative residual the convergence test reads.
 struct SolveIteration {
   std::int64_t iteration{0};
