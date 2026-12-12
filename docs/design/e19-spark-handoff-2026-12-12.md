@@ -376,7 +376,7 @@ Entries are appended here, newest last, each with its time (UTC).
     note a named constant and filter it like `kDoneProgressNote`.
   - The Windows session's observation is expected: the "(degenerate …)" part of the engine line
     is set when the device arena is built for a small grid; a completed run prints the same.
-  - Pull request #176's body says all of this (12,900 characters; source in the evidence folder).
+  - Pull request #176's body says all of this (its source is in the evidence folder).
   - The Windows session offered a real-window capture of round 2 on its display and was told to
     go ahead (plate on the TITAN RTX with the "Cancelling…" frames, a loop run, a transient run,
     optionally a coupled run; about eight screenshots under
