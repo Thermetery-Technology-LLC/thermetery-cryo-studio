@@ -1798,6 +1798,7 @@ class MonitorGateBackend final : public cryo::conduction::ConductionBackend {
   int cancelThrows{0};                           // of those, the calls that threw SolveCancelled
   int releases{0};
   bool monitorAtRelease{false};  // a monitor was installed when releaseRetained() ran
+  bool fieldAtRelease{false};    // the wrapped engine held a published field when releaseRetained() ran
   int installs{0}, clears{0};
   bool installed{false};
   // With parkInRelease, releaseRetained() parks (releaseParked) until the test sets releaseGo.
@@ -1854,6 +1855,8 @@ class MonitorGateBackend final : public cryo::conduction::ConductionBackend {
       std::unique_lock<std::mutex> lock(mutex);
       ++releases;
       monitorAtRelease = monitorAtRelease || installed;
+      // Read before the release, which clears a published field (GpuBackend::releaseRetained).
+      fieldAtRelease = fieldAtRelease || cpu->lastField() != nullptr;
       if (parkInRelease) {
         releaseParked = true;
         cv.notify_all();
@@ -2467,7 +2470,8 @@ bool checkOwnedBackendMidSolveCancel(bool gpu) {
     checkS(gate->cpu->retainedHostBytes() == 0, "P4 " + tag + ": nothing is retained after the cancel");
     checkS(gate->cpu->fallbackReason().empty(),
            "P4 " + tag + ": the cancel caused no CPU fallback (" + gate->cpu->fallbackReason() + ")");
-    checkS(gate->cpu->lastField() == nullptr, "P4 " + tag + ": the cancelled solve published no field");
+    checkS(!gate->fieldAtRelease && gate->cpu->lastField() == nullptr,
+           "P4 " + tag + ": the cancelled solve published no field (none held when the release ran)");
     gate->gateSolve = 0;
   }
   const cryo::app::EngineJobToken next{cryo::app::EngineJobKind::Plate, gpu ? 594u : 592u};
@@ -2482,6 +2486,59 @@ bool checkOwnedBackendMidSolveCancel(bool gpu) {
   std::lock_guard<std::mutex> lock(gate->mutex);
   checkS(gate->releases == 1, "P4 " + tag + ": the run that is not cancelled releases nothing");
   return true;
+}
+
+// A cancel that lands after the job's solve, between the lane's unlocked cancel check and its
+// lock: the lane sees it under the lock, goes back and releases the retained memory before it
+// drops the job, so plateJobLive is still true while the release runs and nothing is published.
+void checkLateCancelReleasesBeforeDrop() {
+  std::atomic<MonitorGateBackend*> gatePtr{nullptr};
+  cryostudio::SolverThread worker;
+  worker.setBackendFactoryForTesting([&]() -> std::unique_ptr<cryo::conduction::ConductionBackend> {
+    auto gate = std::make_unique<MonitorGateBackend>(1);
+    gate->parkInRelease = true;
+    gatePtr.store(gate.get());
+    return gate;
+  });
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 595};
+  std::atomic<int> hookCalls{0};
+  std::atomic<bool> cancelAccepted{false};
+  worker.setPlateAutoDropHookForTesting([&] {
+    if (hookCalls.fetch_add(1) == 0) cancelAccepted.store(worker.requestPlateCancel(token));
+  });
+  worker.submitPlateAuto(sampleInput(), token);
+  // Parked in the release, or (a lane that drops without releasing) the job already gone.
+  (void)within(60, [&] {
+    MonitorGateBackend* gate = gatePtr.load();
+    if (gate == nullptr) return false;
+    {
+      std::lock_guard<std::mutex> lock(gate->mutex);
+      if (gate->releaseParked) return true;
+    }
+    return hookCalls.load() > 0 && !worker.plateJobLive(token);
+  });
+  bool parked = false;
+  if (MonitorGateBackend* gate = gatePtr.load()) {
+    std::lock_guard<std::mutex> lock(gate->mutex);
+    parked = gate->releaseParked;
+  }
+  check(cancelAccepted.load(), "late cancel: the job accepts a cancel after its solve, before the drop");
+  check(parked, "late cancel: the lane releases the retained memory for a cancel seen under its lock");
+  check(!parked || worker.plateJobLive(token), "late cancel: plateJobLive is true while the release runs");
+  if (MonitorGateBackend* gate = gatePtr.load()) {
+    std::lock_guard<std::mutex> lock(gate->mutex);
+    gate->releaseGo = true;
+    gate->cv.notify_all();
+  }
+  check(within(60, [&] { return !worker.busy(); }), "late cancel: the worker goes idle");
+  check(!worker.takePlateAutoResult().has_value(), "late cancel: the cancelled job publishes nothing");
+  check(!worker.plateJobLive(token), "late cancel: the job is dropped after its release");
+  check(hookCalls.load() >= 2, "late cancel: the lane went back after the cancel it saw under its lock");
+  if (MonitorGateBackend* gate = gatePtr.load()) {
+    std::lock_guard<std::mutex> lock(gate->mutex);
+    checkS(gate->releases == 1 && gate->cancelThrows == 0,
+          "late cancel: one release, and no monitor call threw (releases=" + std::to_string(gate->releases) + ")");
+  }
 }
 
 // Ruling 12: every progress callback and every monitor report of a run reaches the thread that
@@ -2687,6 +2744,7 @@ int main(int argc, char** argv) {
   checkUntokenedIgnoresOtherCancels();  // (f)
   checkAdaptiveCancelPublishesNothing();  // ruling 19
   (void)checkOwnedBackendMidSolveCancel(false);  // the worker's own backend (no injection)
+  checkLateCancelReleasesBeforeDrop();
 #ifdef CRYO_HAVE_COOLPROP
   checkPrepBranchMidSolveCancel();      // the second try block of the lane
 #endif

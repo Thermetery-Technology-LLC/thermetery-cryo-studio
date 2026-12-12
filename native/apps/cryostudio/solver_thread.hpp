@@ -519,6 +519,12 @@ class SolverThread {
       std::function<std::unique_ptr<cryo::conduction::ConductionBackend>()> factory) {
     backendFactory_ = std::move(factory);
   }
+
+  /// Test seam (E19 run window): `hook` runs on the worker at the end of every plate-auto job,
+  /// after the lane's unlocked cancel check and before it takes m_ to drop or publish the job, so
+  /// a test can land a cancel in that gap (requestPlateCancel from inside the hook). Call BEFORE
+  /// the first plate submit.
+  void setPlateAutoDropHookForTesting(std::function<void()> hook) { plateAutoDropHook_ = std::move(hook); }
  private:
   struct EngineSettings {
     cryo::conduction::BackendPreference preference{cryo::conduction::BackendPreference::Cpu};
@@ -714,6 +720,7 @@ class SolverThread {
   std::atomic<cryo::conduction::ConductionBackend*> injectedBackend_{nullptr};
   std::shared_ptr<cryo::conduction::ConductionBackend> backend_;
   std::function<std::unique_ptr<cryo::conduction::ConductionBackend>()> backendFactory_;  // tests
+  std::function<void()> plateAutoDropHook_;  // tests: setPlateAutoDropHookForTesting
 
   std::atomic<bool> busy_{false};
   mutable std::mutex progressM_;

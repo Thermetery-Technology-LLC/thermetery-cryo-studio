@@ -2020,6 +2020,7 @@ void SolverThread::run() {
           releaseAfterCancel();
           released = true;
         }
+        if (plateAutoDropHook_) plateAutoDropHook_();
         std::lock_guard<std::mutex> lk(m_);
         if (!released && autoToken &&
             std::find(cancelledPlateTokens_.begin(), cancelledPlateTokens_.end(), *autoToken) !=
