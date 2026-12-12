@@ -3122,7 +3122,8 @@ void buildUi(ShellState& st) {
   st.png.viewportResult.reset();
 
   cryostudio::ui::drawTopBar(st.app, actions);
-  cryostudio::ui::drawStatusBar(st.app, st.chrome);
+  // E19 (ruling 42b): "Cancelling…" in the engine segment until a cancelled run has stopped.
+  cryostudio::ui::drawStatusBar(st.app, st.chrome, st.runWindow.engineStatusOverride());
 
   // --- per-view dockspace over the remaining work area, then that view's windows ---
   const cryo::app::AppView view = st.app.view;

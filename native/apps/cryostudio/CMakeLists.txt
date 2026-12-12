@@ -1223,6 +1223,12 @@ if(CRYO_BUILD_TESTS)
            COMMAND "${CMAKE_COMMAND}" -DAPP_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}
                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/workshop_delete_gate.cmake")
   set_tests_properties("cryostudio::workshop_delete_gate" PROPERTIES LABELS "app")
+  # E19 run window, ruling 42(b): the status bar's engine segment is fed the run window's
+  # "Cancelling…" while a cancelled run stops (a text pin: tests/status_bar_engine_feed.cmake).
+  add_test(NAME "cryostudio::status_bar_engine_feed"
+           COMMAND "${CMAKE_COMMAND}" -DAPP_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/status_bar_engine_feed.cmake")
+  set_tests_properties("cryostudio::status_bar_engine_feed" PROPERTIES LABELS "app")
 
   if(CRYO_BUILD_COOLPROP)
     add_executable(cryostudio_e16_defaults_test tests/e16_defaults_test.cpp solver_thread.cpp run_progress.cpp crash_handler.cpp transient_pool_context.cpp)

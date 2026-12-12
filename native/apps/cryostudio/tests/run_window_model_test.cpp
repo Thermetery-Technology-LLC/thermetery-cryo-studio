@@ -139,7 +139,8 @@ void detailLine() {
   // The detail needs no bar and a bar needs no detail line text: both come from the solve.
   f.kind = RunWindowKind::Loop;
   f.solve = solve(3, 40, 0.2, false);
-  check(!runWindowView(f).detail.empty(), "a loop station's solve has a detail line");
+  checkText(runWindowView(f).detail, "Iteration 40 \xC2\xB7 residual 3.2e-04 \xC2\xB7 target 1e-06",
+            "a loop station's solve has a detail line (E19 P7: the loop lane publishes it)");
   // E19 P8: the transient lane publishes each step's solve (solve k of the march, not single).
   f = facts(RunWindowKind::Transient, "t = 1 s");
   f.pct = 20.0;
@@ -637,6 +638,71 @@ void shellDocumentKeys() {
     check(t.blocksDocumentKeys(k), "keys: blocked while a run is live, from its first frame");
 }
 
+// Lead ruling 42(b): while a cancelled run stops, the status bar's engine segment says
+// "Cancelling…" (the button's text), not the worker's "engine ready"; after the stop it is the
+// worker's own status again. On every frame it is shown exactly when the window is cancelling.
+void engineSegmentWhileStopping() {
+  const std::optional<std::string> cancelling("Cancelling\xE2\x80\xA6");
+  {
+    RunWindowTracker t;
+    check(!t.engineStatusOverride().has_value(), "engine: idle: the worker's status");
+    RunShellFrame f = t.frame(shellIn(RunWindowKind::Plate, 0.0));
+    f = t.frame(shellIn(RunWindowKind::Plate, 0.6));
+    check(!t.engineStatusOverride().has_value(), "engine: a live run: the worker's status");
+    t.cancelSent(RunWindowKind::Plate, EngineJobToken{EngineJobKind::Plate, 41});
+    check(t.engineStatusOverride() == cancelling,
+          "engine: \"Cancelling…\" from the accepted Cancel on, before the next frame");
+    for (int i = 0; i < 3; ++i) {
+      f = t.frame(shellIn(RunWindowKind::None, 0.7 + 0.1 * i, /*jobLive=*/true));
+      check(f.track.cancelling && t.engineStatusOverride() == cancelling,
+            "engine: \"Cancelling…\" while the worker still knows the job (the claim is gone)");
+    }
+    f = t.frame(shellIn(RunWindowKind::None, 1.1, /*jobLive=*/false));
+    check(f.track.notice.has_value() && !t.engineStatusOverride().has_value(),
+          "engine: the stop is confirmed: the worker's status again");
+  }
+  {
+    RunWindowTracker t;
+    (void)t.frame(shellIn(RunWindowKind::Plate, 0.0));
+    t.cancelSent(RunWindowKind::Plate, std::nullopt);
+    check(!t.engineStatusOverride().has_value(), "engine: a refused plate cancel never says Cancelling");
+    (void)t.frame(shellIn(RunWindowKind::None, 0.1));
+    check(!t.engineStatusOverride().has_value(), "engine: nor after its notice");
+  }
+  {
+    RunWindowTracker t;
+    (void)t.frame(shellIn(RunWindowKind::Sweep, 0.0));
+    t.cancelSent(RunWindowKind::Sweep, EngineJobToken{EngineJobKind::Plate, 42});
+    RunShellFrame f = t.frame(shellIn(RunWindowKind::None, 0.1, /*jobLive=*/true));
+    check(f.track.cancelling && t.engineStatusOverride() == cancelling,
+          "engine: a sweep's plate point unwinding says Cancelling");
+    f = t.frame(shellIn(RunWindowKind::None, 0.2, /*jobLive=*/false));
+    check(!t.engineStatusOverride().has_value(), "engine: the sweep point dropped: the worker's status");
+  }
+  {
+    RunWindowTracker t;
+    (void)t.frame(shellIn(RunWindowKind::Transient, 0.0));
+    t.cancelSent(RunWindowKind::Transient, std::nullopt);
+    RunShellFrame f = t.frame(shellIn(RunWindowKind::Transient, 0.1));
+    check(f.track.cancelling && t.engineStatusOverride() == cancelling,
+          "engine: a cancelled march still running says Cancelling");
+    f = t.frame(shellIn(RunWindowKind::None, 0.2));
+    check(f.track.notice.has_value() && !t.engineStatusOverride().has_value(),
+          "engine: the march stopped: the worker's status");
+  }
+  {
+    RunWindowTracker t;
+    RunShellInput behind = shellIn(RunWindowKind::Plate, 0.0);
+    behind.transientRunning = true;
+    (void)t.frame(behind);
+    t.cancelSent(RunWindowKind::Transient, std::nullopt);
+    behind.now = 0.1;
+    const RunShellFrame f = t.frame(behind);
+    check(!f.track.cancelling && !t.engineStatusOverride().has_value(),
+          "engine: a march's cancel held behind a live plate run does not say Cancelling");
+  }
+}
+
 // A cancel notice gives way to a new run: the status bar shows the run, not the old cancel.
 void shellNoticeWithdrawn() {
   RunTrackOutput live;
@@ -704,6 +770,7 @@ int main() {
   shellTransientCancelBehindPlate();
   shellDocumentKeys();
   shellNoticeWithdrawn();
+  engineSegmentWhileStopping();
   if (failures != 0) {
     std::fprintf(stderr, "run_window_model_test: %d failure(s)\n", failures);
     return 1;

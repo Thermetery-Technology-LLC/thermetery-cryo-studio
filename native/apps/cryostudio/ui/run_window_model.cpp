@@ -239,6 +239,13 @@ bool RunWindowTracker::blocksDocumentKeys(RunWindowKind live) const noexcept {
   return live != RunWindowKind::None || stopping_.has_value();
 }
 
+std::optional<std::string> RunWindowTracker::engineStatusOverride() const {
+  if (!cancelling_) return std::nullopt;
+  // A refused plate-family cancel holds nothing and is confirmed on the next frame.
+  if (waitForStop_ && !stopping_.has_value()) return std::nullopt;
+  return std::string(kCancelling);
+}
+
 bool withdrawCancelNotice(const RunTrackOutput& track, const std::string& notice) {
   return track.kind != RunWindowKind::None && !track.cancelling && !track.carriedOver &&
          (notice == runCancelledNotice(RunWindowKind::Plate) ||

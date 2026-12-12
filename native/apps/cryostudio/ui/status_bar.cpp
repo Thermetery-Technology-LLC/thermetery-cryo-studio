@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "cryo/app/units.hpp"  // fmtQ, fmtCOP
@@ -94,11 +95,17 @@ void hoverTooltip(const std::string& text) {
 
 }  // namespace
 
-void drawStatusBar(cryo::app::AppState& app, ChromeState& chrome) {
+void drawStatusBar(cryo::app::AppState& app, ChromeState& chrome,
+                   const std::optional<std::string>& engineText) {
   const double now = ImGui::GetTime();
   if (now >= chrome.loadErrorUntil) chrome.loadError.clear();
   if (now >= chrome.undoNoticeUntil) chrome.undoNotice.clear();
   const cryo::app::WorkerStatus workerStatus = app.workerStatus();
+  // E19: a given engine text replaces the worker's label and is drawn with the busy dot.
+  const cryo::app::WorkerStatus dotStatus =
+      engineText.has_value() ? cryo::app::WorkerStatus::Busy : workerStatus;
+  const std::string engineLabel =
+      engineText.has_value() ? *engineText : std::string(statusLabel(workerStatus));
   const std::string workerError = app.workerError.value_or("");
   ImGuiViewport* viewport = ImGui::GetMainViewport();
   const float height = ImGui::GetFrameHeight();
@@ -112,12 +119,12 @@ void drawStatusBar(cryo::app::AppState& app, ChromeState& chrome) {
   ImGui::PopStyleVar();
   if (open) {
     // --- 1. engine status: dot + label (StatusBar.tsx:25-28) ---
-    drawStatusDot(workerStatus);
+    drawStatusDot(dotStatus);
     ImGui::SameLine(0.0f, 7.0f * uiScale());
-    ImGui::TextUnformatted(statusLabel(workerStatus));
+    ImGui::TextUnformatted(engineLabel.c_str());
     // title={workerError ?? STATUS_LABEL[workerStatus]} spans the whole .status-worker group;
     // approximated here as a tooltip on the label (the dot already carries its own Dummy item).
-    hoverTooltip(!workerError.empty() ? workerError : std::string(statusLabel(workerStatus)));
+    hoverTooltip(!workerError.empty() ? workerError : engineLabel);
 
     // --- 2. error text when Error and workerError set (StatusBar.tsx:30-34) ---
     if (workerStatus == cryo::app::WorkerStatus::Error && !workerError.empty()) {

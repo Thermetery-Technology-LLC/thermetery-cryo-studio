@@ -152,6 +152,15 @@ class RunWindowTracker {
   /// still held as stopping(); Ctrl+S is not affected.
   bool blocksDocumentKeys(RunWindowKind live) const noexcept;
 
+  /// The status bar's engine segment (lead ruling 42b): "Cancelling…", the run window button's
+  /// text, from the Cancel until the frame that confirms the stop; nullopt otherwise, and the
+  /// status bar then shows the worker's own status. A plate cancel releases the engine claim at
+  /// the click, so without this the segment would say "engine ready" while the worker is still
+  /// stopping the job. It reads the tracker as it is now: a Cancel sent earlier in the frame
+  /// shows at once. A refused plate cancel (nothing held) and a transient cancel held behind
+  /// another kind never show it, as the window does not.
+  std::optional<std::string> engineStatusOverride() const;
+
  private:
   bool tracking_{false};
   double since_{0.0};

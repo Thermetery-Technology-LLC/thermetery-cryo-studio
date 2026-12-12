@@ -2,6 +2,7 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <string>
 
 #include "cryo/app/app_state.hpp"
@@ -39,6 +40,10 @@ struct ChromeActions {
 };
 
 void drawTopBar(cryo::app::AppState& app, const ChromeActions& actions);
-void drawStatusBar(cryo::app::AppState& app, ChromeState& chrome);
+/// engineText: drawn in place of the worker's status label, with the busy dot, when present
+/// (E19: the run window's "Cancelling…" while a cancelled run stops,
+/// RunWindowTracker::engineStatusOverride).
+void drawStatusBar(cryo::app::AppState& app, ChromeState& chrome,
+                   const std::optional<std::string>& engineText);
 
 }  // namespace cryostudio::ui
