@@ -131,7 +131,11 @@ class RunWindowTracker {
   /// hidden while it is not visible or while a document prompt is up (sessionBusy,
   /// recoveryPending), and shows again on the next frame after the prompt. A transient cancel
   /// sent while the march was not the live kind (cancelSent) takes effect on the first frame on
-  /// which it is, and is forgotten once no march runs (in.transientRunning false).
+  /// which it is, and is forgotten once no march runs (in.transientRunning false). A run that
+  /// outranks the march and becomes live while a cancelled march is still running (lead ruling
+  /// 53: the startup plate demo) ends the march's "Cancelling…": the window follows that run
+  /// (its opening delay starts then, as after a confirmed stop), and the march's notice comes on
+  /// the frame on which no march runs any more.
   RunShellFrame frame(const RunShellInput& in);
 
   /// The user's Cancel of a run of `kind` reached the worker. `acceptedToken` is the job's token
@@ -170,6 +174,7 @@ class RunWindowTracker {
   std::optional<cryo::app::EngineJobToken> stopping_;
   bool carriedOver_{false};
   bool transientCancelPending_{false};
+  bool transientNoticeHeld_{false};  // a displaced march cancel: its notice waits for the march's stop
 };
 
 }  // namespace cryostudio::ui

@@ -657,6 +657,46 @@ void shellTransientCancelBehindPlate() {
   }
 }
 
+// Lead ruling 53: the one run that can become live while a cancelled march is still stopping is
+// the startup plate demo (it starts on the first frame the engine is ready, with no window or
+// worker gate). The window then follows the plate run, which is not stopping (its own Cancel, its
+// opening delay starting then), the status bar shows the worker's own status, and "Run
+// cancelled." comes only once the march has stopped, once.
+void shellMarchCancelDisplacedByPlate() {
+  RunWindowTracker t;
+  (void)t.frame(shellIn(RunWindowKind::Transient, 0.0));
+  (void)t.frame(shellIn(RunWindowKind::Transient, 0.6));
+  t.cancelSent(RunWindowKind::Transient, std::nullopt);
+  RunShellFrame f = t.frame(shellIn(RunWindowKind::Transient, 0.7));
+  check(f.track.cancelling && f.track.kind == RunWindowKind::Transient, "ruling 53: the march is cancelling");
+  RunShellInput plate = shellIn(RunWindowKind::Plate, 0.8);
+  plate.transientRunning = true;  // the cancelled march has not stopped yet
+  f = t.frame(plate);
+  check(f.track.kind == RunWindowKind::Plate && !f.track.cancelling && !f.track.notice.has_value(),
+        "ruling 53: the plate run is shown, not cancelling, and no notice while the march still runs");
+  check(!t.engineStatusOverride().has_value(),
+        "ruling 53: the status bar shows the worker's status, not Cancelling…, for the plate run");
+  check(!f.track.visible && f.hidden, "ruling 53: the plate run's opening delay starts when it is shown");
+  plate.now = 1.3;
+  f = t.frame(plate);
+  check(f.track.visible && !f.hidden && !f.track.notice.has_value(), "ruling 53: the plate run shows after 0.5 s");
+  RunWindowFacts facts;
+  facts.kind = f.track.kind;
+  facts.cancelling = f.track.cancelling;
+  const RunWindowView v = runWindowView(facts);
+  check(v.cancelEnabled && v.cancelLabel == "Cancel plate", "ruling 53: the plate run keeps its own Cancel");
+  RunShellInput stopped = shellIn(RunWindowKind::Plate, 1.4);  // the march published its partial
+  f = t.frame(stopped);
+  check(f.track.notice == std::optional<std::string>("Run cancelled."),
+        "ruling 53: \"Run cancelled.\" once the march has stopped");
+  check(f.track.kind == RunWindowKind::Plate && f.track.visible && !f.track.cancelling,
+        "ruling 53: the plate run stays shown with the notice");
+  check(!withdrawCancelNotice(f.track, "Run cancelled."),
+        "ruling 53: the notice is not withdrawn for the plate run that was live before it");
+  f = t.frame(shellIn(RunWindowKind::Plate, 1.5));
+  check(!f.track.notice.has_value(), "ruling 53: the march's notice comes once");
+}
+
 void shellDocumentKeys() {
   RunWindowTracker t;
   check(!t.blocksDocumentKeys(RunWindowKind::None), "keys: idle, nothing held: not blocked");
@@ -796,6 +836,7 @@ int main() {
   shellRefusedAndSweep();
   shellTransientPanelCancel();
   shellTransientCancelBehindPlate();
+  shellMarchCancelDisplacedByPlate();  // lead ruling 53
   shellDocumentKeys();
   shellNoticeWithdrawn();
   engineSegmentWhileStopping();

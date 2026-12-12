@@ -206,8 +206,26 @@ RunShellFrame RunWindowTracker::frame(const RunShellInput& in) {
     transientCancelPending_ = false;
     cancelDispatched(RunWindowKind::Transient, /*waitForStop=*/false);
   }
+  // Lead ruling 53: a run that outranks the march (the startup plate demo, which starts on the
+  // first frame the engine is ready) became live while a cancelled march is still running. That
+  // run is not stopping: the window follows it, with its own Cancel and its own opening delay
+  // (it was live before any notice), and "Run cancelled." waits until the march has stopped.
+  if (cancelling_ && cancelKind_ == RunWindowKind::Transient && in.transientRunning &&
+      in.live != RunWindowKind::None && in.live != RunWindowKind::Transient) {
+    cancelling_ = false;
+    waitForStop_ = false;
+    cancelKind_ = RunWindowKind::None;
+    transientNoticeHeld_ = true;
+    tracking_ = true;
+    carriedOver_ = true;
+    since_ = in.now;
+  }
   RunShellFrame out;
   out.track = step({in.live, stoppingLive, in.now});
+  if (transientNoticeHeld_ && !in.transientRunning) {
+    transientNoticeHeld_ = false;
+    if (!out.track.notice.has_value()) out.track.notice = runCancelledNotice(RunWindowKind::Transient);
+  }
   if (!stoppingLive) stopping_.reset();
   out.hidden = !out.track.visible || in.sessionBusy || in.recoveryPending;
   return out;
