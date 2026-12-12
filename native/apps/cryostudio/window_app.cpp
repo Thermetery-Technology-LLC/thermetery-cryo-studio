@@ -219,12 +219,10 @@ struct ShellState {
   std::size_t sweepsBegun{0};
   cryostudio::ui::ChromeState chrome;  // transient load-error banner
   // E19 run window: the modal that shows a live run's measured progress and its Cancel. The
-  // tracker holds the opening delay and the cancelling latch (run_window_model.hpp).
+  // tracker holds the opening delay, the cancelling latch and the token of a cancelled job the
+  // worker accepted (stopping(), until SolverThread::plateJobLive turns false) — see
+  // run_window_model.hpp.
   cryostudio::ui::RunWindowTracker runWindow;
-  /// The plate-family job whose cancel the worker accepted (requestPlateCancel returned true): a
-  /// plate run, a loop, a Prepare or a sweep's plate point. Held until the worker has dropped it
-  /// (SolverThread::plateJobLive turns false); the window says "Cancelling…" until then.
-  std::optional<cryo::app::EngineJobToken> stopping;
   /// The token of the last loop run this shell started (startPlateLoopRun). The active plate
   /// token equal to it is a loop run.
   std::optional<cryo::app::EngineJobToken> loopToken;
@@ -1036,18 +1034,26 @@ cryostudio::ui::RunWindowKind currentRunKind(const ShellState& st) {
 /// Cancel the Plate Lab's running plate-family job (a plate run, a loop, a Prepare): the top
 /// bar's "Cancel plate" and the run window's button. As before, the worker is asked to drop the
 /// job and the claim is released at once (plate.result and lastCompletedResult stay). When the
-/// worker knows the job, its token is held as `stopping` until the worker has dropped it; the
-/// run window says "Cancelling…" until then and "Run cancelled." after.
+/// worker knows the job, the run window holds its token until the worker has dropped it and says
+/// "Cancelling…" until then and "Run cancelled." after (RunWindowTracker::cancelSent).
 void cancelPlateRun(ShellState& st) {
   const std::optional<cryo::app::EngineJobToken> token = st.app.engineCoordinator.active;
   if (!st.app.plate.running || !token || token->kind != cryo::app::EngineJobKind::Plate) return;
   const cryostudio::ui::RunWindowKind kind = currentRunKind(st);
   const bool accepted = st.solver.requestPlateCancel(*token);
   (void)st.app.cancelRunPlate(*token);
-  if (accepted) st.stopping.emplace(*token);
-  // A refused cancel (the worker no longer knows the job) has nothing to wait for: the notice
-  // comes on the next frame.
-  st.runWindow.cancelDispatched(kind, /*waitForStop=*/true);
+  st.runWindow.cancelSent(kind, accepted ? token : std::nullopt);
+}
+
+/// Cancel the running transient march: the transient window's CANCEL and the run window's
+/// button. Both latch the transient UI's cancelRequested and tell the run window, which then says
+/// "Cancelling…" until the march stops.
+void cancelTransientRun(ShellState& st) {
+  const cryostudio::ui::RunWindowKind kind = currentRunKind(st);
+  st.transient.cancelRequested = true;
+  st.solver.requestTransientCancel();
+  if (kind == cryostudio::ui::RunWindowKind::Transient)
+    st.runWindow.cancelSent(kind, std::nullopt);
 }
 
 // Build the ChromeActions surface the TopBar invokes. Constructed fresh each frame (cheap —
@@ -1692,6 +1698,19 @@ bool cancelSweepFromWindow(ShellState& st) {
   return token.has_value() && st.solver.requestPlateCancel(*token);
 }
 
+/// Cancel the running sweep: the Sweep window's Cancel and the run window's button. The running
+/// point's token is read first; when the worker accepted its cancel (a plate point) the run window
+/// holds it until the worker drops it. A cycle point cannot stop: the window closes at once.
+void cancelSweepRun(ShellState& st) {
+  const cryostudio::ui::RunWindowKind kind = currentRunKind(st);
+  const std::optional<cryostudio::SweepRunner>& sweep = st.asyncController.sweep();
+  const std::optional<cryo::app::EngineJobToken> point =
+      sweep.has_value() ? sweep->runningToken() : std::nullopt;
+  const bool accepted = cancelSweepFromWindow(st);
+  if (kind == cryostudio::ui::RunWindowKind::Sweep)
+    st.runWindow.cancelSent(kind, accepted ? point : std::nullopt);
+}
+
 /// E19: what the run window shows for `track.kind`. The worker's progress snapshot is used only
 /// when it belongs to this run (by token: the active plate token or the stopping one, the sweep's
 /// running point or the stopping one, the transient march's generation); any other snapshot gives
@@ -1713,7 +1732,7 @@ cryostudio::ui::RunWindowFacts runWindowFacts(ShellState& st,
     case RunWindowKind::Plate:
     case RunWindowKind::Prepare:
     case RunWindowKind::Loop:
-      matches = snapshotOf(st.app.engineCoordinator.active) || snapshotOf(st.stopping);
+      matches = snapshotOf(st.app.engineCoordinator.active) || snapshotOf(st.runWindow.stopping());
       break;
     case RunWindowKind::Transient:
       matches = cryostudio::ui::transientTokenCurrent(snapshot.token,
@@ -1726,7 +1745,7 @@ cryostudio::ui::RunWindowFacts runWindowFacts(ShellState& st,
         facts.total = sweep->points().size();
         facts.sweepHeadline = cryostudio::ui::sweepStatusView(*sweep).headline;
         facts.sweepCancelLabel = cryostudio::ui::sweepCancelText(sweep->target()).label;
-        matches = snapshotOf(sweep->runningToken()) || snapshotOf(st.stopping);
+        matches = snapshotOf(sweep->runningToken()) || snapshotOf(st.runWindow.stopping());
       }
       break;
     }
@@ -1745,20 +1764,25 @@ cryostudio::ui::RunWindowFacts runWindowFacts(ShellState& st,
 void drawRunWindowFrame(ShellState& st) {
   using cryostudio::ui::RunWindowKind;
   const double now = ImGui::GetTime();
-  const bool stoppingLive = st.stopping.has_value() && st.solver.plateJobLive(*st.stopping);
-  const cryostudio::ui::RunTrackOutput track =
-      st.runWindow.step({currentRunKind(st), stoppingLive, now});
-  if (!stoppingLive) st.stopping.reset();
+  const std::optional<cryo::app::EngineJobToken>& held = st.runWindow.stopping();
+  cryostudio::ui::RunShellInput in;
+  in.live = currentRunKind(st);
+  in.stoppingJobLive = held.has_value() && st.solver.plateJobLive(*held);
+  in.sessionBusy = st.session.busy();
+  in.recoveryPending = recoveryPromptPending(st);
+  in.now = now;
+  const cryostudio::ui::RunShellFrame frame = st.runWindow.frame(in);
+  const cryostudio::ui::RunTrackOutput& track = frame.track;
   if (track.notice.has_value()) {
     st.chrome.undoNotice = *track.notice;
     st.chrome.undoNoticeUntil = now + 4.0;
+  } else if (cryostudio::ui::withdrawCancelNotice(track, st.chrome.undoNotice)) {
+    st.chrome.undoNotice.clear();  // a new run is live: the status bar shows it, not the old cancel
   }
-  // A document prompt (Save changes?, Recover unsaved work?) owns popup level 0 while it is up.
-  const bool hidden = !track.visible || st.session.busy() || recoveryPromptPending(st);
   const cryostudio::ui::RunWindowView view =
-      hidden ? cryostudio::ui::RunWindowView{}
-             : cryostudio::ui::runWindowView(runWindowFacts(st, track));
-  if (!cryostudio::ui::drawRunWindow(view, hidden)) return;
+      frame.hidden ? cryostudio::ui::RunWindowView{}
+                   : cryostudio::ui::runWindowView(runWindowFacts(st, track));
+  if (!cryostudio::ui::drawRunWindow(view, frame.hidden)) return;
   switch (track.kind) {
     case RunWindowKind::None:
       break;
@@ -1768,21 +1792,11 @@ void drawRunWindowFrame(ShellState& st) {
       cancelPlateRun(st);
       break;
     case RunWindowKind::Transient:
-      // The transient window's own button latches as its CANCEL does.
-      st.transient.cancelRequested = true;
-      st.solver.requestTransientCancel();
-      st.runWindow.cancelDispatched(RunWindowKind::Transient, /*waitForStop=*/false);
+      cancelTransientRun(st);
       break;
-    case RunWindowKind::Sweep: {
-      const std::optional<cryostudio::SweepRunner>& sweep = st.asyncController.sweep();
-      const std::optional<cryo::app::EngineJobToken> point =
-          sweep.has_value() ? sweep->runningToken() : std::nullopt;
-      const bool accepted = cancelSweepFromWindow(st);
-      if (accepted && point.has_value()) st.stopping.emplace(*point);
-      // A cycle point cannot stop: the sweep is no longer live, so the window closes at once.
-      st.runWindow.cancelDispatched(RunWindowKind::Sweep, accepted && point.has_value());
+    case RunWindowKind::Sweep:
+      cancelSweepRun(st);
       break;
-    }
   }
 }
 
@@ -2100,7 +2114,7 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
                               cryostudio::ui::transientJobToken(run.submittedGeneration),
                               std::move(cycleSpec), st.app.plate.channels.fluid);
   };
-  controller.cancel = [&st]() { st.solver.requestTransientCancel(); };
+  controller.cancel = [&st]() { cancelTransientRun(st); };
   controller.requestScrub = [&st](int step) {
     // F-3: scrubs are stamped with the ADOPTED result's generation — no adopted result, no
     // scrub (and the worker refuses a token that does not match its retained march anyway).
@@ -2878,8 +2892,7 @@ void buildUi(ShellState& st) {
   }
   // E19: while a run is live, or a cancelled one is still stopping, Ctrl+N, Ctrl+O, Ctrl+Z and
   // Ctrl+Y do nothing; Ctrl+S still saves.
-  const bool runTracked =
-      currentRunKind(st) != cryostudio::ui::RunWindowKind::None || st.stopping.has_value();
+  const bool runTracked = st.runWindow.blocksDocumentKeys(currentRunKind(st));
   // Ctrl+S saves and Ctrl+Shift+S is Save As (the old check ignored Shift); Ctrl+N and Ctrl+O
   // queue New and Open. None of them act while a request or the prompt is pending.
   if (ImGui::GetIO().KeyCtrl && !st.session.busy()) {
@@ -3198,7 +3211,7 @@ void buildUi(ShellState& st) {
   if (st.sweepWindow.open) {
     cryostudio::ui::SweepWindowActions sweepActions;
     sweepActions.run = [&st](const cryostudio::SweepPlan& plan) { runSweepFromWindow(st, plan); };
-    sweepActions.cancel = [&st]() { (void)cancelSweepFromWindow(st); };
+    sweepActions.cancel = [&st]() { cancelSweepRun(st); };
     sweepActions.exportCsv = [&st]() { exportSweepCsvFromWindow(st); };
     cryostudio::ui::drawSweepWindow(st.app, st.asyncController.sweep(), st.sweepWindow,
                                     sweepActions);

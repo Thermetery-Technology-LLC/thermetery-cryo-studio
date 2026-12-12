@@ -197,9 +197,8 @@ void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
     if (frac >= 0.0f) {
       ImGui::ProgressBar(frac, ImVec2(-1.0f, 0.0f), overlay.c_str());
     } else {
-      // Indeterminate — ImGui animates a cycling bar for a negative fraction (plate-panel idiom).
-      ImGui::ProgressBar(-1.0f, ImVec2(-1.0f, 0.0f),
-                         overlay.empty() ? "working\xE2\x80\xA6" : overlay.c_str());
+      // E19: no step fraction is measured yet (set-up): text only, no clock-driven bar.
+      ImGui::TextUnformatted(overlay.empty() ? "working\xE2\x80\xA6" : overlay.c_str());
     }
   } else {
     ImGui::BeginDisabled(!gate.canRun);

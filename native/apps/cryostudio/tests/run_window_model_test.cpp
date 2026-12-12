@@ -23,6 +23,11 @@ using cryostudio::ui::RunWindowKind;
 using cryostudio::ui::RunWindowTracker;
 using cryostudio::ui::RunWindowView;
 using cryostudio::ui::runWindowView;
+using cryostudio::ui::RunShellFrame;
+using cryostudio::ui::RunShellInput;
+using cryostudio::ui::withdrawCancelNotice;
+using cryo::app::EngineJobKind;
+using cryo::app::EngineJobToken;
 
 int failures = 0;
 
@@ -437,6 +442,161 @@ void trackerTransientAndSweep() {
         "a cycle point's cancel closes the window at once with the sweep notice");
 }
 
+// ---- The shell's decisions (RunWindowTracker::frame / cancelSent / blocksDocumentKeys) -------
+
+RunShellInput shellIn(RunWindowKind live, double now, bool jobLive = false, bool busy = false,
+                      bool recovery = false) {
+  RunShellInput in;
+  in.live = live;
+  in.now = now;
+  in.stoppingJobLive = jobLive;
+  in.sessionBusy = busy;
+  in.recoveryPending = recovery;
+  return in;
+}
+
+// A document prompt owns popup level 0: the window is hidden while one is up, even when the
+// tracker says visible, and shows again on the next frame without it.
+void shellHiddenWhilePrompt() {
+  RunWindowTracker t;
+  RunShellFrame f = t.frame(shellIn(RunWindowKind::Plate, 0.0));
+  check(f.hidden && !f.track.visible, "shell: hidden before the opening delay");
+  f = t.frame(shellIn(RunWindowKind::Plate, 0.6, false, /*busy=*/true));
+  check(f.track.visible && f.hidden, "shell: hidden while the save prompt (session busy) is up");
+  f = t.frame(shellIn(RunWindowKind::Plate, 0.7, false, false, /*recovery=*/true));
+  check(f.track.visible && f.hidden, "shell: hidden while the recovery prompt is up");
+  f = t.frame(shellIn(RunWindowKind::Plate, 0.8));
+  check(f.track.visible && !f.hidden, "shell: shown again once no prompt is up");
+  // Cancelling, a prompt still hides it.
+  t.cancelSent(RunWindowKind::Plate, EngineJobToken{EngineJobKind::Plate, 7});
+  f = t.frame(shellIn(RunWindowKind::None, 0.9, /*jobLive=*/true, /*busy=*/true));
+  check(f.track.cancelling && f.hidden, "shell: a cancelling window is hidden behind a prompt too");
+}
+
+// An accepted plate cancel holds the job's token until the worker drops it; the window says
+// "Cancelling…" until then even though the claim (live) is already gone, and the document keys
+// stay blocked. Then one notice, the token is dropped, the keys work again.
+void shellStoppingHeldUntilDropped() {
+  RunWindowTracker t;
+  const EngineJobToken job{EngineJobKind::Plate, 11};
+  (void)t.frame(shellIn(RunWindowKind::Plate, 0.0));
+  (void)t.frame(shellIn(RunWindowKind::Plate, 0.6));
+  t.cancelSent(RunWindowKind::Plate, job);
+  check(t.stopping() == std::optional<EngineJobToken>(job), "shell: an accepted cancel holds the token");
+  for (int i = 0; i < 3; ++i) {
+    const RunShellFrame f = t.frame(shellIn(RunWindowKind::None, 0.7 + 0.1 * i, /*jobLive=*/true));
+    check(f.track.visible && f.track.cancelling && !f.hidden && !f.track.notice.has_value(),
+          "shell: \"Cancelling…\" while the worker still knows the job");
+    check(t.stopping() == std::optional<EngineJobToken>(job), "shell: the token is kept while the job is live");
+    check(t.blocksDocumentKeys(RunWindowKind::None), "shell: document keys stay blocked while stopping");
+    RunWindowFacts facts;
+    facts.kind = f.track.kind;
+    facts.cancelling = f.track.cancelling;
+    const RunWindowView v = runWindowView(facts);
+    checkText(v.cancelLabel, "Cancelling\xE2\x80\xA6", "shell: the button while stopping");
+    check(!v.cancelEnabled, "shell: the button is disabled while stopping");
+  }
+  const RunShellFrame done = t.frame(shellIn(RunWindowKind::None, 1.1, /*jobLive=*/false));
+  check(!done.track.visible && done.hidden && done.track.notice == std::optional<std::string>("Run cancelled."),
+        "shell: the worker dropped the job: window gone, one notice");
+  check(!t.stopping().has_value(), "shell: the token is dropped with the job");
+  check(!t.blocksDocumentKeys(RunWindowKind::None), "shell: document keys work again");
+  const RunShellFrame after = t.frame(shellIn(RunWindowKind::None, 1.2));
+  check(!after.track.notice.has_value(), "shell: no second notice");
+}
+
+// A refused plate cancel (the worker no longer knows the job) holds nothing: the notice comes on
+// the next frame. A sweep's accepted plate point waits like a plate job; a sweep with no accepted
+// point (a cycle point) confirms once the sweep is no longer live.
+void shellRefusedAndSweep() {
+  {
+    RunWindowTracker t;
+    (void)t.frame(shellIn(RunWindowKind::Plate, 0.0));
+    t.cancelSent(RunWindowKind::Plate, std::nullopt);
+    check(!t.stopping().has_value(), "shell: a refused cancel holds no token");
+    const RunShellFrame f = t.frame(shellIn(RunWindowKind::None, 0.1, /*jobLive=*/true));
+    check(f.track.notice == std::optional<std::string>("Run cancelled."),
+          "shell: a refused plate cancel gives its notice on the next frame");
+  }
+  {
+    RunWindowTracker t;
+    const EngineJobToken point{EngineJobKind::Plate, 21};
+    (void)t.frame(shellIn(RunWindowKind::Sweep, 0.0));
+    t.cancelSent(RunWindowKind::Sweep, point);
+    RunShellFrame f = t.frame(shellIn(RunWindowKind::None, 0.1, /*jobLive=*/true));
+    check(f.track.cancelling && f.track.kind == RunWindowKind::Sweep && !f.track.notice.has_value(),
+          "shell: a sweep's accepted plate point waits for the worker");
+    check(t.blocksDocumentKeys(RunWindowKind::None), "shell: keys blocked while the sweep point unwinds");
+    f = t.frame(shellIn(RunWindowKind::None, 0.2, /*jobLive=*/false));
+    check(f.track.notice == std::optional<std::string>("Sweep cancelled."), "shell: then the sweep notice");
+  }
+  {
+    RunWindowTracker t;
+    (void)t.frame(shellIn(RunWindowKind::Sweep, 0.0));
+    t.cancelSent(RunWindowKind::Sweep, std::nullopt);
+    const RunShellFrame f = t.frame(shellIn(RunWindowKind::None, 0.1));
+    check(f.track.notice == std::optional<std::string>("Sweep cancelled."),
+          "shell: a cycle point's cancel closes the window at once with the sweep notice");
+  }
+}
+
+// The transient window's own CANCEL goes through the same path as the run window's button: if it
+// is clicked before the window opens, the window opens already cancelling, disabled.
+void shellTransientPanelCancel() {
+  RunWindowTracker t;
+  (void)t.frame(shellIn(RunWindowKind::Transient, 0.0));
+  (void)t.frame(shellIn(RunWindowKind::Transient, 0.2));
+  t.cancelSent(RunWindowKind::Transient, EngineJobToken{EngineJobKind::Plate, 31});
+  check(!t.stopping().has_value(), "shell: a transient cancel holds no plate token");
+  RunShellFrame f = t.frame(shellIn(RunWindowKind::Transient, 0.3));
+  check(f.track.visible && f.track.cancelling && !f.hidden, "shell: the transient window opens cancelling");
+  RunWindowFacts facts;
+  facts.kind = f.track.kind;
+  facts.cancelling = f.track.cancelling;
+  facts.pct = 40.0;
+  const RunWindowView v = runWindowView(facts);
+  checkText(v.cancelLabel, "Cancelling\xE2\x80\xA6", "shell: transient button after the panel's CANCEL");
+  check(!v.cancelEnabled, "shell: the transient button is disabled after the panel's CANCEL");
+  check(t.blocksDocumentKeys(RunWindowKind::Transient), "shell: keys blocked while the march runs");
+  f = t.frame(shellIn(RunWindowKind::None, 2.0));
+  check(f.track.notice == std::optional<std::string>("Run cancelled."), "shell: the march stopped: notice");
+}
+
+void shellDocumentKeys() {
+  RunWindowTracker t;
+  check(!t.blocksDocumentKeys(RunWindowKind::None), "keys: idle, nothing held: not blocked");
+  for (const RunWindowKind k : {RunWindowKind::Plate, RunWindowKind::Prepare, RunWindowKind::Loop,
+                                RunWindowKind::Transient, RunWindowKind::Sweep})
+    check(t.blocksDocumentKeys(k), "keys: blocked while a run is live, from its first frame");
+}
+
+// A cancel notice gives way to a new run: the status bar shows the run, not the old cancel.
+void shellNoticeWithdrawn() {
+  RunTrackOutput live;
+  live.kind = RunWindowKind::Plate;
+  check(withdrawCancelNotice(live, "Run cancelled."), "notice: a live run withdraws \"Run cancelled.\"");
+  check(withdrawCancelNotice(live, "Sweep cancelled."), "notice: a live run withdraws \"Sweep cancelled.\"");
+  check(!withdrawCancelNotice(live, "Undid Delete condenser in Builder"),
+        "notice: another notice is left alone");
+  check(!withdrawCancelNotice(live, ""), "notice: nothing to withdraw");
+  RunTrackOutput idle;
+  check(!withdrawCancelNotice(idle, "Run cancelled."), "notice: kept while nothing is live");
+  RunTrackOutput cancelling = live;
+  cancelling.cancelling = true;
+  check(!withdrawCancelNotice(cancelling, "Run cancelled."), "notice: kept while cancelling");
+  // Through the tracker: cancel, the notice, an idle frame keeps it, the next run withdraws it.
+  RunWindowTracker t;
+  (void)t.frame(shellIn(RunWindowKind::Plate, 0.0));
+  t.cancelSent(RunWindowKind::Plate, std::nullopt);
+  const RunShellFrame confirm = t.frame(shellIn(RunWindowKind::None, 0.1));
+  const std::string notice = confirm.track.notice.value_or("");
+  check(!withdrawCancelNotice(confirm.track, notice), "notice: not withdrawn on the frame it is posted");
+  check(!withdrawCancelNotice(t.frame(shellIn(RunWindowKind::None, 0.2)).track, notice),
+        "notice: not withdrawn while idle");
+  check(withdrawCancelNotice(t.frame(shellIn(RunWindowKind::Plate, 0.3)).track, notice),
+        "notice: withdrawn on the first frame of the next run (before its window opens)");
+}
+
 }  // namespace
 
 int main() {
@@ -452,6 +612,12 @@ int main() {
   trackerOpening();
   trackerPlateCancel();
   trackerTransientAndSweep();
+  shellHiddenWhilePrompt();
+  shellStoppingHeldUntilDropped();
+  shellRefusedAndSweep();
+  shellTransientPanelCancel();
+  shellDocumentKeys();
+  shellNoticeWithdrawn();
   if (failures != 0) {
     std::fprintf(stderr, "run_window_model_test: %d failure(s)\n", failures);
     return 1;

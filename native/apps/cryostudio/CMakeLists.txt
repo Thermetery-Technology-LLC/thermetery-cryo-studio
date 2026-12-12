@@ -794,7 +794,8 @@ if(CRYO_BUILD_TESTS)
   add_executable(cryostudio_run_window_model_test
     tests/run_window_model_test.cpp
     ui/run_window_model.cpp)
-  target_include_directories(cryostudio_run_window_model_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_include_directories(cryostudio_run_window_model_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/app/include")  # EngineJobToken (header-only)
   target_link_libraries(cryostudio_run_window_model_test PRIVATE cryo_plate)
   cryo_target_warnings(cryostudio_run_window_model_test)
   cryo_fp_strict(cryostudio_run_window_model_test)
@@ -805,7 +806,8 @@ if(CRYO_BUILD_TESTS)
     tests/run_window_test.cpp
     ui/run_window.cpp
     ui/run_window_model.cpp)
-  target_include_directories(cryostudio_run_window_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_include_directories(cryostudio_run_window_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/app/include")  # EngineJobToken (header-only)
   target_link_libraries(cryostudio_run_window_test PRIVATE cryo_plate imgui)
   cryo_target_warnings(cryostudio_run_window_test)
   cryo_fp_strict(cryostudio_run_window_test)
@@ -1194,6 +1196,12 @@ if(CRYO_BUILD_TESTS)
                    -DPLATE_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/ui/platelab
                    -P "${CMAKE_SOURCE_DIR}/libs/plate/cmake/DeterminismGuard.cmake")
   set_tests_properties("cryostudio::determinism_guard" PROPERTIES LABELS "determinism;app")
+  # E19 run window: no ProgressBar in the app reads a clock or draws ImGui's cycling bar (a
+  # negative fraction); every bar shows a measured fraction (tests/progress_bar_guard.cmake).
+  add_test(NAME "cryostudio::progress_bar_guard"
+           COMMAND "${CMAKE_COMMAND}" -DAPP_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/progress_bar_guard.cmake")
+  set_tests_properties("cryostudio::progress_bar_guard" PROPERTIES LABELS "app")
 
   if(CRYO_BUILD_COOLPROP)
     add_executable(cryostudio_e16_defaults_test tests/e16_defaults_test.cpp solver_thread.cpp run_progress.cpp crash_handler.cpp transient_pool_context.cpp)

@@ -20,6 +20,7 @@
 #include <optional>
 #include <string>
 
+#include "cryo/app/engine_coordinator.hpp"
 #include "run_progress.hpp"
 
 namespace cryostudio::ui {
@@ -76,8 +77,26 @@ struct RunTrackOutput {
   std::optional<std::string> notice;  ///< set on the one step that confirms a stop
 };
 
+/// What the shell knows about the run window this frame. window_app.cpp only reads these facts,
+/// calls RunWindowTracker::frame and applies its result; it decides nothing itself.
+struct RunShellInput {
+  RunWindowKind live{RunWindowKind::None};  ///< liveRunKind(...) this frame
+  bool stoppingJobLive{false};  ///< the worker still knows the job of stopping() (plateJobLive)
+  bool sessionBusy{false};      ///< a document request or the "Save changes?" prompt is pending
+  bool recoveryPending{false};  ///< the "Recover unsaved work?" prompt is up
+  double now{0.0};              ///< as RunTrackInput::now
+};
+struct RunShellFrame {
+  RunTrackOutput track;
+  bool hidden{true};  ///< do not open the window: not visible yet, or a document prompt owns popup level 0
+};
+
+/// True when the status bar's timed `notice` is a cancel notice of this window and `track` shows
+/// a run live again (not cancelling): the notice is withdrawn so the status bar shows the new run.
+bool withdrawCancelNotice(const RunTrackOutput& track, const std::string& notice);
+
 /// The frame-to-frame rules: the opening delay, the cancelling latch, the stop confirmation and
-/// the notice.
+/// the notice; and the shell's decisions built on them (frame, cancelSent, blocksDocumentKeys).
 class RunWindowTracker {
  public:
   /// Call once per frame.
@@ -97,12 +116,34 @@ class RunWindowTracker {
   /// kind None is ignored.
   void cancelDispatched(RunWindowKind kind, bool waitForStop);
 
+  /// One frame of the shell: step() with stoppingLive = stopping() is held and its job is still
+  /// live (in.stoppingJobLive), and a held token whose job is gone is dropped. The window is
+  /// hidden while it is not visible or while a document prompt is up (sessionBusy,
+  /// recoveryPending), and shows again on the next frame after the prompt.
+  RunShellFrame frame(const RunShellInput& in);
+
+  /// The user's Cancel of a run of `kind` reached the worker. `acceptedToken` is the job's token
+  /// when the worker accepted the cancel of a plate-family job (Plate, Prepare, Loop, a sweep's
+  /// plate point; requestPlateCancel returned true), else nullopt. An accepted job is held as
+  /// stopping() and the window says "Cancelling…" until the worker drops it. A refused plate
+  /// cancel confirms on the next frame. A sweep with no accepted point (a cycle point) and a
+  /// transient march (its token is ignored) confirm once `live` is no longer that kind.
+  void cancelSent(RunWindowKind kind, std::optional<cryo::app::EngineJobToken> acceptedToken);
+
+  /// The cancelled job the window waits for, until a frame sees the worker has dropped it.
+  const std::optional<cryo::app::EngineJobToken>& stopping() const noexcept { return stopping_; }
+
+  /// Ctrl+N, Ctrl+O, Ctrl+Z and Ctrl+Y are ignored while a run is live or a cancelled job is
+  /// still held as stopping(); Ctrl+S is not affected.
+  bool blocksDocumentKeys(RunWindowKind live) const noexcept;
+
  private:
   bool tracking_{false};
   double since_{0.0};
   bool cancelling_{false};
   bool waitForStop_{false};
   RunWindowKind cancelKind_{RunWindowKind::None};
+  std::optional<cryo::app::EngineJobToken> stopping_;
 };
 
 }  // namespace cryostudio::ui

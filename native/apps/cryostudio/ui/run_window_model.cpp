@@ -189,4 +189,44 @@ RunTrackOutput RunWindowTracker::step(const RunTrackInput& in) {
   return out;
 }
 
+RunShellFrame RunWindowTracker::frame(const RunShellInput& in) {
+  const bool stoppingLive = stopping_.has_value() && in.stoppingJobLive;
+  RunShellFrame out;
+  out.track = step({in.live, stoppingLive, in.now});
+  if (!stoppingLive) stopping_.reset();
+  out.hidden = !out.track.visible || in.sessionBusy || in.recoveryPending;
+  return out;
+}
+
+void RunWindowTracker::cancelSent(RunWindowKind kind,
+                                  std::optional<cryo::app::EngineJobToken> acceptedToken) {
+  switch (kind) {
+    case RunWindowKind::None:
+      return;
+    case RunWindowKind::Plate:
+    case RunWindowKind::Prepare:
+    case RunWindowKind::Loop:
+      stopping_ = acceptedToken;
+      cancelDispatched(kind, /*waitForStop=*/true);
+      return;
+    case RunWindowKind::Sweep:
+      stopping_ = acceptedToken;
+      cancelDispatched(kind, /*waitForStop=*/acceptedToken.has_value());
+      return;
+    case RunWindowKind::Transient:
+      cancelDispatched(kind, /*waitForStop=*/false);
+      return;
+  }
+}
+
+bool RunWindowTracker::blocksDocumentKeys(RunWindowKind live) const noexcept {
+  return live != RunWindowKind::None || stopping_.has_value();
+}
+
+bool withdrawCancelNotice(const RunTrackOutput& track, const std::string& notice) {
+  return track.kind != RunWindowKind::None && !track.cancelling &&
+         (notice == runCancelledNotice(RunWindowKind::Plate) ||
+          notice == runCancelledNotice(RunWindowKind::Sweep));
+}
+
 }  // namespace cryostudio::ui
