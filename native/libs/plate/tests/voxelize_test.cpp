@@ -571,7 +571,8 @@ void writePayload(std::ofstream& f, const cryo::plate::RasterizeStats& stats,
 /// predicate, and in the meta the predicate's calls, its calls off this thread, the calls the
 /// partition predicts (one bucket poll per mesh of 12 triangles, one per 1024 columns of block
 /// 0), and a cancel of the bar at its first column poll (poll 2): whether SolveCancelled came
-/// out, the polls made, and the solid cells written before every block stopped.
+/// out and the polls made (on every attempt), the most solid cells one attempt wrote before
+/// every block stopped, and in how many of the 8 attempts no worker finished its block.
 int runThreadReplayChild(const std::string& outPath) {
   cryo::plate::RasterizeStats stats;
   const std::vector<uint8_t> mask = runWideTwoMeshRig(stats);
@@ -588,19 +589,42 @@ int runThreadReplayChild(const std::string& outPath) {
   const bool okPred = fp.good();
   fp.close();
 
-  CountingCancel stopAtColumns;
-  stopAtColumns.trueAt = 2;
+  // The cancel leg runs kCancelAttempts times (fresh predicate, fresh mask). Whether the three
+  // pool workers see `stop` before they finish their blocks depends on the scheduler: block 0
+  // runs inline right after the epoch notify, and a dispatcher descheduled there lets the
+  // workers finish, so ONE attempt can write a worker's whole quarter of the bar (about 21,100
+  // cells) on a correct engine (seen once under a ctest -j 6 battery: 63,350). The throw, the
+  // poll count and the calling thread are required on EVERY attempt. The cell bound counts the
+  // attempts in which no worker finished its quarter (under 84,500 / 8 solid cells), and the
+  // parent requires at least half of them. A throw out of block 0 that never sets `stop` (the
+  // P9 mutant M1) lets every worker that started run its whole block: on 200 attempts it wrote
+  // 0 cells twice and 21,100 or more 198 times, so it cannot reach half.
+  constexpr int kCancelAttempts = 8;
   const cryo::TriangleMesh bar = cryo::plate::makeBoxMesh({0, 0, 0}, {0.13, 0.13, 0.005});
-  std::vector<uint8_t> cancelMask(static_cast<size_t>(kWideNx * kWideNy * kWideNz), 0);
-  int thrown = 0;
-  try {
-    (void)cryo::plate::rasterizeMeshInto(cancelMask, bar, 0.0, 0.0, 0.0, kWideNx, kWideNy,
-                                         kWideNz, kWideDx, stopAtColumns.predicate());
-  } catch (const cryo::conduction::SolveCancelled&) {
-    thrown = 1;
+  int thrown = 1;
+  int64_t cancelPolls = 2;
+  int64_t cancelForeign = 0;
+  long long cancelSolidMax = -1;
+  int cancelUnder = 0;
+  for (int attempt = 0; attempt < kCancelAttempts; attempt++) {
+    CountingCancel stopAtColumns;
+    stopAtColumns.trueAt = 2;
+    std::vector<uint8_t> cancelMask(static_cast<size_t>(kWideNx * kWideNy * kWideNz), 0);
+    bool thisThrown = false;
+    try {
+      (void)cryo::plate::rasterizeMeshInto(cancelMask, bar, 0.0, 0.0, 0.0, kWideNx, kWideNy,
+                                           kWideNz, kWideDx, stopAtColumns.predicate());
+    } catch (const cryo::conduction::SolveCancelled&) {
+      thisThrown = true;
+    }
+    if (!thisThrown) thrown = 0;
+    if (stopAtColumns.calls != 2) cancelPolls = stopAtColumns.calls;
+    cancelForeign += stopAtColumns.foreign;
+    const long long solid =
+        static_cast<long long>(std::count(cancelMask.begin(), cancelMask.end(), uint8_t{1}));
+    if (cancelSolidMax < 0 || solid > cancelSolidMax) cancelSolidMax = solid;
+    if (solid < 84'500 / 8) ++cancelUnder;
   }
-  const long long cancelSolid =
-      static_cast<long long>(std::count(cancelMask.begin(), cancelMask.end(), uint8_t{1}));
 
   const cryo::conduction::BlockedFor probe(static_cast<std::size_t>(kWideNx * kWideNy), 1u << 14);
   const long long block0 = static_cast<long long>(probe.end(0) - probe.begin(0));
@@ -608,8 +632,9 @@ int runThreadReplayChild(const std::string& outPath) {
   std::ofstream m(outPath + ".meta");
   m << "width=" << cryo::conduction::hostParallelWidth() << " blocks=" << probe.blocks()
     << " polls=" << never.calls << " expected=" << expectedPolls << " foreign=" << never.foreign
-    << " cancelThrown=" << thrown << " cancelPolls=" << stopAtColumns.calls
-    << " cancelForeign=" << stopAtColumns.foreign << " cancelSolid=" << cancelSolid << "\n";
+    << " cancelThrown=" << thrown << " cancelPolls=" << cancelPolls
+    << " cancelForeign=" << cancelForeign << " cancelSolidMax=" << cancelSolidMax
+    << " cancelUnder=" << cancelUnder << " cancelAttempts=" << kCancelAttempts << "\n";
   m.close();
   return ok && okPred && m.good() ? 0 : 1;
 }
@@ -726,9 +751,11 @@ void runThreadReplayAssert(const char* argv0) {
           "P9 (c): a true answer at the first column poll throws SolveCancelled after the pass, "
           "with no further poll" + at, "meta: " + metaStr);
     if (i == 1)
-      check(metaValue("cancelSolid") >= 0 && metaValue("cancelSolid") < 84'500 / 2,
-            "P9 (c): after a cancel in the column pass the other blocks stop too (the bar's "
-            "84,500 cells are mostly unwritten)" + at, "meta: " + metaStr);
+      check(metaValue("cancelAttempts") > 0 &&
+                2 * metaValue("cancelUnder") >= metaValue("cancelAttempts"),
+            "P9 (c): after a cancel in the column pass the other blocks stop too (in at least "
+            "half of the attempts no worker finished its quarter of the bar's 84,500 cells)" + at,
+            "meta: " + metaStr);
     std::remove((out + ".pred").c_str());
 
     std::vector<char> got = readAll(out);
