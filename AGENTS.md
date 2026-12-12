@@ -1,235 +1,35 @@
 # AGENTS.md
 
-This file provides guidance to coding agents working in this repository.
+Cryo Studio models refrigeration cycles and CAD-based thermal systems. The web app (Vite, React, TypeScript) and native app (C++20, Vulkan, ImGui) ship independently. Keep this file and its counterpart identical below the first heading.
 
-Cryo Studio: a refrigeration-system builder + steady-state cycle and transient thermal simulator
-(vapor-compression cycles via CoolProp, plus a voxel/FDM cold-plate solver for CAD-imported
-evaporators). Two
-implementations ship from this repo: the web app (Vite + React 19 + TS, `src/`) and a native
-C++20/Vulkan/ImGui app (`native/`). Architecture docs: `ARCHITECTURE.md` (v1 engine),
-`docs/ARCHITECTURE-v2.md` (workshop/line-loss, cross-cutting rules).
+## How to work
 
-`AGENTS.md` and `CLAUDE.md` are byte-identical below the header line; edits must update both.
+- Start from the requested outcome and the current checkout. Read the relevant code, tests, and current plan or handoff. Check the actual branch and evidence; a handoff's open status or instruction can be stale.
+- Within an assigned task, proceed without asking again for ordinary reversible steps: read and fetch, make focused local edits (including docs and tests), create local branches or commits, build, test, and fix review findings. Use the current plan as technical context, not a second approval system. Don't wait for an answer on one blocked decision if independent work can continue.
+- Ask once, with a recommendation, when a real decision changes scope, the public contract, solver result semantics or validation thresholds, or risks another person's work. External or irreversible actions still need authorization: pushing unapproved refs, rewriting shared history, deleting branches, merging to protected destinations, publishing releases, or dispatching CI. If the owner has already authorized the named action and destination, don't ask again unless material facts changed. Repo guidance does not override tool permissions or higher-level rules.
+- Preserve uncommitted work. Don't kill processes by name, force-close someone else's app/solve, or reset a dirty tree to unblock a build. Use a separate output directory or close only a process you started and can identify. Escalate only the actual blocker.
+- For solver or public-contract changes, do independent/adversarial review where the risk warrants it and before claiming a numerical gate is closed. Review and fix in the assigned scope without an approval loop. Read-only planning and docs-only changes don't inherit a solver test battery; check links, file consistency, and any documentation tests that read changed content. A milestone-specific acceptance test still applies when claiming that milestone.
+- Report the commit or working state, tests actually run, what changed and the next blocker, if any. Distinguish local measurements from other sessions' reports. Don't mark a gate passed without evidence. Use a short handoff with the exact SHA, what's done, what's in flight, and the first next step. See `docs/PLAN-v2.md`, the current `docs/PLAN-En-kickoff.md`, and relevant status/evidence files.
 
-## Commands
+## Build and test
 
-Web (repo root; **never run `npm install`** — dependencies are preinstalled):
+- Web: use existing dependencies or `npm ci`, not `npm install`. Use `npm run dev` for Vite, `npx vitest run <filter>` for targeted tests, and `npm run gates:web` for the full typecheck, lint, test and golden battery. A targeted Vitest run doesn't typecheck. CI-only checks are documented in `.github/workflows/ci.yml`.
+- Native: from `native/`, inspect `CMakePresets.json` and use the preset and toolchain for this host. On the Vegas Windows host, start with `dev-w64devkit-full` if you need CoolProp; put w64devkit's bin on the PATH inherited by CMake and Ninja. On the Spark, use its documented Linux preset. A fresh clone with CoolProp enabled needs the `native/third_party/CoolProp` submodule.
+- Native gate pattern: `cmake --preset <preset>`, `cmake --build build/<preset>`, then `ctest --test-dir build/<preset> --output-on-failure`. Narrow by `-R` or label while iterating. Use the built app's `--run-plate`, `--plate-async`, `--dump-plate-json`, and `--check-*` for headless checks; use the real window for claims about interactive behavior.
+- Run relevant build and tests locally before pushing solver changes. Run the native GPU gates locally for changes to shaders or the Vulkan conduction backend; on Windows use `scripts/native/run-gpu-gates.ps1`. Keep CI manual; don't add automatic triggers or dispatch a workflow without authorization. Do not claim an unavailable hardware gate passed.
+- A release is separate from a successful build: verify the packaged executable and required platform/GPU gates. Do not publish just because a package exists.
 
-```
-npm test                      # vitest run (all)
-npx vitest run src/engine/plate/contact.test.ts   # single file (any vitest filter works)
-npx tsc -b                    # typecheck
-npm run lint                  # oxlint
-npm run goldens:check         # byte-compare all golden fixtures (see Validation below)
-npm run goldens:gen           # regenerate goldens (refuses to overwrite without an engine-version bump)
-npm run gates:web             # web CORRECTNESS battery in gate order (typecheck→lint→test→goldens); ~15 min
-```
+## Contracts worth protecting
 
-`npm test` alone does not typecheck (vitest transpiles without checking), which is how a type error
-confined to a test file sat red on `main` — `pretest` now runs `tsc -b` for exactly that reason. Run
-`gates:web` before closing a gate. It is the CORRECTNESS half only: `check:licenses`, `build`,
-`check:bundle` and `bench:validate` run CI-side (`.github/workflows/ci.yml`).
+- Native continues to read v5 web-authored design files and preserve unknown keys when saving. No web-first, twin-feature, or byte-for-byte cross-engine mandate. Existing automated parity checks still run; do not weaken or extend them incidentally.
+- Determinism is per engine. An absent opt-in field must leave existing output byte-identical; emit new optional results only for opted-in paths, and omit absent keys. Keep canonical JSON and warning registries intact. Warning text can be part of a web golden. Intentional output changes need the applicable engine-version bump and golden regeneration; do not change pins, tolerances, or expected output simply to make a failure pass. Keep validation additions additive within an epic unless an explicitly approved change calls for replacement.
+- Preserve deterministic reductions, disabled FP contraction, and existing per-device GPU determinism and CPU/GPU tolerance checks. Conduction owns per-context Vulkan dispatch; do not load process-global volk tables from that lane.
+- SI only in engines and stores; convert at the presentation boundary. Put correlations and solver logic in solver code, not UI. Preserve append-only unit contracts where documented. In Markdown, use LaTeX in code spans for nontrivial mathematics.
+- Keep evidence proportional to the change: a numerical self-test does not validate a physical model, and a headless test does not verify the window.
 
-Native (PowerShell; the only local compiler is w64devkit GCC — **PATH must include the
-toolchain bin in a shell whose children inherit it**, or g++ dies with `cannot execute 'as'`):
+## Where to look
 
-```powershell
-$env:PATH = "D:\cryo-toolchain\w64devkit\bin;" + $env:PATH
-$env:CRYO_TOOLCHAIN_ROOT = "D:\cryo-toolchain"
-cd native
-cmake --preset dev-w64devkit-full          # the app-dev preset (CoolProp ON); dev-w64devkit = lighter
-ninja -C build\dev-w64devkit-full
-ctest --test-dir build\dev-w64devkit-full --output-on-failure
-ctest --test-dir build\dev-w64devkit-full -R "plate::system"   # single test; labels: -L cpu|plate|app|coolprop|gpu
-```
-
-**Running the apps.** Web: `npm run dev` (Vite, port 5173; launch config `cryobench-dev` in
-`.claude/launch.json` — prefer the preview harness over a bare shell so HMR + the console are
-visible). Native: run the built `native/build/<preset>/apps/cryostudio/cryostudio.exe` — it is
-self-contained (no PATH/DLL setup, double-clickable). Most verification never opens the window:
-the `--run-plate`/`--plate-async`/`--dump-plate-json`/`--check-*` headless flags (below) are the
-ctest surface.
-
-`gpu`-labeled ctests run locally only; `scripts/native/run-gpu-gates.ps1` is mandatory for PRs
-touching `native/shaders/**` or `libs/conduction/src/vk/**`. Fresh clones need
-`git submodule update --init --recursive native/third_party/CoolProp`. **Local ctest + vitest
-are the gates of record, and compilation happens LOCALLY whenever possible (user directive
-2026-07-17)** — cloud CI is `workflow_dispatch` ONLY (no push/PR/cron triggers; never re-add
-them or fire runs unprompted). The one sanctioned cloud use is the manually-dispatched
-`native-msvc` second-compiler check, which this box cannot run. Private
-releases are cut locally: `powershell scripts/native/release.ps1 [-Version x.y.z] [-Publish]`
-— clean clone, full gate battery incl. gpu, portable package under `releases/` (the exe finds
-`shaders/compiled` next to itself), packaged-exe GPU smoke. If `cryostudio.exe` fails to link
-with "cannot open output file", a running app instance holds the lock — you are authorized to
-kill it to unblock the build, escalating as needed: `taskkill /IM cryostudio.exe`, then
-`taskkill /F /IM cryostudio.exe` (or the POSIX equivalents up to `kill -9` / `sudo kill -9`).
-Any in-flight solve in that instance is lost, which is accepted.
-
-## Open-source web and native implementations
-
-**Policy of record (2026-10-31, user decision):** both the web app (`src/`) and the native app
-(`native/`) are open source. The prior closed-native policy is superseded. The two engines may
-continue to evolve independently: the former web-first physics, 1:1 transliteration, UI twin,
-and twin-commit rules remain retired, and native features need no exception to diverge. See the
-2026-10-31 amendment in `docs/PLAN-v2.md` and `docs/legal/license-posture.md`.
-
-What still binds (per-engine, not cross-engine):
-
-- **Design-file compatibility.** Native must keep READING web-authored v5 design files, and its
-  document-preserving writer (`nlohmann::ordered_json` in `libs/core/src/design_file.cpp`;
-  `loadMapToOjson` in `libs/app/src/app_state.cpp`) keeps preserving keys it does not model.
-  Byte-identical cross-engine round-trip is demoted from gate to non-goal.
-- **Per-engine determinism** — the "Determinism rules" below, each engine against itself.
-- **Gates of record**: web goldens (`validation/golden/`) gate the web engine; the native ctest
-  battery gates the native app. Engine-version bump + regeneration rules apply within each
-  engine independently.
-- SI-only engine/store tiers, presentation-boundary unit conversion, and "solver knowledge
-  never lives in UI files" — still policy on both sides.
-
-Retired as policy (the gate code still exists and runs until a dismantlement epic removes it —
-keep it green or delete it there, but do not extend it):
-
-- the cross-engine warning-parity gate (warning codes are still registered per engine);
-- `--check-spec` parity against web-authored case JSON as a gate (may survive as a
-  read-compatibility smoke test);
-- the `validation/golden/native-ownership.json` cross-engine ownership manifest;
-- vertex-for-vertex three.js tessellator pinning in `native/libs/app` (native art may diverge);
-- byte-pinned formatter twins (`src/ui/units.ts` stays append-only for the web);
-- the `goldens:modules` cross-engine fixture generator and byte gate (removed on 2026-08-04;
-  native-owned module reference fixtures now live under `native/tests/fixtures/modules/`).
-
-Native features with no executable web twin (historical records from the exception era, kept
-for reference; new native-only work needs no such record):
-
-- **E9 transient orchestration**: the web engine mirrors the backward-Euler conduction primitive
-  and preserves the transient design block without executing it. Native owns the transient march,
-  dynamic flooded-pool inventory / boil-off, quasi-static and reduced-order loop behavior, and
-  the EXPERIMENTAL film/transition-boiling stage.
-- **Cap-tube suction-line heat exchange** (`lengthHX`, PR #18 follow-up): plumbed end-to-end
-  and, as of E10α, MODELED — a signed counterflow ε-NTU closure in `evalCycleCore` heats the
-  suction gas and subcools the tube inlet (single `kSlhxUAPerMeter` constant, effectiveness-
-  anchored per E10β amendment B1: flow-side identification from Example 5 is ill-posed once
-  A2 keeps the empirical subcool lever condenser-referenced). E10β validates it FAIL-CLOSED:
-  `cryostudio --check-slhx-validation` (ctest `cryostudio::slhx_validation`) recomputes the
-  Wolf & Pate Eq.(5)/(6) cross-check evaluator (`cryo/cycle/wolf_pate.hpp`, E10γ — including
-  the recorded π11-denominator typo disambiguation) against ASHRAE Handbook Examples 5/6 and
-  the Figure-61 shape, and pins the shipped ε-chain; `cycle_slhx_sweep_test` gates the FULL
-  curated fluid list solving with an active HX. The earlier π3 = 1-anchored multiplier was
-  retired by adversarial review plus primary-source verification against the licensed 2014
-  Handbook. Results with `lengthHX > 0` carry `CAPTUBE_HX_APPROX` (plus `SUCTION_WET_VAPOR`
-  if reverse transfer cools the compressor inlet through the dew line) and surface
-  `qSuctionHX`/`TevapOut`; see `native/libs/cycle/include/cryo/cycle/captube.hpp`'s header
-  for the model, the α/β amendments, the γ dispositions, and the retired-π3 record.
-
-Determinism rules that gate merges (per-engine):
-
-- **Absent ⇒ byte-identical.** New optional input fields must leave results byte-identical
-  when absent; new result fields are present IFF the input opted in (the
-  `channels`/`flooded`/`contactSources` presence rule). Post-assign optional result fields —
-  never put them in the result literal (an `undefined` value still changes `in` checks).
-- **Canonical JSON**: web `src/engine/validation/goldens.ts` (sorted keys, undefined dropped,
-  NaN→null); native `writeOpt`/`readOpt` in `libs/core/src/json_adapters.cpp` (absent key ⇔
-  nullopt, never null for absent). The whole-result canonical dump lives in
-  `apps/cryostudio/plate_cli_json.{hpp,cpp}` (`canonicalPlateResultJson`) — do NOT add
-  PlateSimResult adapters to cryo_core (lane rule documented there).
-- **Warning codes** are registered per engine (native:
-  `native/libs/core/src/warnings_registry.cpp`); the cross-engine code-multiset parity gate is
-  retired as policy (see above). Still true regardless: the web golden fixtures byte-serialize
-  the full warning objects (message text included), so rewording a message on a goldened web
-  path byte-breaks `goldens:check` — treat message edits like numeric changes (engine-version
-  bump + regeneration).
-- **Grep-guarded determinism**: no `Date.now`/`Math.random` under `src/engine/{cycle,plate,worker,validation}`
-  (determinismGuard.test.ts); no `chrono`/`rand` in `native/libs/conduction`; no
-  `hardware_concurrency`/`chrono` in `native/libs/plate` sources. FP contraction is OFF
-  everywhere (`-ffp-contract=off`, `canary::fp_contract`). The CPU conduction pool (D-N5) uses
-  fixed-shape reductions so results are byte-identical at any thread count — preserve that
-  when touching `libs/conduction/src/thread_pool.hpp`/`cg_cpu.cpp`.
-- Native GPU (Vulkan f64 CG) results are byte-deterministic per device but only
-  tolerance-compared vs CPU (`NATIVE_GATES`, `src/engine/validation/parity.ts`). Conduction
-  owns private per-context Vulkan dispatch and may coexist with the app's GpuWindow.
-  **Never load process-global volk tables from the conduction lane.** Uniform stencil and
-  Adaptive CSR executors have separate operators; Adaptive host validation remains authoritative.
-  Retained transient runs own their execution handle, including across worker preference changes.
-
-## Validation / goldens
-
-`validation/golden/cases/*.json` are hand-authored inputs (each embeds `toleranceGates`);
-`expected/wasm-cpu/*.json` are machine-generated on win32/node24 (byte-gated there,
-tolerance-gated off-platform); `modules/` are per-module port fixtures. Adding a system case:
-author the case JSON, `npm run goldens:gen` (writes only missing expected files), and bump the
-count guard in `src/engine/validation/goldens.test.ts`. Extending
-`native/libs/plate/tests/system_test.cpp` (its `buildInput` parses fields explicitly) or the
-cycle equivalent is now optional — native adopts the cases it cares about. The
-`validation/golden/native-ownership.json` manifest and its fail-closed `cryoparity` assignment
-are retired as policy (still enforced by code until the dismantlement epic; new cases must keep
-it green until then). Numeric changes require bumping
-`CYCLE_ENGINE_VERSION` /
-`E1_ENGINE_VERSION` in the same commit and regenerating. `validation/` changes must be
-additive-only within an epic. Bench/measured-data comparisons run through
-`npm run bench:validate` (fail-closed CSV harness, `docs/validation.md`).
-
-## Architecture (what takes many files to see)
-
-- **Engine** (`src/engine/`): `types.ts` is the contracts tier — every cross-module type.
-  `cycle/` solves ln-pressure unknowns with a damped-Newton/FD-Jacobian/coordinate-bisection
-  square solver (`solverUtils.ts`; the unknown↔residual index pairing is load-bearing for the
-  bisection fallback). Cap-tube systems add superheat as a third unknown. `computeCharge` and
-  everything in `report.ts` are decoration-time only — nothing there runs inside residuals.
-  `plate/` voxelizes an STL and solves 7-point FDM conduction (Jacobi-PCG in `fdm.ts`).
-  Its dispatcher covers uniform-h, two-phase, single-phase, and supercritical channel closures;
-  flooded-pool and bath modes; TEC composition; meshed-IHS/contact decoration; and solve-for
-  orchestration. Shared post-processing runs through `finalizeResult`. The web mirrors the
-  backward-Euler primitive; native `libs/plate/src/transient.cpp` owns E9 orchestration.
-  Props come from CoolProp (WASM in the browser worker, submodule natively); the worker owns props
-  (`src/engine/worker/`; the native counterparts are `SolverThread` + `channelsPrep`).
-- **Store** (`src/store/appStore.ts`): design-file v5 serialize/load; `PLATE_FILE_KEYS` adopts
-  the plate section (the `load` key rides raw — new HeatSourceRect fields round-trip without
-  store changes). Native counterpart: `libs/core/src/design_file.cpp` (reads via ADL adapters) +
-  the hand-rolled writer `loadMapToOjson` in `libs/app/src/app_state.cpp` (must learn new
-  optional keys explicitly).
-- **Native app** (`apps/cryostudio/`): one `SolverThread` worker services coalescing plate /
-  plate-auto / cycle mailboxes; UI polls per frame, never blocks. Headless CLI flags
-  (`--run-plate`, `--plate-async`, `--dump-plate-json`, `--check-*`) are the ctest surface —
-  every registered app test early-returns before the window exists.
-- **Conduction backends** (`native/libs/conduction/`): `makeConductionBackend(Cpu|Gpu)`;
-  Gpu degrades to CPU with a `fallbackReason` (D-N6). Injected via the `backend` parameter of
-  `simulatePlate`/`CoupleArgs`; null ⇒ CPU. `adaptiveExecution()` supplies a shared-owned f64
-  CSR executor for Adaptive. Runtime execution is excluded from design JSON/physical fingerprints;
-  actual device/fallback metadata belongs to the result. Geometry/assembly remain on CPU.
-
-## Process conventions
-
-- Planning is document-driven: `docs/PLAN-v2.md` is the ledger (dated amendments); each epic
-  gets `docs/PLAN-En-kickoff.md` (decisions of record `D-En-N`, milestones with [S]/[O]/[F]
-  work items and per-milestone gates) and a status table `docs/design/en-*-status.md` whose
-  rows carry command-verified evidence. E5+ milestones use Greek phase tags (α, β, …; ASCII
-  `e5/alpha` in branch names). Record accepted deviations explicitly ("Recorded, accepted: …").
-- An adversarial review precedes every [F] gate (D-E3-6/D-E4-6/D-E5-5); findings are fixed or
-  recorded before the gate closes.
-- Units: engine and store are SI-only (K, Pa, W, m); convert at the presentation boundary via
-  `src/ui/units.ts` / `libs/app` units. `units.ts` is append-only ("Contract — do not edit");
-  native owns its own formatters (the cross-engine byte-pinning is retired).
-- Solver knowledge (correlations, numerics, tuning constants) never lives in UI files.
-- **Mathematics in markdown is LaTeX, in a code span — never plain text (2026-09-27, user
-  decision).** Anything beyond basic arithmetic (`+ − × ÷`, a percentage, a ratio of two named
-  scalars) is written as LaTeX inside backticks wherever it appears in any `.md` in this repo:
-  kickoffs, status tables, amendments, READMEs, design notes, review findings. The backticks are
-  required — they stop the renderer and the reader from mangling `_`, `^`, `\` and `{}`, and they
-  make the expression copy-pasteable into a solver or a paper.
-
-  A Sturm–Liouville boundary-condition form is
-  `-\frac{d}{dx}[p(x)\frac{dy}{dx}] + q(x)y = \lambda{}w(x)y`,
-  NOT `-d/dx[p(x) dy/dx] + q(x)y = λw(x)y`.
-
-  This covers derivatives, integrals, sums and products, fractions with more than one term above
-  or below the bar, exponents and subscripts, roots, operators (`\nabla`, `\partial`), relations
-  that carry a qualifier (`\leq`, `\approx`, `\propto`), Greek symbols inside an expression, and
-  any dimensionless group written out (`Nu = 0.023\,Re^{0.8}Pr^{0.4}`). Prose naming a quantity in
-  words stays prose: "the junction rises 19.6 K" needs no markup. A bare number, a unit, or a
-  single symbol standing alone (`\Delta T`, or just Nu) may stay inline text.
-
-  Rationale: this backend is mathematically dense and its documents are the record of WHY a
-  correlation, a discretization or a tolerance is what it is. An ASCII transcription of an
-  equation loses precedence and grouping exactly where a reader most needs them, and a
-  copy-pasted `λw(x)y` is not a thing any tool can check. Code comments and C++/TypeScript
-  identifiers are NOT covered — they keep their existing conventions.
+- Architecture: `ARCHITECTURE.md`, `docs/ARCHITECTURE-v2.md`.
+- Web engine and store: `src/engine/`, `src/store/appStore.ts`. Web goldens: `validation/golden/`; measured-data validation: `docs/validation.md`.
+- Native: `native/apps/cryostudio/`, `native/libs/{core,app,conduction,plate,cycle}/`. The native app's `plate_cli_json` owns whole-result canonical output; keep it out of `cryo_core`.
+- Licensing and distribution: `docs/legal/license-posture.md` and the current release instructions. Do not infer that this repository or any build is public from its source-license posture.
