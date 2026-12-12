@@ -546,11 +546,31 @@ int main() {
                   .parseError.find("--plate-cancel-probe: expected") != std::string::npos,
           "--plate-cancel-probe rejects an operand that starts with --");
     check(parse({"cryostudio", "--open", "d.json", "--plate-cancel-probe", "fraction:0.3"})
-                  .parseError == "--plate-cancel-probe requires --run-plate",
-          "--plate-cancel-probe without --run-plate is a usage error");
+                  .parseError == "--plate-cancel-probe requires --run-plate or --run-plate-loop",
+          "--plate-cancel-probe without --run-plate or --run-plate-loop is a usage error");
+    // Ruling 41: the probe also drives the loop lane and the coupled lane.
+    const cryostudio::Options loopProbe =
+        parse({"cryostudio", "--open", "d.json", "--run-plate-loop", "--plate-cancel-probe", "fraction:0.3"});
+    check(loopProbe.parseError.empty() && loopProbe.runPlateLoop && loopProbe.plateCancelProbe &&
+              loopProbe.plateCancelProbe->fraction == 0.3,
+          "--plate-cancel-probe with --run-plate-loop parses (the loop lane)");
+    const cryostudio::Options coupledProbe =
+        parse({"cryostudio", "--open", "d.json", "--run-plate", "--plate-coupled", "--plate-solve-for",
+               "die:85", "--plate-cancel-probe", "ms:250"});
+    check(coupledProbe.parseError.empty() && coupledProbe.plateCoupled && coupledProbe.plateCancelProbe &&
+              coupledProbe.plateCancelProbe->trigger == Trigger::Ms,
+          "--plate-cancel-probe with --run-plate --plate-coupled parses (the coupled lane)");
+    check(parse({"cryostudio", "--open", "d.json", "--run-plate-loop", "--plate-cancel-probe", "fraction:0.3",
+                 "--dump-plate-loop-json", "l.json"})
+                  .parseError == "--plate-cancel-probe cannot be combined with --dump-plate-loop-json",
+          "the loop probe refuses the loop dump");
+    check(parse({"cryostudio", "--open", "d.json", "--run-plate-loop", "--plate-cancel-probe", "fraction:0.3",
+                 "--apply-loop-to-evaporator"})
+                  .parseError == "--plate-cancel-probe cannot be combined with --apply-loop-to-evaporator",
+          "the loop probe refuses --apply-loop-to-evaporator");
     const std::vector<std::vector<std::string>> probeConflicts = {
-        {"--plate-async"}, {"--dump-plate-json", "p.json"}, {"--plate-coupled"},
-        {"--run-plate-loop"}, {"--dump-plate-loop-json", "l.json"}, {"--export-dir", "out"},
+        {"--plate-async"}, {"--dump-plate-json", "p.json"},
+        {"--dump-plate-loop-json", "l.json"}, {"--export-dir", "out"},
         {"--run-transient"},
         // Every command selectHeadlessCommand picks before the plate run (it would run instead).
         {"--dump-transient-json", "t.json"}, {"--list-plate-devices"}, {"--ws-smoke"},

@@ -1953,6 +1953,53 @@ if(CRYO_BUILD_TESTS)
         ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR};CRYO_HOST_MEMORY_BYTES=268435456")
     endif()
 
+    # E19 run window (lead ruling 41): the cancel probe on the loop lane (--run-plate-loop, the
+    # series E0 loop at 0.5 mm) and on the coupled lane (--run-plate --plate-solve-for on the
+    # demo2 cascade, as plate_e2e_cycle_power runs it, at 0.5 mm). Each run goes to the worker's
+    # own backend as the window submits it; the trigger fires inside a station or probe solve
+    # and the probe requires the stop with nothing published (plate_cancel_probe.cmake, RUN).
+    # No time is asserted. The gpu:: cases SKIP without a usable device or after a CPU fallback.
+    # NOTE is a stage note only that lane reports (a loop station; the coupled module's cycle
+    # search), so a probe that sent the run to another lane fails.
+    set(_loop_fixture "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e13-loop-series-e0.design.json")
+    set(_coupled_fixture "${CRYO_VALIDATION_DIR}/designs/demo2-cascade.json")
+    set(_coupled_note "finding the refrigeration cycle")
+    foreach(_probe "cpu|cryostudio::plate_cancel_probe_loop|loop|${_loop_fixture}|station b1s1"
+                   "gpu|gpu::plate_cancel_probe_loop|loop|${_loop_fixture}|station b1s1"
+                   "cpu|cryostudio::plate_cancel_probe_coupled|coupled|${_coupled_fixture}|${_coupled_note}"
+                   "gpu|gpu::plate_cancel_probe_coupled|coupled|${_coupled_fixture}|${_coupled_note}")
+      string(REPLACE "|" ";" _probe "${_probe}")
+      list(GET _probe 0 _probe_backend)
+      list(GET _probe 1 _probe_name)
+      list(GET _probe 2 _probe_run)
+      list(GET _probe 3 _probe_fixture)
+      list(GET _probe 4 _probe_note)
+      string(REPLACE "::" "_" _probe_dir "${_probe_name}")
+      add_test(NAME "${_probe_name}"
+               COMMAND "${CMAKE_COMMAND}"
+                       "-DEXE=$<TARGET_FILE:cryostudio>"
+                       "-DFIXTURE=${_probe_fixture}"
+                       "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/${_probe_dir}"
+                       "-DVOXEL=0.0005"
+                       "-DRUN=${_probe_run}"
+                       "-DNOTE=${_probe_note}"
+                       "-DTRIGGER=fraction:0.3"
+                       "-DEXPECT=stopped"
+                       "-DBACKEND=${_probe_backend}"
+                       -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_cancel_probe.cmake")
+      if(_probe_backend STREQUAL "gpu")
+        set_tests_properties("${_probe_name}" PROPERTIES
+          LABELS "gpu;app;coolprop"
+          SKIP_RETURN_CODE 125
+          SKIP_REGULAR_EXPRESSION "plate_cancel_probe: SKIPPED-NO-GPU"
+          ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+      else()
+        set_tests_properties("${_probe_name}" PROPERTIES
+          LABELS "cpu;app;coolprop"
+          ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+      endif()
+    endforeach()
+
     # E15/M1 (D-E15-16): the secondary-loop CLI gate — the MEG-30 % setpoint-sink fixture through
     # the store path with the loop's own fluid, thread byte-replay 1 vs 4 and the dump shape
     # (plate_e2e_loop_secondary.cmake).

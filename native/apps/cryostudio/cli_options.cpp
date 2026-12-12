@@ -534,21 +534,21 @@ Options parseArgs(int argc, char** argv) {
     }
     o.plateBackend = "gpu";
   }
-  // E19 run window (ruling 30): the cancel probe is a mode of --run-plate that publishes and
-  // writes nothing, so it refuses the flags that compare, dump or export a result and the other
-  // run paths, among them every command selectHeadlessCommand picks before the plate run (it
-  // would run instead and drop the probe silently).
+  // E19 run window (rulings 30, 41): the cancel probe is a mode of --run-plate (a coupled run
+  // with --plate-coupled or a design admitted as one) and of --run-plate-loop that publishes and
+  // writes nothing, so it refuses the flags that compare, dump, export or extend a result and the
+  // other run paths, among them every command selectHeadlessCommand picks before the plate run
+  // (it would run instead and drop the probe silently).
   if (o.plateCancelProbe.has_value()) {
-    if (!o.runPlateHeadless) {
-      o.parseError = "--plate-cancel-probe requires --run-plate";
+    if (!o.runPlateHeadless && !o.runPlateLoop) {
+      o.parseError = "--plate-cancel-probe requires --run-plate or --run-plate-loop";
       return o;
     }
     const std::pair<bool, const char*> probeConflicts[] = {
         {o.plateAsync, "--plate-async"},
         {!o.dumpPlateJson.empty(), "--dump-plate-json"},
-        {o.plateCoupled, "--plate-coupled"},
-        {o.runPlateLoop, "--run-plate-loop"},
         {!o.dumpPlateLoopJson.empty(), "--dump-plate-loop-json"},
+        {o.applyLoopToEvaporator, "--apply-loop-to-evaporator"},
         {!o.exportDir.empty(), "--export-dir"},
         {o.runTransient, "--run-transient"},
         {!o.dumpTransientJson.empty(), "--dump-transient-json"},
