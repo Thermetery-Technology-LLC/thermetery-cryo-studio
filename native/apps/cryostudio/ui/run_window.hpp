@@ -19,4 +19,9 @@ namespace cryostudio::ui {
 /// hidden = true too. The window reopens on the first frame with hidden = false.
 bool drawRunWindow(const RunWindowView& view, bool hidden);
 
+/// The app's one ImGui::ProgressBar call (cryostudio::progress_bar_guard): draws
+/// measuredBarValue(fraction), so a bar never gets a negative value (ImGui's cycling bar).
+/// width as ImGui::ProgressBar's size.x (-1 fills the line); overlay may be null.
+void drawMeasuredBar(double fraction, float width, const char* overlay);
+
 }  // namespace cryostudio::ui

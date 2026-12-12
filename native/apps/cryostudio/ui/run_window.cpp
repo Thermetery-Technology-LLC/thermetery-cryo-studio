@@ -18,6 +18,10 @@ constexpr const char* kIdSuffix = "###RunWindow";
 
 }  // namespace
 
+void drawMeasuredBar(double fraction, float width, const char* overlay) {
+  ImGui::ProgressBar(measuredBarValue(fraction), ImVec2(width, 0.0f), overlay);
+}
+
 bool drawRunWindow(const RunWindowView& view, bool hidden) {
   const std::string name = view.title + kIdSuffix;
   // Hidden: nothing is submitted. A window that was open is dropped by ImGui at the end of this
@@ -42,7 +46,7 @@ bool drawRunWindow(const RunWindowView& view, bool hidden) {
   ImGui::TextUnformatted(view.stage.c_str());
   ImGui::PopTextWrapPos();
   if (view.fraction.has_value()) {
-    ImGui::ProgressBar(*view.fraction, ImVec2(width, 0.0f), view.overlay.c_str());
+    drawMeasuredBar(*view.fraction, width, view.overlay.c_str());
   }
   if (!view.detail.empty()) {
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);

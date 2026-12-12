@@ -146,6 +146,11 @@ RunWindowView runWindowView(const RunWindowFacts& facts) {
   return view;
 }
 
+float measuredBarValue(double fraction) noexcept {
+  if (std::isnan(fraction)) return 0.0f;
+  return static_cast<float>(std::min(std::max(fraction, 0.0), 1.0));
+}
+
 std::string runCancelledNotice(RunWindowKind kind) {
   return kind == RunWindowKind::Sweep ? "Sweep cancelled." : "Run cancelled.";
 }
@@ -171,13 +176,16 @@ RunTrackOutput RunWindowTracker::step(const RunTrackInput& in) {
     cancelling_ = false;
     waitForStop_ = false;
     cancelKind_ = RunWindowKind::None;
-    // Whatever is live now is a run the window has not shown: its delay starts here.
+    // Whatever is live now is a run the window has not shown: its delay starts here. It was
+    // live before this notice, so the notice is not withdrawn for it.
     tracking_ = in.live != RunWindowKind::None;
+    carriedOver_ = tracking_;
     since_ = in.now;
     return out;
   }
   if (in.live == RunWindowKind::None) {
     tracking_ = false;
+    carriedOver_ = false;
     return out;
   }
   if (!tracking_) {
@@ -186,11 +194,18 @@ RunTrackOutput RunWindowTracker::step(const RunTrackInput& in) {
   }
   out.kind = in.live;
   out.visible = in.now - since_ >= kRunWindowOpeningDelayS;
+  out.carriedOver = carriedOver_;
   return out;
 }
 
 RunShellFrame RunWindowTracker::frame(const RunShellInput& in) {
   const bool stoppingLive = stopping_.has_value() && in.stoppingJobLive;
+  if (!in.transientRunning) {
+    transientCancelPending_ = false;
+  } else if (transientCancelPending_ && in.live == RunWindowKind::Transient && !cancelling_) {
+    transientCancelPending_ = false;
+    cancelDispatched(RunWindowKind::Transient, /*waitForStop=*/false);
+  }
   RunShellFrame out;
   out.track = step({in.live, stoppingLive, in.now});
   if (!stoppingLive) stopping_.reset();
@@ -214,7 +229,8 @@ void RunWindowTracker::cancelSent(RunWindowKind kind,
       cancelDispatched(kind, /*waitForStop=*/acceptedToken.has_value());
       return;
     case RunWindowKind::Transient:
-      cancelDispatched(kind, /*waitForStop=*/false);
+      // Taken by the next frame() on which the march is the live kind.
+      if (!(cancelling_ && cancelKind_ == RunWindowKind::Transient)) transientCancelPending_ = true;
       return;
   }
 }
@@ -224,7 +240,7 @@ bool RunWindowTracker::blocksDocumentKeys(RunWindowKind live) const noexcept {
 }
 
 bool withdrawCancelNotice(const RunTrackOutput& track, const std::string& notice) {
-  return track.kind != RunWindowKind::None && !track.cancelling &&
+  return track.kind != RunWindowKind::None && !track.cancelling && !track.carriedOver &&
          (notice == runCancelledNotice(RunWindowKind::Plate) ||
           notice == runCancelledNotice(RunWindowKind::Sweep));
 }

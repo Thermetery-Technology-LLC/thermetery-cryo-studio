@@ -1047,13 +1047,12 @@ void cancelPlateRun(ShellState& st) {
 
 /// Cancel the running transient march: the transient window's CANCEL and the run window's
 /// button. Both latch the transient UI's cancelRequested and tell the run window, which then says
-/// "Cancelling…" until the march stops.
+/// "Cancelling…" until the march stops; a march behind a live plate run or sweep is shown
+/// cancelling once it is the live kind (RunWindowTracker::cancelSent).
 void cancelTransientRun(ShellState& st) {
-  const cryostudio::ui::RunWindowKind kind = currentRunKind(st);
   st.transient.cancelRequested = true;
   st.solver.requestTransientCancel();
-  if (kind == cryostudio::ui::RunWindowKind::Transient)
-    st.runWindow.cancelSent(kind, std::nullopt);
+  st.runWindow.cancelSent(cryostudio::ui::RunWindowKind::Transient, std::nullopt);
 }
 
 // Build the ChromeActions surface the TopBar invokes. Constructed fresh each frame (cheap —
@@ -1770,6 +1769,7 @@ void drawRunWindowFrame(ShellState& st) {
   in.stoppingJobLive = held.has_value() && st.solver.plateJobLive(*held);
   in.sessionBusy = st.session.busy();
   in.recoveryPending = recoveryPromptPending(st);
+  in.transientRunning = st.transientRun.running;
   in.now = now;
   const cryostudio::ui::RunShellFrame frame = st.runWindow.frame(in);
   const cryostudio::ui::RunTrackOutput& track = frame.track;

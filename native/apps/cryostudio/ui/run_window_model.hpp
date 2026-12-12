@@ -58,6 +58,11 @@ struct RunWindowView {
   bool cancelEnabled{true};
 };
 
+/// The value a progress bar may draw: `fraction` clamped to [0, 1], NaN as 0. ImGui animates its
+/// cycling (placebo) bar for a negative value, so no bar of the app is ever given one: every bar
+/// is drawn through drawMeasuredBar, declared in run_window.hpp, which draws this value.
+float measuredBarValue(double fraction) noexcept;
+
 /// The window for `facts`. None gives an empty view with the button disabled.
 RunWindowView runWindowView(const RunWindowFacts& facts);
 
@@ -75,6 +80,9 @@ struct RunTrackOutput {
   bool visible{false};
   bool cancelling{false};
   std::optional<std::string> notice;  ///< set on the one step that confirms a stop
+  /// The live run was already live on the step that confirmed the last stop: it is not a run
+  /// started after that notice (two runs overlapped), so the notice is not withdrawn for it.
+  bool carriedOver{false};
 };
 
 /// What the shell knows about the run window this frame. window_app.cpp only reads these facts,
@@ -84,6 +92,7 @@ struct RunShellInput {
   bool stoppingJobLive{false};  ///< the worker still knows the job of stopping() (plateJobLive)
   bool sessionBusy{false};      ///< a document request or the "Save changes?" prompt is pending
   bool recoveryPending{false};  ///< the "Recover unsaved work?" prompt is up
+  bool transientRunning{false};  ///< a transient march is running (live or behind a plate run or a sweep)
   double now{0.0};              ///< as RunTrackInput::now
 };
 struct RunShellFrame {
@@ -92,7 +101,8 @@ struct RunShellFrame {
 };
 
 /// True when the status bar's timed `notice` is a cancel notice of this window and `track` shows
-/// a run live again (not cancelling): the notice is withdrawn so the status bar shows the new run.
+/// a run that started after it (live, not cancelling, not carriedOver): the notice is withdrawn
+/// so the status bar shows the new run.
 bool withdrawCancelNotice(const RunTrackOutput& track, const std::string& notice);
 
 /// The frame-to-frame rules: the opening delay, the cancelling latch, the stop confirmation and
@@ -119,7 +129,9 @@ class RunWindowTracker {
   /// One frame of the shell: step() with stoppingLive = stopping() is held and its job is still
   /// live (in.stoppingJobLive), and a held token whose job is gone is dropped. The window is
   /// hidden while it is not visible or while a document prompt is up (sessionBusy,
-  /// recoveryPending), and shows again on the next frame after the prompt.
+  /// recoveryPending), and shows again on the next frame after the prompt. A transient cancel
+  /// sent while the march was not the live kind (cancelSent) takes effect on the first frame on
+  /// which it is, and is forgotten once no march runs (in.transientRunning false).
   RunShellFrame frame(const RunShellInput& in);
 
   /// The user's Cancel of a run of `kind` reached the worker. `acceptedToken` is the job's token
@@ -127,7 +139,10 @@ class RunWindowTracker {
   /// plate point; requestPlateCancel returned true), else nullopt. An accepted job is held as
   /// stopping() and the window says "Cancelling…" until the worker drops it. A refused plate
   /// cancel confirms on the next frame. A sweep with no accepted point (a cycle point) and a
-  /// transient march (its token is ignored) confirm once `live` is no longer that kind.
+  /// transient march (its token is ignored) confirm once `live` is no longer that kind. A
+  /// transient cancel is always sent here, whatever is live: it is held until the next frame()
+  /// on which the march is the live kind (a plate run or a sweep outranks it), so the window
+  /// then says "Cancelling…" for that march.
   void cancelSent(RunWindowKind kind, std::optional<cryo::app::EngineJobToken> acceptedToken);
 
   /// The cancelled job the window waits for, until a frame sees the worker has dropped it.
@@ -144,6 +159,8 @@ class RunWindowTracker {
   bool waitForStop_{false};
   RunWindowKind cancelKind_{RunWindowKind::None};
   std::optional<cryo::app::EngineJobToken> stopping_;
+  bool carriedOver_{false};
+  bool transientCancelPending_{false};
 };
 
 }  // namespace cryostudio::ui

@@ -271,6 +271,19 @@ void transientAndSweepBar() {
   check(!v.detail.empty(), "a plate point's solve gives the sweep a detail line");
 }
 
+// Every bar of the app draws measuredBarValue: never negative (ImGui's cycling bar), never past 1.
+void measuredBar() {
+  using cryostudio::ui::measuredBarValue;
+  check(measuredBarValue(-1.0) == 0.0f, "bar: a negative fraction draws 0, never the cycling bar");
+  check(measuredBarValue(-1e-12) == 0.0f, "bar: a tiny negative fraction draws 0");
+  check(measuredBarValue(std::nan("")) == 0.0f, "bar: NaN draws 0");
+  check(measuredBarValue(-std::numeric_limits<double>::infinity()) == 0.0f, "bar: -inf draws 0");
+  check(measuredBarValue(std::numeric_limits<double>::infinity()) == 1.0f, "bar: +inf draws 1");
+  check(measuredBarValue(1.5) == 1.0f, "bar: past 1 draws 1");
+  check(measuredBarValue(0.0) == 0.0f && measuredBarValue(1.0) == 1.0f, "bar: the ends are kept");
+  check(closeTo(measuredBarValue(0.42), 0.42), "bar: a measured fraction is drawn as it is");
+}
+
 void cancellingKeepsFacts() {
   RunWindowFacts f = facts(RunWindowKind::Plate, "solving conduction (CG)");
   f.solve = solve(1, 100, 0.5, true);
@@ -448,6 +461,7 @@ RunShellInput shellIn(RunWindowKind live, double now, bool jobLive = false, bool
                       bool recovery = false) {
   RunShellInput in;
   in.live = live;
+  in.transientRunning = live == RunWindowKind::Transient;
   in.now = now;
   in.stoppingJobLive = jobLive;
   in.sessionBusy = busy;
@@ -562,6 +576,51 @@ void shellTransientPanelCancel() {
   check(f.track.notice == std::optional<std::string>("Run cancelled."), "shell: the march stopped: notice");
 }
 
+// A march submitted behind a live plate run (the transient gate does not refuse it; the plate
+// kind outranks it) and cancelled from its panel while the plate is still the live kind: the
+// cancel is held, and once the plate run ends the window shows the march already cancelling,
+// with its button disabled, and its stop gives the notice. A march that is no longer running
+// drops the held cancel, so a later march is not shown cancelling.
+void shellTransientCancelBehindPlate() {
+  RunShellInput behind = shellIn(RunWindowKind::Plate, 0.0);
+  behind.transientRunning = true;
+  {
+    RunWindowTracker t;
+    (void)t.frame(shellIn(RunWindowKind::Plate, 0.0));
+    (void)t.frame(behind);
+    t.cancelSent(RunWindowKind::Transient, std::nullopt);
+    behind.now = 0.3;
+    RunShellFrame f = t.frame(behind);
+    check(f.track.kind == RunWindowKind::Plate && !f.track.cancelling && !f.track.notice.has_value(),
+          "shell: a march's cancel behind a live plate run leaves the plate run as it is");
+    f = t.frame(shellIn(RunWindowKind::Transient, 0.7));
+    RunWindowFacts facts;
+    facts.kind = f.track.kind;
+    facts.cancelling = f.track.cancelling;
+    const RunWindowView v = runWindowView(facts);
+    check(f.track.kind == RunWindowKind::Transient && f.track.cancelling && f.track.visible,
+          "shell: the plate run ends: the march shows cancelling, its cancel already sent");
+    check(!v.cancelEnabled, "shell: the march's button is disabled after its earlier cancel");
+    f = t.frame(shellIn(RunWindowKind::Transient, 0.8));
+    check(f.track.cancelling, "shell: still cancelling while the march winds down");
+    f = t.frame(shellIn(RunWindowKind::None, 0.9));
+    check(f.track.notice == std::optional<std::string>("Run cancelled."),
+          "shell: the cancelled march stops: \"Run cancelled.\"");
+  }
+  {
+    RunWindowTracker t;
+    behind.now = 0.0;
+    (void)t.frame(behind);
+    t.cancelSent(RunWindowKind::Transient, std::nullopt);
+    (void)t.frame(shellIn(RunWindowKind::Plate, 0.2));  // the march stopped behind the plate run
+    RunShellInput again = shellIn(RunWindowKind::Plate, 0.3);
+    again.transientRunning = true;  // a new march, submitted behind the same plate run
+    (void)t.frame(again);
+    const RunShellFrame f = t.frame(shellIn(RunWindowKind::Transient, 0.7));
+    check(!f.track.cancelling, "shell: a held transient cancel is dropped once that march stopped");
+  }
+}
+
 void shellDocumentKeys() {
   RunWindowTracker t;
   check(!t.blocksDocumentKeys(RunWindowKind::None), "keys: idle, nothing held: not blocked");
@@ -595,6 +654,23 @@ void shellNoticeWithdrawn() {
         "notice: not withdrawn while idle");
   check(withdrawCancelNotice(t.frame(shellIn(RunWindowKind::Plate, 0.3)).track, notice),
         "notice: withdrawn on the first frame of the next run (before its window opens)");
+  // Two runs overlap: a march is live behind the plate run when the plate's stop is confirmed.
+  // The notice stays: the march was live before it, so it is not the next run.
+  RunWindowTracker overlap;
+  const EngineJobToken plate{EngineJobKind::Plate, 41};
+  (void)overlap.frame(shellIn(RunWindowKind::Plate, 0.0));
+  (void)overlap.frame(shellIn(RunWindowKind::Plate, 0.5));
+  overlap.cancelSent(RunWindowKind::Plate, plate);
+  RunShellInput march = shellIn(RunWindowKind::Transient, 0.7, /*jobLive=*/false);
+  const RunShellFrame posted = overlap.frame(march);
+  check(posted.track.notice == std::optional<std::string>("Run cancelled."),
+        "notice: the plate stop is confirmed while a march is live");
+  march.now = 0.8;
+  check(!withdrawCancelNotice(overlap.frame(march).track, "Run cancelled."),
+        "notice: kept on the next frame while the march that was already live runs on");
+  (void)overlap.frame(shellIn(RunWindowKind::None, 1.0));
+  check(withdrawCancelNotice(overlap.frame(shellIn(RunWindowKind::Plate, 1.1)).track, "Run cancelled."),
+        "notice: withdrawn for a run started after the overlap ended");
 }
 
 }  // namespace
@@ -606,6 +682,7 @@ int main() {
   planBar();
   multiSolveBar();
   transientAndSweepBar();
+  measuredBar();
   cancellingKeepsFacts();
   notices();
   liveKind();
@@ -616,6 +693,7 @@ int main() {
   shellStoppingHeldUntilDropped();
   shellRefusedAndSweep();
   shellTransientPanelCancel();
+  shellTransientCancelBehindPlate();
   shellDocumentKeys();
   shellNoticeWithdrawn();
   if (failures != 0) {
