@@ -316,3 +316,20 @@ Entries are appended here, newest last, each with its time (UTC).
   basic arithmetic is LaTeX in a code span, `AGENTS.md` and `CLAUDE.md` stay byte-identical below
   the header. Do this after step 4 of section 1 (the push of round 2), not before: the gates
   that were running check that the working branch has no `docs/` change.
+- **2026-12-12T07:31Z. Round 2 is gated and pushed.** The lead's gates (tag `g2`, summary in the evidence
+  folder under `gates/gates-g2.log`) pass on `d64ddacb5e160bdc4219e9236108e6a18917cbb1` in every
+  step: build with 0 warnings; named tests 84 of 84; "Total Tests: 350"; battery "100% tests
+  passed, 0 tests failed out of 321"; `ctest -L gpu` 34 of 34 on the GB10; `gpu::cg_monitor`
+  passes on llvmpipe; 20 + 20 repeat dumps with the two expected hashes, byte-equal to W3b; the
+  repeat test passes; the guard runs give the expected exit codes and dumps; the fresh mingw
+  cross build ends at 999 of 999 with the 6 known warnings; the tree is clean.
+  `agent/e19/run-window` on origin is at `d64ddacb`. The Windows session has been sent the SHA
+  and its list (delivery not confirmed). Pull request #176's body is updated for round 2 (what
+  the window covers, gates, contract headers, known limits); its "Measured" tables are still
+  round 1's. The measurements were started at 07:30Z as one background chain on the Spark:
+  `g1.sh m2`, then `p10cost.sh c1` (round-1 binary against round-2 binary on the GB10), then
+  `g2.sh n1`; their summaries are `runwin/g1/g1-m2.log`, `runwin/g2/p10cost-c1.log` and
+  `runwin/g2/g2-n1.log` under `/home/jiachengliu/e19-scratch/`.
+  **Of section 1, steps 1, 4 and 5 are done.** Open: step 2 (the review of the last three
+  commits), the measurements' figures into the pull request body, the Windows results, the
+  document edits of the entry above, then section 7.
