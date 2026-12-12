@@ -79,8 +79,8 @@ Quoted exactly; typos are the owner's.
 ### Questions the owner has not answered
 
 - May the session edit `docs/` on the working branches (PLAN-v2 amendment, release notes, user
-  guide)? Until then nothing under `docs/` is edited there and the pull requests list the stale
-  documents. This handoff branch is the one exception, made at the owner's request.
+  guide)? **Answered on 2026-12-12: yes** (see section 9). No such edit had been made when this
+  was written; the pull requests still list the stale documents.
 - Whether to fix the older reporting defect of `scripts/native/run-gpu-gates.ps1` in a change of
   its own (it writes no JSON report when a GPU test fails under Windows PowerShell 5.1).
 - Repeat protocol R1 against R2, the O52 choices and the gate-alpha rulings (alpha, W6).
@@ -295,4 +295,24 @@ report.
 
 ## 9. Log after the first push
 
-Nothing yet. Entries are appended here, newest last, each with its time (UTC).
+Entries are appended here, newest last, each with its time (UTC).
+
+- **2026-12-12T07:09Z. The owner allows edits under `docs/`.** Their words: "And yes you may edit the
+  docs". This answers the first open question of section 2. It is permission for the working
+  branches; it does not cover `main`, preview or release branches. The work it opens, not started:
+  - on `agent/e19/cap-default-voxel-caps` (pull request #175): an append-only amendment to
+    `docs/PLAN-v2.md` (no default voxel caps, the memory admission, the GPU guard),
+    `docs/RELEASE-NOTES.md`, and the user-guide lines that name the caps;
+  - on `agent/e19/run-window` (pull request #176): `docs/design/e3-native-parity.md` line 28
+    (it says indeterminate progress is a cycling bar), `docs/design/e16-ui-adaptation.md` line 97
+    (it says there is no mid-solve cancellation), `docs/user/getting-started.md` line 14 (no run
+    window; the status bar no longer shows a percentage), and the flag list of
+    `docs/design/e17-e18-windows-handoff.md` (`--plate-cancel-probe`);
+  - then remove the "Documents" lists of stale files from both pull request bodies;
+  - a docs commit on the cap branch moves its tip, so `agent/e19/run-window` must merge it again
+    to keep containing it. Run at least the whole battery after a docs commit
+    (`cryostudio::help_docs` reads documents).
+  The same rules as for any document here: PLAN-v2 amendments are append-only, mathematics beyond
+  basic arithmetic is LaTeX in a code span, `AGENTS.md` and `CLAUDE.md` stay byte-identical below
+  the header. Do this after step 4 of section 1 (the push of round 2), not before: the gates
+  that were running check that the working branch has no `docs/` change.
