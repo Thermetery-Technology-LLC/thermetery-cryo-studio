@@ -386,4 +386,25 @@ Entries are appended here, newest last, each with its time (UTC).
   - **The next batch, one gate run and one new SHA for Windows:** the two fixes above and the
     document edits on the run-window branch. Separately: the cap branch's documents (a docs
     commit there moves its tip; merge it into the run-window branch afterwards). Then section 7.
+- **2026-12-12T08:15Z. The next batch is started; this entry says what is in flight.** One workflow
+  (script name `e19-batch-fixes-docs-wf_*.js` under the session's `workflows/scripts/` folder
+  on the Spark) with these steps:
+  1. in the E19 folder (`/home/jiachengliu/cryo-wt/e19`, branch `agent/e19/run-window`, which
+     stays checked out there throughout): the two fixes of rulings 54 and 55;
+  2. at the same time, in a second folder that holds documents only and has no build
+     (`/home/jiachengliu/cryo-wt/e19-cap`, branch `agent/e19/cap-default-voxel-caps`): the cap
+     branch's documents (an append-only PLAN-v2 amendment, release notes, the user-guide lines
+     that name the caps);
+  3. then in the E19 folder: a merge of the cap branch into the run-window branch, and the
+     run-window's own document edits;
+  4. a read-only review of all of it, and a fixer if the review finds something.
+  Nothing is pushed by the workflow. After it the lead runs the gates on the run-window tip (a
+  new tag), pushes both branches, updates both pull request bodies and sends the Windows
+  session the new SHAs.
+  **If this entry is the last one:** the batch did not finish. Look at `git status` and
+  `git log d64ddacb..HEAD` in the E19 folder and at `git log 33f2e0a8..HEAD` in the cap folder;
+  commits there are local and not gated. Uncommitted edits belong to an agent that was cut off:
+  save them as a patch and decide with the commit messages and the workflow's journal what was
+  intended. `origin/agent/e19/run-window` at `d64ddacb` and
+  `origin/agent/e19/cap-default-voxel-caps` at `33f2e0a8` are the gated states.
 
