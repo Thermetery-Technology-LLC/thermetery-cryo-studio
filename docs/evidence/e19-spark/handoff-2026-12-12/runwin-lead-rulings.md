@@ -488,3 +488,28 @@ reviewers, one fixer) is on the branch, 13 commits after `b118f4b1`; the agents'
     stopping, and what the tracker then says. If it can and the window or the status bar then
     says something untrue, it is fixed in the model with a test; if it cannot, the reason is
     recorded.
+
+## Rulings after the review of the last three commits (`22ccc3c6`, `952d9433`, `d64ddacb`), 2026-12-12
+
+These are the lead's, not the owner's. The review (workflow `wf_bfc9467e-47b`, one reviewer,
+read-only; its report is `review-last-three-results.json`) found the three commits sound, with
+two minor findings, both made by reading and neither reproduced.
+
+54. **A single GPU solve that fails on the device partway and falls back to the CPU is counted as
+    a second solve,** so the window shows "Solve 2 · NN%" (older than these commits) and, since
+    `22ccc3c6`, loses its bar at "post-processing". Recorded as a known limit. The fix goes into
+    the next batch with a test: the tracker keeps a solve single when it restarts with no stage
+    note between the two iteration-0 reports.
+55. **A cycle-coupled run with an Adaptive grid shows "Cycle-coupled adaptive pool complete"
+    between its probes** while the search is still going: the symptom ruling 50 removed for
+    "done", on a path that ruling did not name. Recorded as a known limit. The fix goes into the
+    next batch: a named constant for that note and the same filter in the coupled lane. Whether
+    the window can start such a run was not traced; trace it first.
+56. **The Windows session's observation is expected.** The "(degenerate …)" part of the engine
+    line is set when the device arena is built for a small problem, and the first engine line is
+    printed before any arena exists; a completed run prints the same. One cosmetic gap is
+    recorded and not changed: the note is not cleared when the arena is released, so after a
+    cancel release or a CPU fallback the label can name an arena that no longer exists, until the
+    next build.
+57. **One batch.** The two fixes and the document edits on the run-window branch go through one
+    gate run (a new tag) and one new SHA for the Windows session.

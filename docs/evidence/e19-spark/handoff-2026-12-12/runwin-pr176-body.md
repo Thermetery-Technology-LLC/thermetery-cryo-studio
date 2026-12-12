@@ -25,7 +25,7 @@ An uncancelled run is unchanged: no golden, fixture, pin or `.sha256` file is ed
 
 Voxelization and cavity classification take the cancel too. Between two solves of one run the window shows the stage alone, and a coupled or loop run no longer shows "Done" before it has ended.
 
-Round 2 is the 17 commits after `b118f4b1`. Its last three commits (`22ccc3c6`, `952d9433`, `d64ddacb`) pass the gates below but have not had an independent review yet; every other commit has.
+Round 2 is the 17 commits after `b118f4b1`. Every commit has had an independent review. The review of the last three (`22ccc3c6`, `952d9433`, `d64ddacb`) came after the push and found them sound, with the two minor points listed first under Known limits.
 
 ## Measured: from the click to the stop
 
@@ -100,6 +100,8 @@ The Windows evidence is on the branch `agent/e19/10900k-evidence`.
 
 ## Known limits
 
+- **A GPU solve that falls back to the CPU in mid-solve** is counted as a second solve, so a single-solve run then shows "Solve 2 · NN%" and loses its bar at post-processing. Found by reading; not reproduced.
+- **A coupled run with an Adaptive grid** shows "Cycle-coupled adaptive pool complete" between its probe solves while the search is still going. Found by reading; whether the window can start such a run was not traced.
 - **A cancel during a CoolProp table build** waits for the build.
 - **After a cancelled Adaptive GPU run** the Adaptive executor's own arena (up to 512 MiB) is not freed until the next run.
 - **A Cancel in the instant after a run finished** discards the result and says "Run cancelled.", but the engine keeps what it keeps after a finished run.
@@ -107,7 +109,7 @@ The Windows evidence is on the branch `agent/e19/10900k-evidence`.
 - **GPU cancel points.** With `CRYO_GPU_CHUNK=uniform` the chunks stay 50 iterations long, so the cancel points are 50 apart there. The extra submits of the 10-iteration points cost an uncancelled run nothing visible on the GB10 and about 0.4% on the TITAN RTX at 20 million cells (see the measurements).
 - **Cancel inside voxelization.** In the column pass only the calling thread's block polls the cancel, so a cancel can wait for the other blocks when that block finishes early. The test for that path is statistical (8 attempts, at least half must show no finished worker block).
 - **Late preparation stages.** A cancel while the wetted surfaces are detected or the heat loads are applied waits for that stage: up to 0.09 s and 0.45 s at 40 million cells.
-- **Not traced.** On Windows, the engine line that the probe prints after a cancelled GPU transient run differs from the line at its start (it adds a note about a degenerate Chebyshev setting).
+- **Engine line.** Once the GPU arena has been built for a small grid, the engine line carries a note about a degenerate Chebyshev setting. It is the same after a completed run, and it is not cleared when the arena is released.
 - **Tests that are text pins, not behaviour tests:** the Workshop and Builder key blocks and the status bar's feed (no test target compiles those views), and `plate::single_solve_note_pin`. The shell's lines in `window_app.cpp` that feed the window model have no test at all. The model they feed is tested.
 - **The probe** cannot tell that an Adaptive GPU run fell back to the CPU, and with `,destroy` it cannot confirm the engine after the fact.
 - **Not seen in the real window:** Loop, Prepare, Transient and Sweep runs, a GPU run, and the several-solves overlay. They are covered by the model's tests only.

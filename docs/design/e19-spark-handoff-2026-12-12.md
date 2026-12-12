@@ -360,4 +360,30 @@ Entries are appended here, newest last, each with its time (UTC).
     while "Cancelling…", a loop or transient window); then section 7 (alpha part 2, W7). If the
     review or the document edits add commits, the Spark gates run again (a new tag) and the
     Windows session gets the new SHA.
+- **2026-12-12T08:13Z. The last three commits are reviewed: sound, with two minor findings.** One reviewer,
+  read-only (workflow `wf_bfc9467e-47b`; its report is `runwin-review-last-three-results.json`
+  in the evidence folder; the lead's rulings 54 to 57 are at the end of
+  `runwin-lead-rulings.md`). Step 2 of section 1 is done.
+  - Finding 1 (`22ccc3c6`, by reading, not reproduced): a single GPU solve that fails on the
+    device partway and falls back to the CPU is counted as a second solve, so the window shows
+    "Solve 2 · NN%" and loses its bar at post-processing. Fix: in `SolveTracker::onReport`
+    (`apps/cryostudio/run_progress.{hpp,cpp}`) keep the solve single when it restarts with no
+    stage note between the two iteration-0 reports; add a test.
+  - Finding 2 (`952d9433`, by reading): a cycle-coupled run with an Adaptive grid ends each
+    probe with the note "cycle-coupled adaptive pool complete" (`libs/coupled/src/coupled.cpp`
+    near lines 559 and 575), which the coupled lane does not filter, so the stage line reads as
+    finished between probes. Trace first whether the window can start such a run; then give the
+    note a named constant and filter it like `kDoneProgressNote`.
+  - The Windows session's observation is expected: the "(degenerate …)" part of the engine line
+    is set when the device arena is built for a small grid; a completed run prints the same.
+  - Pull request #176's body says all of this (12,900 characters; source in the evidence folder).
+  - The Windows session offered a real-window capture of round 2 on its display and was told to
+    go ahead (plate on the TITAN RTX with the "Cancelling…" frames, a loop run, a transient run,
+    optionally a coupled run; about eight screenshots under
+    `docs/evidence/e19-10900k/run-window-d64ddacb/window/` on its evidence branch). Its result
+    was pending when this was written; when it arrives, the "Not seen in the real window" limit
+    in the pull request body can be narrowed.
+  - **The next batch, one gate run and one new SHA for Windows:** the two fixes above and the
+    document edits on the run-window branch. Separately: the cap branch's documents (a docs
+    commit there moves its tip; merge it into the run-window branch afterwards). Then section 7.
 
