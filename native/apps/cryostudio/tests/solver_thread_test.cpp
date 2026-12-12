@@ -8,6 +8,7 @@
 #include <memory>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <string>
 #include <thread>
@@ -34,6 +35,9 @@
 #include "cryo/plate/simulate.hpp"
 #include "cryo/plate/stl.hpp"      // meshBounds (E8β plate footprint)
 #include "cryo/props.hpp"
+#include "cryo/coupled/coupled.hpp"     // E19 P7: the direct runCoupledPlate the coupled lane equals
+#include "cryo/coupled/plate_loop.hpp"  // E19 P7: the direct runPlateLoop the loop lane equals
+#include "plate_cli_json.hpp"           // E19 P7: canonical plate and loop dumps
 #include "transient_pool_context.hpp"
 #endif
 
@@ -1653,6 +1657,57 @@ class OutOfMemoryBackend final : public cryo::conduction::ConductionBackend {
   bool throws_;
 };
 
+// E19 run window (P9): the legacy plate lane passes its token's cancel predicate to
+// simulatePlate, whose Uniform preparation now throws SolveCancelled on a true answer. The lane
+// catches it: the process keeps running, nothing is published, the token is dropped, and the
+// worker serves the next job. The cancel is landed deterministically from the backend factory,
+// which the worker calls on its own thread right before simulatePlate prepares the job; the
+// backend counts solve() calls, so 0 shows the job stopped inside the preparation.
+class CountingSolveBackend final : public cryo::conduction::ConductionBackend {
+ public:
+  explicit CountingSolveBackend(std::atomic<int>& solves) : solves_(solves) {}
+  std::unique_ptr<cryo::conduction::ConductionBackend> cpu =
+      cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Cpu, 1);
+  cryo::conduction::ConductionSolution solve(const cryo::conduction::ConductionProblem& problem,
+                                             int threads) override {
+    ++solves_;
+    return cpu->solve(problem, threads);
+  }
+  const char* kind() const override { return "cpu"; }
+  const std::string& fallbackReason() const override { return cpu->fallbackReason(); }
+
+ private:
+  std::atomic<int>& solves_;
+};
+
+void checkLegacyPrepCancel() {
+  std::atomic<int> solves{0};
+  std::atomic<bool> accepted{false};
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 960};
+  cryostudio::SolverThread worker;
+  worker.setBackendFactoryForTesting([&]() -> std::unique_ptr<cryo::conduction::ConductionBackend> {
+    accepted = worker.requestPlateCancel(token);
+    return std::make_unique<CountingSolveBackend>(solves);
+  });
+  worker.submit(sampleInput(), std::nullopt, token);
+  for (int i = 0; i < 4000 && (!accepted.load() || worker.plateJobLive(token)); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  check(accepted.load() && !worker.plateJobLive(token),
+        "P9: a legacy plate job cancelled before its preparation is dropped (plateJobLive false)");
+  check(solves.load() == 0,
+        "P9: the cancelled legacy job stopped inside its preparation (no conduction solve ran)");
+  check(!worker.takeResult().has_value(), "P9: the cancelled legacy job publishes nothing");
+  // The worker survived the throw and serves an untokened legacy job.
+  worker.submit(sampleInput(), std::nullopt);
+  std::optional<cryostudio::SolverThread::Done> done;
+  for (int i = 0; i < 4000 && !done; ++i) {
+    done = worker.takeResult();
+    if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  check(done && done->result && done->result->ok && solves.load() == 1,
+        "P9: after the cancelled legacy job the worker solves the next one");
+}
+
 bool outOfMemoryShape(const cryo::PlateSimResult& r) {
   return !r.ok && r.error == std::optional<std::string>("Out of memory during the run") &&
          r.warnings.size() == 1 && r.warnings[0].code == "HOST_MEMORY_EXCEEDED" &&
@@ -1733,6 +1788,1772 @@ void checkOutOfMemoryRecovery() {
   check(autoDone && autoDone->result && autoDone->result->ok && built.load() == 6,
         "E19: after the plate-auto bad_alloc the next job builds backend 6 and solves");
 }
+
+// ============================================================================================
+// E19 run window (P4): mid-solve cancel and the measured solve progress of the plate-auto lane.
+// The gates below are clock-free: a backend wrapper parks the worker at a chosen report (or after
+// a chosen solve) on a condition variable, the test cancels while it is parked, then releases it.
+// Time appears only as a generous upper bound of a wait.
+// ============================================================================================
+void checkS(bool condition, const std::string& message) { check(condition, message.c_str()); }
+
+template <class Pred>
+bool within(int seconds, Pred pred) {
+  for (int i = 0; i < seconds * 1000; ++i) {
+    if (pred()) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return pred();
+}
+
+std::optional<cryostudio::SolverThread::Done> takeAutoWithin(cryostudio::SolverThread& worker, int seconds) {
+  std::optional<cryostudio::SolverThread::Done> done;
+  (void)within(seconds, [&] {
+    done = worker.takePlateAutoResult();
+    return done.has_value();
+  });
+  return done;
+}
+
+bool sameField(const cryo::PlateSimResult& a, const cryo::PlateSimResult& b) {
+  return a.ok == b.ok && a.iterations == b.iterations &&
+         std::memcmp(&a.residual, &b.residual, sizeof(double)) == 0 &&
+         std::memcmp(&a.Tmax, &b.Tmax, sizeof(double)) == 0 && a.T.size() == b.T.size() &&
+         (a.T.empty() ||
+          std::memcmp(a.T.data(), b.T.data(), a.T.size() * sizeof(a.T.front())) == 0);
+}
+
+// A real CPU backend behind a gate. The worker installs its monitor through setSolveMonitor; the
+// gate forwards every engine report to it and then parks at report `gateReport` of solve
+// `gateSolve` (report 0 is the set-up poll, report k is CG iteration k - 1), or, with
+// gateAfterSolve, right after solve `gateSolve` returned. With pollWhileGated the parked gate keeps
+// polling the worker's monitor with a set-up-shaped report (residuals NaN: never published) until
+// one of those polls throws, or the test gives up.
+class MonitorGateBackend final : public cryo::conduction::ConductionBackend {
+ public:
+  explicit MonitorGateBackend(int threads = 1)
+      : cpu(cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Cpu, threads)) {}
+  // Any engine behind the gate (the GPU case wraps makeConductionBackend(Gpu)).
+  explicit MonitorGateBackend(std::unique_ptr<cryo::conduction::ConductionBackend> inner)
+      : cpu(std::move(inner)) {}
+  std::unique_ptr<cryo::conduction::ConductionBackend> cpu;  // the wrapped engine
+  std::mutex mutex;
+  std::condition_variable cv;
+  int gateSolve{0};
+  int gateReport{-1};
+  bool gateAfterSolve{false};
+  bool pollWhileGated{false};
+  bool gated{false}, giveUp{false};
+  int epoch{0};  // release() count; a parked gate waits for the next one
+  int solves{0}, solvesAtGate{0};
+  int reportsThisSolve{0};
+  int engineReports{0}, engineReportsAtGate{0};  // reports the engine made (gate polls excluded)
+  int monitorCalls{0}, monitorCallsAtGate{0};    // calls into the worker's monitor
+  int cancelThrows{0};                           // of those, the calls that threw SolveCancelled
+  int releases{0};
+  bool monitorAtRelease{false};  // a monitor was installed when releaseRetained() ran
+  bool fieldAtRelease{false};    // the wrapped engine held a published field when releaseRetained() ran
+  int installs{0}, clears{0};
+  bool installed{false};
+  // With parkInRelease, releaseRetained() parks (releaseParked) until the test sets releaseGo.
+  bool parkInRelease{false}, releaseParked{false}, releaseGo{false};
+
+  void release() {
+    std::lock_guard<std::mutex> lock(mutex);
+    ++epoch;
+    cv.notify_all();
+  }
+  bool waitGated(int seconds = 60) {
+    std::unique_lock<std::mutex> lock(mutex);
+    return cv.wait_for(lock, std::chrono::seconds(seconds), [&] { return gated; });
+  }
+  // The threads that called solve(), and the engine reports made on any other thread.
+  std::vector<std::thread::id> solveThreads;
+  int offThreadReports{0};
+
+  void setSolveMonitor(cryo::conduction::SolveMonitor m) override {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (m) ++installs; else ++clears;
+      installed = static_cast<bool>(m);
+    }
+    if (!m) {
+      cpu->setSolveMonitor({});
+      return;
+    }
+    cpu->setSolveMonitor([this, m = std::move(m)](const cryo::conduction::SolveIteration& r) { forward(m, r); });
+  }
+  cryo::conduction::ConductionSolution solve(const cryo::conduction::ConductionProblem& problem,
+                                             int threadCount) override {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      ++solves;
+      reportsThisSolve = 0;
+      if (std::find(solveThreads.begin(), solveThreads.end(), std::this_thread::get_id()) ==
+          solveThreads.end())
+        solveThreads.push_back(std::this_thread::get_id());
+    }
+    cryo::conduction::ConductionSolution solution = cpu->solve(problem, threadCount);
+    std::unique_lock<std::mutex> lock(mutex);
+    if (gateAfterSolve && !gated && solves == gateSolve) {
+      gated = true;
+      solvesAtGate = solves;
+      engineReportsAtGate = engineReports;
+      monitorCallsAtGate = monitorCalls;
+      cv.notify_all();
+      const int at = epoch;
+      cv.wait(lock, [&] { return epoch > at; });
+    }
+    return solution;
+  }
+  const char* kind() const override { return cpu->kind(); }
+  std::string describe() const override { return cpu->describe(); }
+  const std::string& fallbackReason() const override { return cpu->fallbackReason(); }
+  std::shared_ptr<cryo::conduction::GpuFieldHandle> lastField() const override { return cpu->lastField(); }
+  std::uint64_t retainedHostBytes() const override { return cpu->retainedHostBytes(); }
+  void releaseRetained() override {
+    {
+      std::unique_lock<std::mutex> lock(mutex);
+      ++releases;
+      monitorAtRelease = monitorAtRelease || installed;
+      // Read before the release, which clears a published field (GpuBackend::releaseRetained).
+      fieldAtRelease = fieldAtRelease || cpu->lastField() != nullptr;
+      if (parkInRelease) {
+        releaseParked = true;
+        cv.notify_all();
+        cv.wait(lock, [&] { return releaseGo; });
+      }
+    }
+    cpu->releaseRetained();
+  }
+
+ private:
+  void call(const cryo::conduction::SolveMonitor& m, const cryo::conduction::SolveIteration& r) {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      ++monitorCalls;
+    }
+    try {
+      m(r);
+    } catch (const cryo::conduction::SolveCancelled&) {
+      std::lock_guard<std::mutex> lock(mutex);
+      ++cancelThrows;
+      throw;
+    }
+  }
+  void forward(const cryo::conduction::SolveMonitor& m, const cryo::conduction::SolveIteration& r) {
+    int index = 0;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      ++engineReports;
+      index = reportsThisSolve++;
+      if (solveThreads.empty() || solveThreads.back() != std::this_thread::get_id()) ++offThreadReports;
+    }
+    call(m, r);
+    std::unique_lock<std::mutex> lock(mutex);
+    if (gated || gateAfterSolve || solves != gateSolve || index != gateReport) return;
+    gated = true;
+    solvesAtGate = solves;
+    engineReportsAtGate = engineReports;
+    monitorCallsAtGate = monitorCalls;
+    cv.notify_all();
+    if (!pollWhileGated) {
+      const int at = epoch;
+      cv.wait(lock, [&] { return epoch > at; });
+      return;
+    }
+    cryo::conduction::SolveIteration poll;
+    poll.iteration = r.iteration;
+    poll.maxIterations = r.maxIterations;
+    poll.tolerance = r.tolerance;
+    while (!giveUp) {
+      lock.unlock();
+      std::this_thread::yield();
+      call(m, poll);  // throws SolveCancelled once the job's token is cancelled
+      lock.lock();
+    }
+  }
+};
+
+// Every snapshot a worker publishes, in publish order (setProgressObserverForTesting).
+using Snapshot = cryostudio::SolverThread::ProgressSnapshot;
+struct ProgressLog {
+  std::mutex mutex;
+  std::vector<Snapshot> entries;
+  void attach(cryostudio::SolverThread& worker) {
+    worker.setProgressObserverForTesting([this](const Snapshot& s) {
+      std::lock_guard<std::mutex> lock(mutex);
+      entries.push_back(s);
+    });
+  }
+  std::vector<Snapshot> of(const cryo::app::EngineJobToken& token) {
+    std::lock_guard<std::mutex> lock(mutex);
+    std::vector<Snapshot> mine;
+    for (const Snapshot& s : entries)
+      if (s.token == std::optional(token)) mine.push_back(s);
+    return mine;
+  }
+};
+
+// Lead ruling 49, read from a job's published snapshots: at each note change, what became of the
+// solve that was shown.
+struct NoteChanges {
+  int multiDropped{0};  // a solve of a multi-solve job, dropped by the next note (the rule)
+  int multiKept{0};     // ... kept under the next note (what the ruling forbids)
+  int singleKept{0};    // a single solve kept under the next note (the rule)
+  int singleDropped{0};
+  std::int64_t maxSolveIndex{0};
+  int doneNotes{0};     // snapshots whose note is the engine's "done"
+};
+NoteChanges noteChanges(const std::vector<Snapshot>& log) {
+  NoteChanges c;
+  for (std::size_t i = 0; i < log.size(); ++i) {
+    if (log[i].solve) c.maxSolveIndex = std::max(c.maxSolveIndex, log[i].solve->solveIndex);
+    if (log[i].note == cryo::plate::kDoneProgressNote) ++c.doneNotes;
+    if (i == 0 || !log[i - 1].solve || log[i].note == log[i - 1].note) continue;
+    if (log[i - 1].solve->singleSolve) {
+      if (log[i].solve) ++c.singleKept; else ++c.singleDropped;
+    } else {
+      if (log[i].solve) ++c.multiKept; else ++c.multiDropped;
+    }
+  }
+  return c;
+}
+std::string noteChangesText(const NoteChanges& c) {
+  return "multiDropped=" + std::to_string(c.multiDropped) + " multiKept=" + std::to_string(c.multiKept) +
+         " singleKept=" + std::to_string(c.singleKept) + " singleDropped=" + std::to_string(c.singleDropped) +
+         " maxSolve=" + std::to_string(c.maxSolveIndex) + " doneNotes=" + std::to_string(c.doneNotes);
+}
+
+// The dry-ice pot (naturalConvection bath, embedded IPA table): props-free, several solves.
+cryo::PlateSimInput dryIceBathInput() {
+  cryo::PlateSimInput in;
+  in.mesh = cryo::plate::generateBathPot();
+  in.voxelSize = 0.002;
+  in.material.k = 390;
+  in.material.name = "copper";
+  in.hCoolant = 0;
+  in.Tcoolant = 194.7;
+  in.wettedMode = cryo::WettedMode::Bath;
+  cryo::BathSpec b;
+  b.family = cryo::BathFamily::NaturalConvection;
+  b.fluid = "IPA";
+  b.bathTemp = 194.7;
+  b.poured.volumeM3 = 7e-6;
+  cryo::PortBox seal;
+  seal.min = {0.006, 0.006, 0.0225};
+  seal.max = {0.034, 0.034, 0.05};
+  b.seal = seal;
+  in.bath = b;
+  in.load.sources.push_back(cryo::HeatSourceRect{0.014, 0.014, 0.012, 0.012, 4, "die"});
+  return in;
+}
+
+// The E0 sample with a contact resistance (junction temperatures exist: the solve-for fixture).
+cryo::PlateSimInput contactE0Input() {
+  cryo::PlateSimInput input;
+  input.mesh = cryo::plate::generateSamplePlate();
+  input.voxelSize = 0.002;
+  input.material = cryo::PlateMaterial{"copper", 390};
+  input.hCoolant = 5000;
+  input.Tcoolant = 250;
+  input.wettedMode = cryo::WettedMode::InternalChannels;
+  cryo::HeatSourceRect r{0.015, 0.01, 0.026, 0.033, 340, "die"};
+  r.contactResistance = 20;
+  input.load.sources.push_back(r);
+  return input;
+}
+
+cryo::PlateSimInput tecE0Input() {
+  cryo::TecStageSpec tec;
+  tec.qMax = 57;
+  tec.dtMax = 66;
+  tec.iMax = 6.4;
+  tec.vMax = 14.4;
+  tec.thRef = 300;
+  tec.current = 3.0;
+  cryo::PlateSimInput in;
+  in.mesh = cryo::plate::makeBoxMesh({0, 0, 0}, {0.02, 0.02, 0.006});
+  in.voxelSize = 0.002;
+  in.material = cryo::PlateMaterial{"Cu", 400};
+  in.hCoolant = 5000;
+  in.Tcoolant = 300;
+  in.wettedMode = cryo::WettedMode::AllExceptBase;
+  cryo::HeatSourceRect die{0.005, 0.005, 0.01, 0.01, 10, "die"};
+  die.tec = tec;
+  in.load.sources = {die};
+  return in;
+}
+
+// Two-phase channels on the sample plate; `fluid` is TESTFLUID (the synthetic table below) or a
+// CoolProp fluid the worker's prep builds a table for.
+cryo::PlateSimInput channelsInput(const std::string& fluid) {
+  cryo::PlateSimInput input;
+  input.mesh = cryo::plate::generateSamplePlate();
+  input.voxelSize = 0.001;
+  input.material = cryo::PlateMaterial{"copper", 390};
+  input.hCoolant = 5000;
+  input.Tcoolant = 250;
+  input.wettedMode = cryo::WettedMode::InternalChannels;
+  cryo::HeatSourceRect r{0.01, 0.01, 0.04, 0.04, 200, "die"};
+  r.contactResistance = 25;
+  input.load.sources.push_back(r);
+  cryo::ChannelFlowSpec spec;
+  spec.refrigerant = fluid;
+  spec.mdotTotal = 0.005;
+  spec.inletPressure = 3e5;
+  spec.inletEnthalpy = 220000;
+  cryo::PortBox inlet;
+  inlet.min = {0.0015, 0, 0};
+  inlet.max = {0.004, 0.06, 0.008};
+  cryo::PortBox outlet;
+  outlet.min = {0.056, 0, 0};
+  outlet.max = {0.0585, 0.06, 0.008};
+  spec.inlet = inlet;
+  spec.outlet = outlet;
+  input.channels = spec;
+  return input;
+}
+
+cryo::SatTable syntheticSatTable() {
+  const int n = 16;
+  cryo::SatTable s;
+  s.fluid = "TESTFLUID";
+  s.Pcrit = 4e6;
+  s.Tcrit = 374;
+  s.molarMass = 0.102;
+  s.P.resize(static_cast<std::size_t>(n));
+  for (int i = 0; i < n; ++i)
+    s.P[static_cast<std::size_t>(i)] =
+        std::exp(std::log(5e4) + ((std::log(5e5) - std::log(5e4)) * i) / (n - 1));
+  const auto c = [n](double v) { return std::vector<double>(static_cast<std::size_t>(n), v); };
+  s.Tbubble = c(250);
+  s.Tdew = c(250);
+  s.hF = c(200000);
+  s.hG = c(400000);
+  s.rhoF = c(1200);
+  s.rhoG = c(10);
+  s.muF = c(2e-4);
+  s.muG = c(1e-5);
+  s.kF = c(0.09);
+  s.kG = c(0.012);
+  s.cpF = c(1400);
+  s.cpG = c(900);
+  s.sigma = c(0.01);
+  return s;
+}
+
+// The Adaptive 8 mm box of main()'s Prepare checks (CPU executor, a few seconds at most).
+cryo::PlateSimInput adaptiveBoxInput() {
+  cryo::PlateSimInput box = sampleInput();
+  box.mesh = cryo::plate::makeBoxMesh({0, 0, 0}, {.008, .008, .008});
+  cryo::DiscretizationSpec policy;
+  policy.mode = cryo::DiscretizationMode::Adaptive;
+  policy.adaptive = cryo::AdaptiveDiscretizationPolicy{};
+  policy.adaptive->maxCells = 50000;
+  policy.adaptive->minCellSize = .002;
+  policy.adaptive->maxCellSize = .004;
+  box.discretization = policy;
+  box.wettedMode = cryo::WettedMode::AllExceptBase;
+  box.load.sources = {{0, 0, .008, .008, 1, "test"}};
+  return box;
+}
+
+double junctionOf(const cryo::PlateSimResult& r, const std::string& label) {
+  if (!r.contactSources.has_value()) return std::numeric_limits<double>::quiet_NaN();
+  for (const cryo::ContactSourceResult& e : *r.contactSources)
+    if (e.label.has_value() && *e.label == label) return e.junctionTempPeak;
+  return std::numeric_limits<double>::quiet_NaN();
+}
+
+// (a) + (e): a plain E0 job parked at CG iteration 4 of its only solve, then cancelled.
+void checkPlateMidSolveCancel() {
+  const cryo::PlateSimResult direct = cryo::plate::simulatePlate(
+      sampleInput(), std::nullopt,
+      cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Cpu, 1).get());
+  checkS(direct.ok && direct.iterations > 20,
+         "P4 (a): the E0 sample needs more than 20 CG iterations (iterations=" +
+             std::to_string(direct.iterations) + ")");
+  MonitorGateBackend gate;
+  gate.gateSolve = 1;
+  gate.gateReport = 5;  // the set-up poll is report 0, so this is iteration 4
+  cryostudio::SolverThread worker;
+  worker.setInjectedBackend(&gate);
+  ProgressLog log;
+  log.attach(worker);
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 501};
+  worker.submitPlateAuto(sampleInput(), token);
+  check(gate.waitGated(), "P4 (a): the job reaches CG iteration 4 of its solve");
+  const cryostudio::SolverThread::ProgressSnapshot parked = worker.progressSnapshot();
+  check(parked.token == std::optional(token), "P4 (e): the snapshot carries the job's token");
+  check(parked.solve.has_value() && parked.solve->solveIndex == 1 && parked.solve->iteration == 4,
+        "P4 (e): the snapshot's solve is solve 1 at iteration 4");
+  check(parked.solve.has_value() && parked.solve->singleSolve,
+        "P4 (e): a plain E0 run is a single solve");
+  check(parked.solve.has_value() && parked.solve->fraction > 0.0 && parked.solve->fraction < 1.0 &&
+            std::isfinite(parked.solve->residual) && parked.solve->tolerance > 0.0,
+        "P4 (e): the parked solve has a measured fraction in (0, 1) and a finite residual");
+  check(parked.note == cryo::plate::kSingleSolveProgressNote,
+        "P4 (e): the stage note is the single-solve note");
+  check(worker.plateJobLive(token), "P4 (a): plateJobLive is true while the job runs");
+  check(worker.requestPlateCancel(token), "P4 (a): the running job accepts the cancel");
+  check(worker.plateJobLive(token), "P4 (a): a cancelled job stays live until the worker drops it");
+  gate.release();
+  check(within(60, [&] { return !worker.busy(); }), "P4 (a): the worker goes idle after the cancel");
+  check(!worker.takePlateAutoResult().has_value(), "P4 (a): a cancelled job publishes nothing");
+  check(!worker.plateJobLive(token), "P4 (a): plateJobLive is false once the job is dropped");
+  {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    checkS(gate.monitorCalls - gate.monitorCallsAtGate == 1 && gate.cancelThrows == 1,
+           "P4 (a): exactly one more monitor call after the release, and it threw (calls=" +
+               std::to_string(gate.monitorCalls - gate.monitorCallsAtGate) +
+               " throws=" + std::to_string(gate.cancelThrows) + ")");
+    check(gate.solves == 1, "P4 (a): no solve starts after the cancel");
+    checkS(gate.releases == 1, "P4 (a): the cancel released the backend's retained memory once (releases=" +
+                                   std::to_string(gate.releases) + ")");
+    check(!gate.monitorAtRelease, "P4 (a): the monitor is cleared before the release (scope inside the try)");
+    check(gate.installs == 1 && gate.clears == 1, "P4 (a): the monitor is installed once and cleared once");
+    gate.gateSolve = 0;
+  }
+  const cryo::app::EngineJobToken next{cryo::app::EngineJobKind::Plate, 502};
+  worker.submitPlateAuto(sampleInput(), next);
+  const auto done = takeAutoWithin(worker, 60);
+  check(done && done->token == std::optional(next) && done->result && done->result->ok,
+        "P4 (a): a fresh token after the cancel publishes ok");
+  check(done && done->result && sameField(*done->result, direct),
+        "P4 (a): its field and solve summary equal a direct simulatePlate, bytewise");
+  const cryostudio::SolverThread::ProgressSnapshot after = worker.progressSnapshot();
+  check(after.token == std::optional(next) && after.solve.has_value() && after.solve->solveIndex == 1 &&
+            after.solve->iteration == direct.iterations && after.solve->fraction == 1.0,
+        "P4 (e): after a completed single solve the snapshot holds its last report (fraction 1)");
+  // Lead ruling 49: a single solve keeps its bar through post-processing and "done".
+  checkS(after.note == cryo::plate::kDoneProgressNote, "ruling 49: the completed single solve's last note is done (note '" +
+                                   after.note + "')");
+  {
+    const std::vector<Snapshot> mine = log.of(next);
+    const NoteChanges c = noteChanges(mine);
+    checkS(c.singleKept >= 2 && c.singleDropped == 0 && c.multiKept == 0 && c.multiDropped == 0,
+           "ruling 49: the single solve is kept under post-processing and done (" + noteChangesText(c) + ")");
+    const bool postProcessingWithSolve = std::any_of(mine.begin(), mine.end(), [](const Snapshot& s) {
+      return s.note == "post-processing" && s.solve.has_value() && s.solve->singleSolve;
+    });
+    check(postProcessingWithSolve, "ruling 49: the post-processing snapshot still holds the single solve");
+  }
+  std::lock_guard<std::mutex> lock(gate.mutex);
+  check(gate.releases == 1, "P4 (a): a run that is not cancelled releases nothing");
+}
+
+// (b) + (e): a bath closure parked right after its bootstrap solve returned, then cancelled: the
+// throw at the next outer-evaluation mark ends the job before another solve starts.
+void checkCancelBetweenStages() {
+  MonitorGateBackend gate;
+  gate.gateSolve = 1;
+  gate.gateAfterSolve = true;
+  cryostudio::SolverThread worker;
+  worker.setInjectedBackend(&gate);
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 511};
+  worker.submitPlateAuto(dryIceBathInput(), token);
+  check(gate.waitGated(), "P4 (b): the bath job returns from its bootstrap solve");
+  const cryostudio::SolverThread::ProgressSnapshot parked = worker.progressSnapshot();
+  check(parked.token == std::optional(token) && parked.solve.has_value() && parked.solve->solveIndex == 1,
+        "P4 (e): the bath snapshot holds solve 1");
+  check(parked.solve.has_value() && !parked.solve->singleSolve,
+        "P4 (e): a bath closure is not a single solve");
+  check(worker.requestPlateCancel(token), "P4 (b): the bath job accepts the cancel");
+  gate.release();
+  check(within(60, [&] { return !worker.busy(); }), "P4 (b): the worker goes idle after the cancel");
+  check(!worker.takePlateAutoResult().has_value(), "P4 (b): the cancelled bath job publishes nothing");
+  check(!worker.plateJobLive(token), "P4 (b): plateJobLive is false once the bath job is dropped");
+  std::lock_guard<std::mutex> lock(gate.mutex);
+  checkS(gate.solves == 1, "P4 (b): solve() is entered 0 more times after the cancel (solves=" +
+                               std::to_string(gate.solves) + ")");
+  check(gate.monitorCalls == gate.monitorCallsAtGate && gate.cancelThrows == 0,
+        "P4 (b): the stop came from the stage mark, not from a monitor report");
+  check(gate.releases == 1, "P4 (b): the cancel released the backend's retained memory");
+}
+
+// Lead ruling 49, the rule itself (applyProgressNote, the rule publishProgress applies under its
+// lock): a note that differs from the current one, under the same token, drops a solve that is not
+// a single solve; the same note re-published keeps it; a single solve is kept; the fraction does
+// not decide; a new token starts with no solve.
+void checkProgressNoteRule() {
+  using cryostudio::SolverThread;
+  const cryo::app::EngineJobToken job{cryo::app::EngineJobKind::Plate, 571};
+  const cryo::app::EngineJobToken other{cryo::app::EngineJobKind::Plate, 572};
+  const auto progress = [](std::int64_t index, double fraction, bool single) {
+    cryostudio::SolveProgress p;
+    p.solveIndex = index;
+    p.iteration = 40;
+    p.residual = 1e-4;
+    p.tolerance = 1e-6;
+    p.fraction = fraction;
+    p.singleSolve = single;
+    return p;
+  };
+  Snapshot s;
+  SolverThread::applyProgressNote(s, 30.0, "outer evaluation 1/12", job,
+                                  cryo::app::PlateBackendJobPhase::Solving);
+  s.solve.emplace(progress(2, 1.0, false));
+  SolverThread::applyProgressNote(s, 31.0, "outer evaluation 1/12", job, std::nullopt);
+  check(s.solve.has_value() && s.solve->solveIndex == 2,
+        "ruling 49: the same note re-published keeps the solve of a multi-solve job");
+  check(s.pct == std::optional(31.0) && s.phase == std::optional(cryo::app::PlateBackendJobPhase::Solving),
+        "ruling 49: the re-published note still updates pct and keeps the phase");
+  SolverThread::applyProgressNote(s, 35.0, "outer evaluation 2/12", job, std::nullopt);
+  check(!s.solve.has_value(), "ruling 49: a new note drops the finished solve of a multi-solve job");
+  check(s.note == "outer evaluation 2/12" && s.pct == std::optional(35.0) && s.token == std::optional(job) &&
+            s.phase == std::optional(cryo::app::PlateBackendJobPhase::Solving),
+        "ruling 49: the new note, pct, token and phase are published");
+  s.solve.emplace(progress(3, 0.3, false));
+  SolverThread::applyProgressNote(s, 40.0, "outer evaluation 3/12", job, std::nullopt);
+  check(!s.solve.has_value(), "ruling 49: the note decides, not the fraction (a solve at 0.3 is dropped too)");
+  // A single solve keeps its bar through post-processing and done.
+  SolverThread::applyProgressNote(s, 30.0, "solving conduction (CG)", other, std::nullopt);
+  s.solve.emplace(progress(1, 1.0, true));
+  SolverThread::applyProgressNote(s, 99.0, "post-processing", other, std::nullopt);
+  check(s.solve.has_value() && s.solve->singleSolve, "ruling 49: a single solve is kept under post-processing");
+  SolverThread::applyProgressNote(s, 100.0, "done", other, std::nullopt);
+  check(s.solve.has_value() && s.solve->singleSolve, "ruling 49: a single solve is kept under done");
+  // A new token starts with no solve, single or not.
+  SolverThread::applyProgressNote(s, std::nullopt, "done", job, std::nullopt);
+  check(!s.solve.has_value() && !s.phase.has_value() && s.token == std::optional(job),
+        "a note of another token starts with no solve and no phase");
+}
+
+// Lead ruling 49 on the plate-auto lane: a bath closure (several solves). Parked at the set-up poll
+// of its second solve, the snapshot shows the outer-evaluation note and no solve (solve 1 ended);
+// parked again two reports later it holds solve 2. Every note change of the job dropped the solve
+// shown, and the job's last notes (post-processing, done) leave none.
+void checkSolveDroppedOnNoteChange() {
+  MonitorGateBackend gate;
+  gate.gateSolve = 2;
+  gate.gateReport = 0;
+  cryostudio::SolverThread worker;
+  worker.setInjectedBackend(&gate);
+  ProgressLog log;
+  log.attach(worker);
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 521};
+  worker.submitPlateAuto(dryIceBathInput(), token);
+  check(gate.waitGated(), "ruling 49: the bath job reaches the set-up poll of its second solve");
+  const Snapshot parked = worker.progressSnapshot();
+  check(parked.note.starts_with("bath outer evaluation"),
+        "ruling 49: the note published after solve 1 is the outer-evaluation mark");
+  check(parked.token == std::optional(token) && !parked.solve.has_value(),
+        "ruling 49: under the next note the finished solve 1 is no longer shown");
+  {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    gate.gated = false;
+    gate.gateReport = 2;  // solve 2, iteration 1
+  }
+  gate.release();
+  check(gate.waitGated(), "ruling 49: the bath job reaches iteration 1 of its second solve");
+  const Snapshot second = worker.progressSnapshot();
+  check(second.note == parked.note && second.solve.has_value() && second.solve->solveIndex == 2 &&
+            second.solve->iteration == 1 && !second.solve->singleSolve,
+        "ruling 49: the next measured report puts solve 2 in, under the same note");
+  gate.release();
+  const auto done = takeAutoWithin(worker, 120);
+  check(done && done->token == std::optional(token) && done->result && done->result->ok,
+        "ruling 49: the parked bath job, not cancelled, completes and publishes");
+  const NoteChanges c = noteChanges(log.of(token));
+  checkS(c.multiKept == 0 && c.multiDropped >= 2 && c.maxSolveIndex > 2 && c.singleKept == 0,
+         "ruling 49: every note change of the bath job dropped the solve shown (" + noteChangesText(c) + ")");
+  const Snapshot last = worker.progressSnapshot();
+  check(last.note == cryo::plate::kDoneProgressNote && !last.solve.has_value(),
+        "ruling 49: after the closure's post-processing and done no solve is shown");
+  // A second Run (a new token): parked at its set-up poll, before any measured report.
+  {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    gate.gated = false;
+    gate.gateSolve = gate.solves + 1;
+    gate.gateReport = 0;
+  }
+  const cryo::app::EngineJobToken next{cryo::app::EngineJobKind::Plate, 522};
+  worker.submitPlateAuto(sampleInput(), next);
+  check(gate.waitGated(), "P4 (e): the next job reaches the set-up poll of its solve");
+  const Snapshot fresh = worker.progressSnapshot();
+  check(fresh.token == std::optional(next) && !fresh.solve.has_value(),
+        "P4 (e): a new token's snapshot starts with no solve");
+  gate.release();
+  const auto nextDone = takeAutoWithin(worker, 60);
+  check(nextDone && nextDone->token == std::optional(next) && nextDone->result && nextDone->result->ok,
+        "P4 (e): the next job completes");
+}
+
+// Ruling 13: the lane's placeholder for a cancelled job is never published, even when the
+// cancelled token is retired while the lane is still unwinding. The job is parked inside the
+// cancel's release; meanwhile the same token is queued again and coalesced away (which erases it
+// from the token lists). The next job is parked at its set-up poll, so the one-slot mailbox can
+// be read before it publishes.
+void checkCancelledPlaceholderNeverPublished() {
+  MonitorGateBackend gate;
+  gate.gateSolve = 1;
+  gate.gateReport = 5;
+  gate.parkInRelease = true;
+  cryostudio::SolverThread worker;
+  worker.setInjectedBackend(&gate);
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 581};
+  const cryo::app::EngineJobToken later{cryo::app::EngineJobKind::Plate, 582};
+  worker.submitPlateAuto(sampleInput(), token);
+  check(gate.waitGated(), "ruling 13: the job reaches CG iteration 4");
+  check(worker.requestPlateCancel(token), "ruling 13: the job accepts the cancel");
+  gate.release();
+  {
+    std::unique_lock<std::mutex> lock(gate.mutex);
+    check(gate.cv.wait_for(lock, std::chrono::seconds(60), [&] { return gate.releaseParked; }),
+          "ruling 13: the cancelled job reaches its release");
+  }
+  worker.submitPlateAuto(sampleInput(), token);  // the same token queued again ...
+  worker.submitPlateAuto(sampleInput(), later);  // ... and coalesced away: it leaves both lists
+  {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    gate.gated = false;
+    gate.gateSolve = 2;  // the later job's solve
+    gate.gateReport = 0;
+    gate.parkInRelease = false;
+    gate.releaseGo = true;
+  }
+  gate.cv.notify_all();
+  check(gate.waitGated(), "ruling 13: the later job reaches its set-up poll");
+  check(!worker.takePlateAutoResult().has_value(),
+        "ruling 13: the cancelled job's placeholder is not published");
+  gate.release();
+  const auto done = takeAutoWithin(worker, 60);
+  check(done && done->token == std::optional(later) && done->result && done->result->ok,
+        "ruling 13: the later job publishes normally");
+}
+
+// (c): tokened, monitored, not cancelled: the worker's bytes equal a direct simulatePlate.
+void checkAutoMatchesSync() {
+  for (const int width : {1, 4}) {
+    for (const bool bath : {false, true}) {
+      const cryo::PlateSimInput input = bath ? dryIceBathInput() : sampleInput();
+      const cryo::PlateSimResult direct = cryo::plate::simulatePlate(
+          input, std::nullopt,
+          cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Cpu, width).get());
+      cryostudio::SolverThread worker;
+      worker.setCpuThreadCount(width);
+      const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate,
+                                            static_cast<std::uint64_t>(530 + width * 2 + (bath ? 1 : 0))};
+      worker.submitPlateAuto(input, token);
+      const auto done = takeAutoWithin(worker, 120);
+      const std::string tag = std::string(bath ? "bath" : "E0") + " width " + std::to_string(width);
+      checkS(done && done->result && done->result->ok && direct.ok,
+             "P4 (c): " + tag + ": the worker and the direct solve are ok");
+      checkS(done && done->result && sameField(*done->result, direct),
+             "P4 (c): " + tag + ": the monitored worker result equals a direct simulatePlate, bytewise");
+      // Lead ruling 49: the plain E0 run keeps its single solve to the end; the bath's last
+      // notes (post-processing, done) dropped its last solve.
+      const cryostudio::SolverThread::ProgressSnapshot last = worker.progressSnapshot();
+      checkS(last.token == std::optional(token) && last.note == cryo::plate::kDoneProgressNote &&
+                 (bath ? !last.solve.has_value() : last.solve.has_value() && last.solve->singleSolve),
+             "P4 (c): " + tag + ": the finished job shows its single solve (E0) or no solve (bath)");
+    }
+  }
+}
+
+// (d): closing the app during a run. The destructor cancels every token; the parked job's next
+// poll throws and the join returns. The gate keeps polling the worker's monitor while parked, so
+// a destructor that does not cancel never returns (the bound below fails, then the gate gives up).
+void checkDestructorStopsSolve() {
+  MonitorGateBackend gate;
+  gate.gateSolve = 1;
+  gate.gateReport = 3;
+  gate.pollWhileGated = true;
+  auto worker = std::make_unique<cryostudio::SolverThread>();
+  worker->setInjectedBackend(&gate);
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 541};
+  worker->submitPlateAuto(sampleInput(), token);
+  check(gate.waitGated(), "P4 (d): the job reaches CG iteration 2 of its solve");
+  std::mutex closeMutex;
+  std::condition_variable closeCv;
+  bool destroyed = false;
+  std::thread closer([&] {
+    worker.reset();
+    std::lock_guard<std::mutex> lock(closeMutex);
+    destroyed = true;
+    closeCv.notify_all();
+  });
+  bool returned = false;
+  {
+    std::unique_lock<std::mutex> lock(closeMutex);
+    returned = closeCv.wait_for(lock, std::chrono::seconds(60), [&] { return destroyed; });
+  }
+  check(returned, "P4 (d): the destructor returns while the job is mid-solve (it cancels the job)");
+  if (!returned) {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    gate.giveUp = true;
+  }
+  closer.join();
+  std::lock_guard<std::mutex> lock(gate.mutex);
+  if (!returned) return;
+  checkS(gate.engineReports == gate.engineReportsAtGate,
+         "P4 (d): the engine makes no further report after the destructor's cancel (reports after=" +
+             std::to_string(gate.engineReports - gate.engineReportsAtGate) + ")");
+  check(gate.cancelThrows == 1, "P4 (d): exactly one monitor call threw SolveCancelled");
+  check(gate.solves == 1 && gate.releases == 1 && gate.installs == gate.clears,
+        "P4 (d): no other solve ran, the release ran and the monitor was cleared");
+}
+
+// (f): an untokened job (the CLI's --plate-async) is monitored but never cancelled, even while an
+// unrelated token is cancelled.
+void checkUntokenedIgnoresOtherCancels() {
+  MonitorGateBackend gate;
+  gate.gateSolve = 1;
+  gate.gateReport = 5;
+  cryostudio::SolverThread worker;
+  worker.setInjectedBackend(&gate);
+  worker.submitPlateAuto(sampleInput());
+  check(gate.waitGated(), "P4 (f): the untokened job is monitored (it reaches the gate)");
+  const cryo::app::EngineJobToken other{cryo::app::EngineJobKind::Plate, 551};
+  worker.submitPlateCoupled(sampleInput(), cryo::SystemSpec{}, std::nullopt, other);
+  check(worker.requestPlateCancel(other), "P4 (f): an unrelated queued token accepts a cancel");
+  {
+    std::lock_guard<std::mutex> lock(gate.mutex);  // park again at iteration 7 of the same solve
+    gate.gated = false;
+    gate.gateReport = 8;
+  }
+  gate.release();
+  check(gate.waitGated(), "P4 (f): the untokened job runs on past the cancel of the other token");
+  const cryostudio::SolverThread::ProgressSnapshot parked = worker.progressSnapshot();
+  check(!parked.token.has_value() && parked.note.empty() && !parked.pct.has_value() &&
+            parked.solve.has_value() && parked.solve->iteration == 7,
+        "P4 (f): a solve report of another token takes the snapshot over, with no stale note");
+  gate.release();
+  const auto done = takeAutoWithin(worker, 60);
+  check(done && !done->token.has_value() && done->result && done->result->ok,
+        "P4 (f): the untokened job completes and publishes while another token is cancelled");
+  check(within(60, [&] { return !worker.busy(); }), "P4 (f): the worker goes idle");
+  check(!worker.takeCoupledResult().has_value() && !worker.plateJobLive(other),
+        "P4 (f): the cancelled unrelated job is dropped");
+  std::lock_guard<std::mutex> lock(gate.mutex);
+  check(gate.cancelThrows == 0 && gate.releases == 0 && gate.monitorCalls > gate.monitorCallsAtGate,
+        "P4 (f): the untokened solve ran on with no throw and no release");
+}
+
+// Ruling 19: an Adaptive job cancelled mid-run publishes nothing. The gate parks the job in
+// adaptiveExecution(), which the Adaptive engine asks for before its pass loop; the pass loop's own
+// cancel check then returns E16_CANCELLED before any stage mark throws, and the lane drops it.
+class AdaptiveGateBackend final : public cryo::conduction::ConductionBackend {
+ public:
+  std::unique_ptr<cryo::conduction::ConductionBackend> cpu =
+      cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Cpu, 1);
+  std::mutex mutex;
+  std::condition_variable cv;
+  bool armed{true}, gated{false}, released{false};
+  int releases{0};
+  cryo::conduction::ConductionSolution solve(const cryo::conduction::ConductionProblem& problem,
+                                             int threadCount) override {
+    return cpu->solve(problem, threadCount);
+  }
+  std::shared_ptr<cryo::conduction::adaptive::DiffusionExecutionBackend> adaptiveExecution() override {
+    std::unique_lock<std::mutex> lock(mutex);
+    if (armed) {
+      armed = false;
+      gated = true;
+      cv.notify_all();
+      cv.wait(lock, [&] { return released; });
+    }
+    lock.unlock();
+    return cpu->adaptiveExecution();
+  }
+  const char* kind() const override { return "cpu"; }
+  const std::string& fallbackReason() const override { return cpu->fallbackReason(); }
+  void releaseRetained() override {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      ++releases;
+    }
+    cpu->releaseRetained();
+  }
+};
+
+void checkAdaptiveCancelPublishesNothing() {
+  AdaptiveGateBackend gate;
+  cryostudio::SolverThread worker;
+  worker.setInjectedBackend(&gate);
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 561};
+  worker.submitPlateAuto(adaptiveBoxInput(), token);
+  {
+    std::unique_lock<std::mutex> lock(gate.mutex);
+    check(gate.cv.wait_for(lock, std::chrono::seconds(60), [&] { return gate.gated; }),
+          "ruling 19: the Adaptive job reaches its executor request");
+  }
+  check(worker.requestPlateCancel(token), "ruling 19: the running Adaptive job accepts the cancel");
+  {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    gate.released = true;
+  }
+  gate.cv.notify_all();
+  check(within(60, [&] { return !worker.busy(); }), "ruling 19: the worker goes idle after the cancel");
+  check(!worker.takePlateAutoResult().has_value(), "ruling 19: a cancelled Adaptive job publishes nothing");
+  check(!worker.plateJobLive(token), "ruling 19: plateJobLive is false once the Adaptive job is dropped");
+  {
+    // The engine returned its own cancelled result (no throw); the lane still frees what the run
+    // held before it drops the job (R3).
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    checkS(gate.releases == 1, "ruling 19: the Adaptive cancel released the retained memory once (releases=" +
+                                   std::to_string(gate.releases) + ")");
+  }
+  const cryo::app::EngineJobToken next{cryo::app::EngineJobKind::Plate, 562};
+  worker.submitPlateAuto(adaptiveBoxInput(), next);
+  const auto done = takeAutoWithin(worker, 120);
+  check(done && done->token == std::optional(next) && done->result && done->result->ok &&
+            done->result->adaptive != nullptr,
+        "ruling 19: the next Adaptive job publishes its result");
+  const cryostudio::SolverThread::ProgressSnapshot last = worker.progressSnapshot();
+  check(!last.solve.has_value(), "ruling 19: an Adaptive job publishes no Uniform solve progress");
+  std::lock_guard<std::mutex> lock(gate.mutex);
+  check(gate.releases == 1, "ruling 19: the Adaptive run that is not cancelled releases nothing");
+}
+
+// The app's own setup: the worker builds and owns its backend (backend_, through the factory
+// seam), nothing is injected. A job parked at CG iteration 4 and cancelled frees the owned
+// backend's retained memory, with the monitor installed and cleared on it, and the backend
+// object survives for the next job. `gpu` wraps makeConductionBackend(Gpu) instead of the CPU:
+// the cancel stops at a chunk boundary with no CPU fallback. Returns false when the GPU case has
+// no device.
+bool checkOwnedBackendMidSolveCancel(bool gpu) {
+  using cryo::conduction::BackendPreference;
+  const std::string tag = gpu ? "owned GPU backend" : "owned CPU backend";
+  const auto engine = [gpu] {
+    return gpu ? cryo::conduction::makeConductionBackend(BackendPreference::Gpu)
+               : cryo::conduction::makeConductionBackend(BackendPreference::Cpu, 1);
+  };
+  const std::unique_ptr<cryo::conduction::ConductionBackend> directBackend = engine();
+  if (gpu && !directBackend->fallbackReason().empty()) {
+    std::printf("[gpu] SKIP: %s\n", directBackend->fallbackReason().c_str());
+    return false;
+  }
+  const cryo::PlateSimResult direct = cryo::plate::simulatePlate(sampleInput(), std::nullopt, directBackend.get());
+  // GPU reports: 0 solve() poll, 1 post-ensureArena poll, 2 iteration 0, 3 the first chunk (10).
+  const int gateReport = gpu ? 3 : 5;
+  checkS(direct.ok && direct.iterations > 20,
+         "P4 " + tag + ": the E0 sample runs past the gate (iterations=" + std::to_string(direct.iterations) + ")");
+  std::atomic<MonitorGateBackend*> gatePtr{nullptr};
+  std::atomic<int> built{0};
+  cryostudio::SolverThread worker;
+  worker.setBackendFactoryForTesting([&]() -> std::unique_ptr<cryo::conduction::ConductionBackend> {
+    auto gate = std::make_unique<MonitorGateBackend>(engine());
+    gate->gateSolve = 1;
+    gate->gateReport = gateReport;
+    gatePtr.store(gate.get());
+    ++built;
+    return gate;
+  });
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, gpu ? 593u : 591u};
+  worker.submitPlateAuto(sampleInput(), token);
+  checkS(within(60, [&] { return gatePtr.load() != nullptr; }), "P4 " + tag + ": the worker builds its backend");
+  MonitorGateBackend* gate = gatePtr.load();
+  if (gate == nullptr) return true;
+  checkS(gate->waitGated(), "P4 " + tag + ": the job reaches its gate report");
+  checkS(worker.requestPlateCancel(token), "P4 " + tag + ": the running job accepts the cancel");
+  gate->release();
+  checkS(within(60, [&] { return !worker.busy(); }), "P4 " + tag + ": the worker goes idle after the cancel");
+  checkS(!worker.takePlateAutoResult().has_value(), "P4 " + tag + ": a cancelled job publishes nothing");
+  checkS(!worker.plateJobLive(token), "P4 " + tag + ": plateJobLive is false once the job is dropped");
+  {
+    std::lock_guard<std::mutex> lock(gate->mutex);
+    checkS(gate->monitorCalls - gate->monitorCallsAtGate == 1 && gate->cancelThrows == 1 && gate->solves == 1,
+           "P4 " + tag + ": one more monitor call, which threw, and no other solve");
+    checkS(gate->releases == 1 && !gate->monitorAtRelease,
+           "P4 " + tag + ": the cancel released the owned backend's retained memory once, monitor cleared (releases=" +
+               std::to_string(gate->releases) + ")");
+    checkS(gate->installs == 1 && gate->clears == 1,
+           "P4 " + tag + ": the monitor was installed once and cleared once on the owned backend");
+    checkS(gate->cpu->retainedHostBytes() == 0, "P4 " + tag + ": nothing is retained after the cancel");
+    checkS(gate->cpu->fallbackReason().empty(),
+           "P4 " + tag + ": the cancel caused no CPU fallback (" + gate->cpu->fallbackReason() + ")");
+    checkS(!gate->fieldAtRelease && gate->cpu->lastField() == nullptr,
+           "P4 " + tag + ": the cancelled solve published no field (none held when the release ran)");
+    gate->gateSolve = 0;
+  }
+  const cryo::app::EngineJobToken next{cryo::app::EngineJobKind::Plate, gpu ? 594u : 592u};
+  worker.submitPlateAuto(sampleInput(), next);
+  const auto done = takeAutoWithin(worker, 120);
+  checkS(done && done->token == std::optional(next) && done->result && done->result->ok,
+         "P4 " + tag + ": the next token publishes ok");
+  checkS(done && done->result && sameField(*done->result, direct),
+         "P4 " + tag + ": its field equals a direct simulatePlate on a fresh backend, bytewise");
+  checkS(built.load() == 1, "P4 " + tag + ": the backend object survives the cancel (built=" +
+                                std::to_string(built.load()) + ")");
+  std::lock_guard<std::mutex> lock(gate->mutex);
+  checkS(gate->releases == 1, "P4 " + tag + ": the run that is not cancelled releases nothing");
+  return true;
+}
+
+// A cancel that lands after the job's solve, between the lane's unlocked cancel check and its
+// lock: the lane sees it under the lock, goes back and releases the retained memory before it
+// drops the job, so plateJobLive is still true while the release runs and nothing is published.
+void checkLateCancelReleasesBeforeDrop() {
+  std::atomic<MonitorGateBackend*> gatePtr{nullptr};
+  cryostudio::SolverThread worker;
+  worker.setBackendFactoryForTesting([&]() -> std::unique_ptr<cryo::conduction::ConductionBackend> {
+    auto gate = std::make_unique<MonitorGateBackend>(1);
+    gate->parkInRelease = true;
+    gatePtr.store(gate.get());
+    return gate;
+  });
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 595};
+  std::atomic<int> hookCalls{0};
+  std::atomic<bool> cancelAccepted{false};
+  worker.setPlateAutoDropHookForTesting([&] {
+    if (hookCalls.fetch_add(1) == 0) cancelAccepted.store(worker.requestPlateCancel(token));
+  });
+  worker.submitPlateAuto(sampleInput(), token);
+  // Parked in the release, or (a lane that drops without releasing) the job already gone.
+  (void)within(60, [&] {
+    MonitorGateBackend* gate = gatePtr.load();
+    if (gate == nullptr) return false;
+    {
+      std::lock_guard<std::mutex> lock(gate->mutex);
+      if (gate->releaseParked) return true;
+    }
+    return hookCalls.load() > 0 && !worker.plateJobLive(token);
+  });
+  bool parked = false;
+  if (MonitorGateBackend* gate = gatePtr.load()) {
+    std::lock_guard<std::mutex> lock(gate->mutex);
+    parked = gate->releaseParked;
+  }
+  check(cancelAccepted.load(), "late cancel: the job accepts a cancel after its solve, before the drop");
+  check(parked, "late cancel: the lane releases the retained memory for a cancel seen under its lock");
+  check(!parked || worker.plateJobLive(token), "late cancel: plateJobLive is true while the release runs");
+  if (MonitorGateBackend* gate = gatePtr.load()) {
+    std::lock_guard<std::mutex> lock(gate->mutex);
+    gate->releaseGo = true;
+    gate->cv.notify_all();
+  }
+  check(within(60, [&] { return !worker.busy(); }), "late cancel: the worker goes idle");
+  check(!worker.takePlateAutoResult().has_value(), "late cancel: the cancelled job publishes nothing");
+  check(!worker.plateJobLive(token), "late cancel: the job is dropped after its release");
+  check(hookCalls.load() >= 2, "late cancel: the lane went back after the cancel it saw under its lock");
+  if (MonitorGateBackend* gate = gatePtr.load()) {
+    std::lock_guard<std::mutex> lock(gate->mutex);
+    checkS(gate->releases == 1 && gate->cancelThrows == 0,
+          "late cancel: one release, and no monitor call threw (releases=" + std::to_string(gate->releases) + ")");
+  }
+}
+
+// Ruling 12: every progress callback and every monitor report of a run reaches the thread that
+// called simulatePlate (the worker, in the app), never a pool worker, on the fixtures E0, bath,
+// TEC, solve-for, channels and Adaptive. A 4-wide CPU backend, so pool workers exist.
+// ============================================================================================
+// E19 run window, round 2 (P8): the transient lane stops inside the seed or a step's solve.
+// ============================================================================================
+cryo::plate::TransientInput transientSampleInput() {
+  cryo::plate::TransientInput tin;
+  tin.plate = sampleInput();
+  tin.plate.material = cryo::PlateMaterial{"copper", 390, 8960.0, 385.0};  // transient-capable
+  // Seeded at 100 W, then 200 W from t = 0+: every step's solve has work to do (a constant load
+  // holds the steady seed, and its step solves converge at their first report).
+  tin.profiles.push_back({"test", cryo::plate::stepProfile(100.0, 200.0, 0.0)});
+  return tin;
+}
+
+cryo::plate::TransientSpec transientSampleSpec() {
+  cryo::plate::TransientSpec spec;
+  spec.durationS = 5;
+  spec.step.dtMaxS = 1;
+  spec.frames.keyframeStride = 1;
+  return spec;
+}
+
+std::optional<cryostudio::SolverThread::TransientDone> takeTransientWithin(cryostudio::SolverThread& worker,
+                                                                           int seconds) {
+  std::optional<cryostudio::SolverThread::TransientDone> done;
+  (void)within(seconds, [&] {
+    done = worker.takeTransientResult();
+    return done.has_value();
+  });
+  return done;
+}
+
+std::optional<cryostudio::SolverThread::ScrubDone> takeScrubWithin(cryostudio::SolverThread& worker,
+                                                                   int seconds) {
+  std::optional<cryostudio::SolverThread::ScrubDone> done;
+  (void)within(seconds, [&] {
+    done = worker.takeScrubResult();
+    return done.has_value();
+  });
+  return done;
+}
+
+bool sameDoubles(const std::vector<double>& a, const std::vector<double>& b) {
+  return a.size() == b.size() &&
+         (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0);
+}
+
+// The series, the frames and the final field of two marches, bytewise.
+bool sameMarch(const cryo::plate::TransientResult& a, const cryo::plate::TransientResult& b) {
+  bool frames = a.keyframes.size() == b.keyframes.size();
+  for (std::size_t i = 0; frames && i < a.keyframes.size(); ++i)
+    frames = a.keyframes[i].stepIndex == b.keyframes[i].stepIndex &&
+             sameDoubles(a.keyframes[i].T, b.keyframes[i].T);
+  return a.ok == b.ok && a.cancelled == b.cancelled && a.error == b.error &&
+         sameDoubles(a.timeS, b.timeS) && sameDoubles(a.TmaxK, b.TmaxK) &&
+         sameDoubles(a.TbaseAvgK, b.TbaseAvgK) && sameDoubles(a.residual, b.residual) && frames &&
+         sameField(a.lastStep, b.lastStep);
+}
+
+// (d): a march parked inside the solve of step 2 (solve 3: the seed is solve 1), then cancelled:
+// the lane publishes ok and cancelled with the seed and step 1, retains it as the scrub context
+// and releases nothing; the march equals a direct one stopped by perStep after step 1, and the
+// SAME backend (no release) then marches byte-equal to a fresh backend. `gpu` runs it on the
+// worker's own GPU backend (false when no usable device: the caller skips).
+bool checkTransientMidStepCancel(bool gpu) {
+  using cryo::conduction::BackendPreference;
+  const std::string tag = gpu ? "P8 transient (GPU)" : "P8 transient";
+  const auto engine = [gpu] {
+    return gpu ? cryo::conduction::makeConductionBackend(BackendPreference::Gpu)
+               : cryo::conduction::makeConductionBackend(BackendPreference::Cpu, 1);
+  };
+  const std::unique_ptr<cryo::conduction::ConductionBackend> probe = engine();
+  if (gpu && !probe->fallbackReason().empty()) {
+    std::printf("[gpu] SKIP: %s\n", probe->fallbackReason().c_str());
+    return false;
+  }
+  const cryo::plate::TransientInput tin = transientSampleInput();
+  const cryo::plate::TransientSpec spec = transientSampleSpec();
+  const cryo::plate::TransientResult byPerStep = cryo::plate::runTransient(
+      tin, spec, [](int64_t step, int64_t, double, const cryo::plate::TransientStepScalars&) { return step < 1; },
+      std::nullopt, engine().get());
+  const cryo::plate::TransientResult direct =
+      cryo::plate::runTransient(tin, spec, {}, std::nullopt, engine().get());
+  checkS(byPerStep.ok && byPerStep.cancelled && byPerStep.timeS.size() == 2 && direct.ok &&
+             direct.timeS.size() == 6,
+         tag + ": the direct marches (a perStep cancel after step 1; the whole march) ran");
+  std::atomic<MonitorGateBackend*> gatePtr{nullptr};
+  std::atomic<int> built{0};
+  cryostudio::SolverThread worker;
+  ProgressLog log;
+  log.attach(worker);
+  worker.setBackendFactoryForTesting([&]() -> std::unique_ptr<cryo::conduction::ConductionBackend> {
+    auto gate = std::make_unique<MonitorGateBackend>(engine());
+    gate->gateSolve = 3;
+    // The iteration-0 report of step 2's solve (the GPU polls twice before it).
+    gate->gateReport = gpu ? 2 : 1;
+    gatePtr.store(gate.get());
+    ++built;
+    return gate;
+  });
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, gpu ? 663u : 661u};
+  worker.submitTransient(tin, spec, token);
+  checkS(within(60, [&] { return gatePtr.load() != nullptr; }), tag + ": the worker builds its backend");
+  MonitorGateBackend* gate = gatePtr.load();
+  if (gate == nullptr) return true;
+  checkS(gate->waitGated(), tag + ": the march reaches the solve of step 2");
+  const cryostudio::SolverThread::ProgressSnapshot parked = worker.progressSnapshot();
+  checkS(parked.token == std::optional(token) && parked.solve.has_value() &&
+             parked.solve->solveIndex == 3 && parked.solve->iteration == 0 && !parked.solve->singleSolve &&
+             std::isfinite(parked.solve->residual),
+         tag + ": the snapshot carries the march's solve in progress under its token (solve 3, iteration 0)");
+  checkS(parked.note.rfind("t = 1", 0) == 0 && parked.pct.has_value() && *parked.pct == 20.0,
+         tag + ": the step note and percent of step 1 stay beside the solve (note '" + parked.note + "')");
+  worker.requestTransientCancel();
+  gate->release();
+  const auto done = takeTransientWithin(worker, 120);
+  checkS(done && done->token == std::optional(token) && done->cancelled && done->result &&
+             done->result->ok && done->result->cancelled && done->result->timeS.size() == 2,
+         tag + ": the march publishes ok and cancelled with the seed and step 1 (rows=" +
+             std::to_string(done && done->result ? done->result->timeS.size() : 0) + ")");
+  checkS(done && done->result && sameMarch(*done->result, byPerStep),
+         tag + ": the partial equals a direct march stopped by perStep after step 1, bytewise");
+  {
+    std::lock_guard<std::mutex> lock(gate->mutex);
+    checkS(gate->monitorCalls - gate->monitorCallsAtGate == 1 && gate->cancelThrows == 1 && gate->solves == 3,
+           tag + ": one more monitor call after the release, it threw, and no other solve started (calls=" +
+               std::to_string(gate->monitorCalls - gate->monitorCallsAtGate) +
+               " throws=" + std::to_string(gate->cancelThrows) + " solves=" + std::to_string(gate->solves) + ")");
+    checkS(gate->releases == 0, tag + ": a cancelled march releases nothing (its partial keeps its scrub context)");
+    checkS(gate->installs == 1 && gate->clears == 1, tag + ": the monitor is installed once and cleared once");
+    checkS(gate->cpu->fallbackReason().empty(), tag + ": the cancel caused no CPU fallback");
+    gate->gateSolve = 0;
+  }
+  // The partial is the retained scrub context: a scrub of step 1 with the march's token is served.
+  worker.submitScrub(1, token);
+  const auto scrub = takeScrubWithin(worker, 60);
+  checkS(scrub && scrub->field && done && done->result && done->result->keyframes.size() == 2 &&
+             sameDoubles(*scrub->field, done->result->keyframes[1].T),
+         tag + ": a scrub of the partial's last step is served from the retained march");
+  const cryo::app::EngineJobToken next{cryo::app::EngineJobKind::Plate, gpu ? 664u : 662u};
+  worker.submitTransient(tin, spec, next);
+  const auto again = takeTransientWithin(worker, 120);
+  checkS(again && again->token == std::optional(next) && again->result && !again->cancelled &&
+             sameMarch(*again->result, direct),
+         tag + ": the next march on the same backend (no release) equals a direct march on a fresh one");
+  checkS(built.load() == 1, tag + ": the backend object survives the cancel");
+  // Lead ruling 49: each step note ("t = ... s") follows its step's solve and drops it; the next
+  // step's first report puts the next solve in. The step percent, which is the march's bar and
+  // does not come from the solve, is published with each note as before.
+  const std::vector<Snapshot> mine = log.of(next);
+  const NoteChanges c = noteChanges(mine);
+  checkS(c.maxSolveIndex == 6 && c.multiKept == 0 && c.multiDropped == 5 && c.singleKept == 0,
+         tag + ": the march counts six solves and each step note dropped its step's solve (" +
+             noteChangesText(c) + ")");
+  std::vector<double> stepPct;
+  for (std::size_t i = 0; i < mine.size(); ++i)
+    if (mine[i].note.rfind("t = ", 0) == 0 && (i == 0 || mine[i - 1].note != mine[i].note))
+      stepPct.push_back(mine[i].pct.value_or(-1.0));
+  checkS(stepPct == std::vector<double>{20.0, 40.0, 60.0, 80.0, 100.0},
+         tag + ": the five step notes carry the step percents 20 to 100, untouched");
+  const cryostudio::SolverThread::ProgressSnapshot after = worker.progressSnapshot();
+  checkS(after.token == std::optional(next) && after.note.rfind("t = 5", 0) == 0 &&
+             after.pct == std::optional(100.0) && !after.solve.has_value(),
+         tag + ": the completed march ends on its last step note and percent, with no solve shown");
+  return true;
+}
+
+// (b), lane side: a cancel parked inside the seed's solve gives ok, cancelled and an empty
+// series; the lane keeps today's retention rule for that shape (lead ruling 25): it becomes the
+// scrub context (a scrub of it is answered empty), replacing the previous march's.
+void checkTransientSeedCancel() {
+  const std::string tag = "P8 transient seed";
+  MonitorGateBackend gate;
+  cryostudio::SolverThread worker;
+  worker.setInjectedBackend(&gate);
+  const cryo::plate::TransientInput tin = transientSampleInput();
+  const cryo::plate::TransientSpec spec = transientSampleSpec();
+  const cryo::app::EngineJobToken first{cryo::app::EngineJobKind::Plate, 671};
+  worker.submitTransient(tin, spec, first);
+  const auto done1 = takeTransientWithin(worker, 120);
+  checkS(done1 && done1->result && done1->result->ok && !done1->cancelled, tag + ": a first march completes");
+  {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    gate.solves = 0;
+    gate.gateSolve = 1;
+    gate.gateReport = 2;  // CG iteration 1 of the seed
+  }
+  const cryo::app::EngineJobToken second{cryo::app::EngineJobKind::Plate, 672};
+  worker.submitTransient(tin, spec, second);
+  checkS(gate.waitGated(), tag + ": the second march reaches its seed solve");
+  worker.requestTransientCancel();
+  gate.release();
+  const auto done2 = takeTransientWithin(worker, 120);
+  checkS(done2 && done2->token == std::optional(second) && done2->cancelled && done2->result &&
+             done2->result->ok && done2->result->cancelled && done2->result->timeS.empty() &&
+             done2->result->keyframes.empty() && !done2->result->error.has_value(),
+         tag + ": the march publishes ok, cancelled and an empty series");
+  {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    checkS(gate.solves == 1 && gate.cancelThrows == 1 && gate.releases == 0,
+           tag + ": no other solve ran after the throw and nothing was released");
+  }
+  worker.submitScrub(0, second);
+  const auto scrub2 = takeScrubWithin(worker, 60);
+  checkS(scrub2 && scrub2->field && scrub2->field->empty(),
+         tag + ": the empty march is the scrub context: a scrub of it is answered empty");
+  worker.submitScrub(0, first);
+  const auto scrub1 = takeScrubWithin(worker, 60);
+  checkS(scrub1 && scrub1->field && scrub1->field->empty(),
+         tag + ": it replaced the previous march's context (a scrub with the first token is refused)");
+}
+
+// The lane's backstop: a SolveCancelled that reaches the lane (here thrown by the injected
+// backend's adaptiveExecution(), which the Adaptive march calls after its preparation) gives the
+// set-up cancel's result and retains nothing: the previous march's scrub context stays.
+class AdaptiveExecutionThrows final : public cryo::conduction::ConductionBackend {
+ public:
+  std::unique_ptr<cryo::conduction::ConductionBackend> cpu =
+      cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Cpu, 1);
+  std::atomic<bool> throwNow{false};
+  cryo::conduction::ConductionSolution solve(const cryo::conduction::ConductionProblem& problem,
+                                             int threads) override {
+    return cpu->solve(problem, threads);
+  }
+  std::shared_ptr<cryo::conduction::adaptive::DiffusionExecutionBackend> adaptiveExecution() override {
+    if (throwNow.load()) throw cryo::conduction::SolveCancelled{};
+    return cpu->adaptiveExecution();
+  }
+  const char* kind() const override { return "cpu"; }
+  const std::string& fallbackReason() const override { return cpu->fallbackReason(); }
+};
+
+void checkTransientBackstop() {
+  const std::string tag = "P8 transient backstop";
+  AdaptiveExecutionThrows backend;
+  cryostudio::SolverThread worker;
+  worker.setInjectedBackend(&backend);
+  const cryo::app::EngineJobToken first{cryo::app::EngineJobKind::Plate, 681};
+  worker.submitTransient(transientSampleInput(), transientSampleSpec(), first);
+  const auto done1 = takeTransientWithin(worker, 120);
+  checkS(done1 && done1->result && done1->result->ok && !done1->cancelled, tag + ": a first march completes");
+  backend.throwNow = true;
+  cryo::plate::TransientInput adaptive;
+  adaptive.plate = adaptiveBoxInput();
+  adaptive.plate.material = cryo::PlateMaterial{"copper", 390, 8960.0, 385.0};
+  const cryo::app::EngineJobToken second{cryo::app::EngineJobKind::Plate, 682};
+  worker.submitTransient(adaptive, transientSampleSpec(), second);
+  const auto done2 = takeTransientWithin(worker, 120);
+  checkS(done2 && done2->token == std::optional(second) && done2->cancelled && done2->result &&
+             done2->result->ok && done2->result->cancelled && done2->result->timeS.empty() &&
+             !done2->result->error.has_value() && done2->result->warnings.empty(),
+         tag + ": a SolveCancelled that reaches the lane publishes ok, cancelled and an empty series");
+  worker.submitScrub(1, first);
+  const auto scrub = takeScrubWithin(worker, 60);
+  checkS(scrub && scrub->field && !scrub->field->empty() && done1 && done1->result &&
+             done1->result->keyframes.size() > 1 && sameDoubles(*scrub->field, done1->result->keyframes[1].T),
+         tag + ": nothing was retained: the first march's scrub context still serves its token");
+}
+
+// ~SolverThread during a march: the destructor's transient cancel stops the step's solve at its
+// next report instead of waiting for the step to end.
+void checkDestructorStopsTransient() {
+  const std::string tag = "P8 transient destructor";
+  MonitorGateBackend gate;
+  gate.gateSolve = 3;
+  gate.gateReport = 1;
+  gate.pollWhileGated = true;
+  auto worker = std::make_unique<cryostudio::SolverThread>();
+  worker->setInjectedBackend(&gate);
+  worker->submitTransient(transientSampleInput(), transientSampleSpec(),
+                          cryo::app::EngineJobToken{cryo::app::EngineJobKind::Plate, 691});
+  checkS(gate.waitGated(), tag + ": the march reaches the solve of step 2");
+  std::mutex closeMutex;
+  std::condition_variable closeCv;
+  bool destroyed = false;
+  std::thread closer([&] {
+    worker.reset();
+    std::lock_guard<std::mutex> lock(closeMutex);
+    destroyed = true;
+    closeCv.notify_all();
+  });
+  bool returned = false;
+  {
+    std::unique_lock<std::mutex> lock(closeMutex);
+    returned = closeCv.wait_for(lock, std::chrono::seconds(60), [&] { return destroyed; });
+  }
+  checkS(returned, tag + ": the destructor returns while the march is mid-solve (it cancels it)");
+  if (!returned) {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    gate.giveUp = true;
+  }
+  closer.join();
+  std::lock_guard<std::mutex> lock(gate.mutex);
+  if (!returned) return;
+  checkS(gate.engineReports == gate.engineReportsAtGate && gate.cancelThrows == 1 && gate.solves == 3,
+         tag + ": no further engine report or solve after the cancel, and one monitor call threw");
+}
+
+void checkProgressCallsOnCallingThread() {
+  struct Fixture {
+    std::string name;
+    cryo::PlateSimInput input;
+    std::optional<cryo::SatTable> table;
+    bool uniform;
+  };
+  std::vector<Fixture> fixtures;
+  fixtures.push_back({"E0", sampleInput(), std::nullopt, true});
+  fixtures.push_back({"bath", dryIceBathInput(), std::nullopt, true});
+  fixtures.push_back({"TEC", tecE0Input(), std::nullopt, true});
+  {
+    const cryo::PlateSimResult fwd = cryo::plate::simulatePlate(contactE0Input(), std::nullopt);
+    cryo::PlateSimInput solveFor = contactE0Input();
+    solveFor.solveFor = cryo::SolveForSpec{"die", junctionOf(fwd, "die") - 3};
+    fixtures.push_back({"solve-for", solveFor, std::nullopt, true});
+  }
+  fixtures.push_back({"channels", channelsInput("TESTFLUID"), syntheticSatTable(), true});
+  fixtures.push_back({"Adaptive", adaptiveBoxInput(), std::nullopt, false});
+  const std::thread::id caller = std::this_thread::get_id();
+  for (const Fixture& f : fixtures) {
+    auto backend = cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Cpu, 4);
+    std::mutex mutex;
+    std::size_t progressCalls = 0, progressElsewhere = 0, reports = 0, reportsElsewhere = 0;
+    backend->setSolveMonitor([&](const cryo::conduction::SolveIteration&) {
+      std::lock_guard<std::mutex> lock(mutex);
+      ++reports;
+      if (std::this_thread::get_id() != caller) ++reportsElsewhere;
+    });
+    const auto onProgress = [&](std::optional<double>, const std::string&) {
+      std::lock_guard<std::mutex> lock(mutex);
+      ++progressCalls;
+      if (std::this_thread::get_id() != caller) ++progressElsewhere;
+    };
+    const cryo::PlateSimResult r = cryo::plate::simulatePlate(f.input, f.table, backend.get(), onProgress);
+    backend->setSolveMonitor({});
+    checkS(r.ok, "ruling 12: " + f.name + ": the run is ok");
+    checkS(progressCalls > 0 && progressElsewhere == 0,
+           "ruling 12: " + f.name + ": every onProgress call is on the calling thread (" +
+               std::to_string(progressElsewhere) + " of " + std::to_string(progressCalls) + " elsewhere)");
+    if (f.uniform)
+      checkS(reports > 0 && reportsElsewhere == 0,
+             "ruling 12: " + f.name + ": every monitor report is on the calling thread (" +
+                 std::to_string(reportsElsewhere) + " of " + std::to_string(reports) + " elsewhere)");
+  }
+}
+
+#ifdef CRYO_HAVE_COOLPROP
+// The prep branch of the lane (CoolProp builds a channels table on the worker): its try block has
+// its own MonitorScope and SolveCancelled catch. Parked at CG iteration 4 of the bootstrap solve.
+void checkPrepBranchMidSolveCancel() {
+  MonitorGateBackend gate;
+  gate.gateSolve = 1;
+  gate.gateReport = 5;
+  cryostudio::SolverThread worker;
+  worker.setInjectedBackend(&gate);
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 571};
+  worker.submitPlateAuto(channelsInput("R134a"), token);
+  check(gate.waitGated(), "P4 prep branch: the channels job reaches CG iteration 4 of its first solve");
+  const cryostudio::SolverThread::ProgressSnapshot parked = worker.progressSnapshot();
+  check(parked.solve.has_value() && parked.solve->solveIndex == 1 && !parked.solve->singleSolve,
+        "P4 prep branch: the snapshot holds solve 1, not a single solve");
+  check(worker.requestPlateCancel(token), "P4 prep branch: the channels job accepts the cancel");
+  gate.release();
+  check(within(60, [&] { return !worker.busy(); }), "P4 prep branch: the worker goes idle after the cancel");
+  check(!worker.takePlateAutoResult().has_value(), "P4 prep branch: the cancelled channels job publishes nothing");
+  check(!worker.plateJobLive(token), "P4 prep branch: plateJobLive is false once the job is dropped");
+  std::lock_guard<std::mutex> lock(gate.mutex);
+  check(gate.monitorCalls - gate.monitorCallsAtGate == 1 && gate.cancelThrows == 1 && gate.solves == 1,
+        "P4 prep branch: one more monitor call, which threw, and no other solve");
+  check(gate.releases == 1 && !gate.monitorAtRelease && gate.installs == 1 && gate.clears == 1,
+        "P4 prep branch: the monitor was cleared, then the retained memory released once");
+}
+
+// ---- E19 run window, round 2 (P7): the coupled and loop lanes ------------------------------
+
+// A one-branch loop of two E0 sample stations on single-phase water (the series-e0 fixture's
+// inlet); each station is one Uniform solve of more than 20 CG iterations.
+cryo::PlateLoopSpec loopSpecE0() {
+  cryo::PlateLoopSpec spec;
+  spec.inlet.fluid = "Water";
+  spec.inlet.phase = cryo::LoopPhase::SinglePhase;
+  spec.inlet.mdotTotal = 0.02;
+  spec.inlet.pressure = 200000;
+  spec.inlet.temperature = 300;
+  cryo::PlateLoopBranchSpec branch;
+  branch.id = "b1";
+  for (const char* id : {"b1s1", "b1s2"}) {
+    cryo::PlateSimInput station = sampleInput();
+    station.Tcoolant = 300;
+    branch.stations.push_back({id, station});
+  }
+  spec.branches.push_back(branch);
+  return spec;
+}
+
+// The coupled forward run: the coupled sample without its solve-for, so the cascade sets the pool
+// and one flooded closure (several solves with outer-evaluation marks) runs with onProgress.
+cryo::PlateSimInput coupledForwardInput() {
+  cryo::PlateSimInput input = coupledSampleInput();
+  input.solveFor.reset();
+  return input;
+}
+
+std::string canonicalLoop(const cryo::PlateLoopResult& r) {
+  return cryostudio::canonicalPlateLoopResultJson(r).dump();
+}
+std::string canonicalPlate(const cryo::PlateSimResult& r) {
+  return cryostudio::canonicalPlateResultJson(r).dump();
+}
+
+// The direct library calls the worker lanes must equal (plan P7 (c)).
+cryo::PlateLoopResult directLoop(const cryo::PlateLoopSpec& spec, int width) {
+  const std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  const cryostudio::PlateLoopPrepResult prep = cryostudio::preparePlateLoopRun(*props, spec);
+  check(prep.ok, "P7 (c): the loop's tables build");
+  const auto backend = cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Cpu, width);
+  cryo::PlateLoopResult r = cryo::coupled::runPlateLoop(prep.spec, prep.tables, backend.get());
+  cryostudio::remapLoopCoolantWarnings(prep, r);
+  for (const cryo::SimWarning& w : prep.warnings) r.warnings.push_back(w);
+  return r;
+}
+cryo::PlateSimResult directCoupled(const cryo::PlateSimInput& input) {
+  const std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  cryo::coupled::CoupledPlateArgs args;
+  args.input = input;
+  args.cycleSpec = cascadeSpec();
+  const auto backend = cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Cpu, 1);
+  return cryo::coupled::runCoupledPlate(args, *props, backend.get());
+}
+
+std::optional<cryostudio::SolverThread::LoopDone> takeLoopWithin(cryostudio::SolverThread& worker, int seconds) {
+  std::optional<cryostudio::SolverThread::LoopDone> done;
+  (void)within(seconds, [&] {
+    done = worker.takePlateLoopResult();
+    return done.has_value();
+  });
+  return done;
+}
+std::optional<cryostudio::SolverThread::Done> takeCoupledWithin(cryostudio::SolverThread& worker, int seconds) {
+  std::optional<cryostudio::SolverThread::Done> done;
+  (void)within(seconds, [&] {
+    done = worker.takeCoupledResult();
+    return done.has_value();
+  });
+  return done;
+}
+
+// P7 (b): a Uniform loop station parked at CG iteration 4 of the first station's solve, then
+// cancelled by its token (the window's "Cancel loop") or by its sequence (requestPlateLoopCancel,
+// which the destructor calls). The job stops at the next report, releases, publishes nothing,
+// and the next loop on the same backend equals the direct runPlateLoop.
+void checkLoopMidSolveCancel(bool bySequence) {
+  const std::string tag = bySequence ? "P7 loop, sequence cancel" : "P7 loop, token cancel";
+  const std::string expected = canonicalLoop(directLoop(loopSpecE0(), 1));
+  MonitorGateBackend gate;
+  gate.gateSolve = 1;
+  gate.gateReport = 5;  // the set-up poll is report 0, so this is iteration 4
+  cryostudio::SolverThread worker;
+  worker.setInjectedBackend(&gate);
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, bySequence ? 602u : 601u};
+  worker.submitPlateLoop(loopSpecE0(), token);
+  checkS(gate.waitGated(), tag + ": the first station reaches CG iteration 4 of its solve");
+  const cryostudio::SolverThread::ProgressSnapshot parked = worker.progressSnapshot();
+  checkS(parked.token == std::optional(token) && parked.solve.has_value() &&
+             parked.solve->solveIndex == 1 && parked.solve->iteration == 4,
+         tag + ": the snapshot holds the station's solve under the loop token, at iteration 4");
+  checkS(parked.solve.has_value() && !parked.solve->singleSolve && parked.solve->fraction > 0.0 &&
+             parked.solve->fraction < 1.0 && std::isfinite(parked.solve->residual),
+         tag + ": a loop station is not a single solve; its fraction is measured, in (0, 1)");
+  checkS(parked.note.find("station b1s1 (1/2)") != std::string::npos,
+         tag + ": the stage note is the station mark (" + parked.note + ")");
+  if (bySequence) {
+    worker.requestPlateLoopCancel();
+  } else {
+    checkS(worker.requestPlateCancel(token), tag + ": the running loop accepts the cancel");
+  }
+  checkS(worker.plateJobLive(token), tag + ": the cancelled loop stays live until the worker drops it");
+  gate.release();
+  checkS(within(60, [&] { return !worker.busy(); }), tag + ": the worker goes idle after the cancel");
+  checkS(!worker.takePlateLoopResult().has_value(), tag + ": the cancelled loop publishes nothing");
+  checkS(!worker.plateJobLive(token), tag + ": plateJobLive is false once the loop is dropped");
+  {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    checkS(gate.monitorCalls - gate.monitorCallsAtGate == 1 && gate.cancelThrows == 1,
+           tag + ": exactly one more monitor call after the release, and it threw (calls=" +
+               std::to_string(gate.monitorCalls - gate.monitorCallsAtGate) +
+               " throws=" + std::to_string(gate.cancelThrows) + ")");
+    checkS(gate.solves == 1, tag + ": no station solve starts after the cancel");
+    checkS(gate.releases == 1 && !gate.monitorAtRelease,
+           tag + ": the cancel released the retained memory once, with the monitor cleared (releases=" +
+               std::to_string(gate.releases) + ")");
+    checkS(gate.installs == 1 && gate.clears == 1, tag + ": the monitor is installed once and cleared once");
+    gate.gateSolve = 0;
+  }
+  const cryo::app::EngineJobToken next{cryo::app::EngineJobKind::Plate, bySequence ? 604u : 603u};
+  worker.submitPlateLoop(loopSpecE0(), next);
+  const auto done = takeLoopWithin(worker, 120);
+  checkS(done && done->token == std::optional(next) && done->result && done->result->ok,
+         tag + ": a later loop on the same backend publishes ok");
+  checkS(done && done->result && canonicalLoop(*done->result) == expected,
+         tag + ": its canonical dump equals the direct runPlateLoop's");
+  std::lock_guard<std::mutex> lock(gate.mutex);
+  checkS(gate.releases == 1, tag + ": a loop that is not cancelled releases nothing");
+}
+
+// P7 (c), loop: tokened (width 1) and untokened (width 4) loops through the monitored lane, not
+// cancelled, equal the direct runPlateLoop canonical dump; the snapshot counts one solve per
+// station.
+void checkLoopMatchesDirect() {
+  for (const int width : {1, 4}) {
+    const std::string tag = "P7 (c) loop width " + std::to_string(width);
+    const std::string expected = canonicalLoop(directLoop(loopSpecE0(), width));
+    cryostudio::SolverThread worker;
+    worker.setCpuThreadCount(width);
+    ProgressLog log;
+    log.attach(worker);
+    std::optional<cryo::app::EngineJobToken> token;
+    if (width == 1) token = cryo::app::EngineJobToken{cryo::app::EngineJobKind::Plate, 611};
+    worker.submitPlateLoop(loopSpecE0(), token);
+    const auto done = takeLoopWithin(worker, 120);
+    checkS(done && done->token == token && done->result && done->result->ok,
+           tag + ": the worker's loop is ok");
+    checkS(done && done->result && canonicalLoop(*done->result) == expected,
+           tag + ": the monitored worker loop equals the direct runPlateLoop, canonical dump");
+    const cryostudio::SolverThread::ProgressSnapshot last = worker.progressSnapshot();
+    checkS(last.token == token && last.solve.has_value() && last.solve->solveIndex == 2 &&
+               !last.solve->singleSolve && last.solve->fraction == 1.0,
+           tag + ": the snapshot holds the second station's last report (solve 2, fraction 1)");
+    if (token) {
+      // Lead ruling 49: the second station's note dropped the first station's finished solve; no
+      // note follows the last station, so its solve stays until the job ends.
+      const NoteChanges c = noteChanges(log.of(*token));
+      checkS(c.multiDropped >= 1 && c.multiKept == 0 && c.singleKept == 0 && c.maxSolveIndex == 2,
+             tag + ": the station note dropped the previous station's solve (" + noteChangesText(c) + ")");
+      checkS(c.doneNotes == 0, tag + ": ruling 50: no snapshot of the live loop says done");
+    }
+  }
+}
+
+// P7 (a): a coupled solve-for job parked at CG iteration 4 of its first probe solve, then
+// cancelled. The probe solves report through the monitor (probes pass no progress callback);
+// stage 1 has run on two threads before it, and no solve ran off the worker thread. The next
+// coupled job on the same backend equals the direct runCoupledPlate (P7 (c), coupled).
+void checkCoupledMidSolveCancel() {
+  const std::string expected = canonicalPlate(directCoupled(coupledSampleInput()));
+  MonitorGateBackend gate;
+  gate.gateSolve = 1;
+  gate.gateReport = 5;
+  cryostudio::SolverThread worker;
+  worker.setInjectedBackend(&gate);
+  ProgressLog log;
+  log.attach(worker);
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 621};
+  worker.submitPlateCoupled(coupledSampleInput(), cascadeSpec(), std::nullopt, token);
+  check(gate.waitGated(), "P7 coupled: the first probe reaches CG iteration 4 of its solve");
+  const cryostudio::SolverThread::ProgressSnapshot parked = worker.progressSnapshot();
+  check(parked.token == std::optional(token) && parked.solve.has_value() &&
+            parked.solve->solveIndex == 1 && parked.solve->iteration == 4 && !parked.solve->singleSolve,
+        "P7 coupled: the snapshot holds the probe's solve 1 at iteration 4, not a single solve");
+  check(worker.requestPlateCancel(token), "P7 coupled: the running coupled job accepts the cancel");
+  check(worker.plateJobLive(token), "P7 coupled: the cancelled job stays live until the worker drops it");
+  gate.release();
+  check(within(60, [&] { return !worker.busy(); }), "P7 coupled: the worker goes idle after the cancel");
+  check(!worker.takeCoupledResult().has_value(), "P7 coupled: the cancelled coupled job publishes nothing");
+  check(!worker.plateJobLive(token), "P7 coupled: plateJobLive is false once the job is dropped");
+  {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    checkS(gate.monitorCalls - gate.monitorCallsAtGate == 1 && gate.cancelThrows == 1 && gate.solves == 1,
+           "P7 coupled: one more monitor call, which threw, and no other solve (calls=" +
+               std::to_string(gate.monitorCalls - gate.monitorCallsAtGate) + " solves=" +
+               std::to_string(gate.solves) + ")");
+    checkS(gate.releases == 1 && !gate.monitorAtRelease && gate.installs == 1 && gate.clears == 1,
+           "P7 coupled: the monitor was cleared, then the retained memory released once (releases=" +
+               std::to_string(gate.releases) + ")");
+    gate.gateSolve = 0;
+  }
+  const cryo::app::EngineJobToken next{cryo::app::EngineJobKind::Plate, 622};
+  worker.submitPlateCoupled(coupledSampleInput(), cascadeSpec(), std::nullopt, next);
+  const auto done = takeCoupledWithin(worker, 300);
+  check(done && done->token == std::optional(next) && done->result && done->result->solveForResult,
+        "P7 coupled: a later coupled job on the same backend publishes its search");
+  check(done && done->result && canonicalPlate(*done->result) == expected,
+        "P7 (c) coupled: the monitored worker result equals the direct runCoupledPlate, canonical dump");
+  // Every probe solve is counted. This flooded search's probes report no stage notes (the run
+  // cache gives them no callback) and its replayed finish reports only done, which the lane does
+  // not publish (lead ruling 50): no note follows the last solve, so it stays shown until the job
+  // ends, which closes the window (the cycle-backed case below has notes between its probes).
+  const NoteChanges c = noteChanges(log.of(next));
+  checkS(c.maxSolveIndex > 1 && c.multiKept == 0 && c.singleKept == 0,
+         "P7 coupled: every probe solve of the job is counted (" + noteChangesText(c) + ")");
+  checkS(c.doneNotes == 0, "ruling 50: the coupled job's final done note is not published (" +
+                               noteChangesText(c) + ")");
+  const cryostudio::SolverThread::ProgressSnapshot last = worker.progressSnapshot();
+  check(last.token == std::optional(next) && last.solve.has_value() &&
+            last.solve->solveIndex == c.maxSolveIndex && !last.solve->singleSolve &&
+            last.note != cryo::plate::kDoneProgressNote,
+        "P7 coupled: the finished job's snapshot holds its last solve, under a note that is not done");
+  std::lock_guard<std::mutex> lock(gate.mutex);
+  checkS(gate.solveThreads.size() == 1 && gate.offThreadReports == 0,
+         "ruling 12, coupled: every solve and every report ran on one thread, the worker (threads=" +
+             std::to_string(gate.solveThreads.size()) + ")");
+  check(gate.releases == 1, "P7 coupled: a coupled job that is not cancelled releases nothing");
+}
+
+// Lead ruling 50: the cycle-backed solve-for (channels, no flooded seed) passes the coupled lane's
+// callback into every probe's simulatePlate, so each probe reports its stage notes and the engine's
+// done note. The coupled lane does not publish that note: while the job is live the snapshot's
+// note is never done (the job's end closes the window), each probe's notes still arrive, and the
+// result, not cancelled, equals the direct runCoupledPlate.
+cryo::PlateSimInput coupledCycleBackedInput() {
+  cryo::PlateSimInput input = coupledSampleInput();
+  input.wettedMode = cryo::WettedMode::InternalChannels;
+  input.flooded.reset();
+  input.hCoolant = 6000;
+  for (cryo::HeatSourceRect& r : input.load.sources) r.contactResistance = 20;
+  input.solveFor = cryo::SolveForSpec{"die", 253.15};
+  return input;
+}
+
+void checkCoupledNeverSaysDone() {
+  const cryo::PlateSimInput input = coupledCycleBackedInput();
+  const cryo::PlateSimResult direct = directCoupled(input);
+  check(direct.ok && direct.solveForResult.has_value(), "ruling 50: the direct cycle-backed search is ok");
+  cryostudio::SolverThread worker;
+  worker.setCpuThreadCount(1);
+  ProgressLog log;
+  log.attach(worker);
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 631};
+  worker.submitPlateCoupled(input, cascadeSpec(), std::nullopt, token);
+  const auto done = takeCoupledWithin(worker, 300);
+  check(done && done->token == std::optional(token) && done->result && done->result->solveForResult,
+        "ruling 50: the coupled job publishes its search");
+  check(done && done->result && canonicalPlate(*done->result) == canonicalPlate(direct),
+        "ruling 50: the result, not cancelled, equals the direct runCoupledPlate (canonical dump)");
+  const std::vector<Snapshot> mine = log.of(token);
+  const NoteChanges c = noteChanges(mine);
+  const auto probeNotes = std::count_if(mine.begin(), mine.end(), [](const Snapshot& s) {
+    return s.note == "post-processing";
+  });
+  checkS(c.doneNotes == 0, "ruling 50: no snapshot of the live coupled job says done (" + noteChangesText(c) + ")");
+  checkS(c.maxSolveIndex >= 3 && probeNotes >= 3,
+         "ruling 50: several probes ran and each reported its notes (" + noteChangesText(c) + ")");
+  checkS(c.multiKept == 0, "ruling 49: each note change of the coupled job dropped the solve shown");
+}
+
+// P7, coupled forward: the flooded closure is parked right after its first solve returned, then
+// cancelled. The throw at the next outer-evaluation mark (the coupled onProgress) ends the job
+// before another solve starts.
+void checkCoupledCancelBetweenStages() {
+  MonitorGateBackend gate;
+  gate.gateSolve = 1;
+  gate.gateAfterSolve = true;
+  cryostudio::SolverThread worker;
+  worker.setInjectedBackend(&gate);
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 631};
+  worker.submitPlateCoupled(coupledForwardInput(), cascadeSpec(), std::nullopt, token);
+  check(gate.waitGated(), "P7 coupled forward: the flooded closure returns from its first solve");
+  check(worker.requestPlateCancel(token), "P7 coupled forward: the job accepts the cancel");
+  gate.release();
+  check(within(60, [&] { return !worker.busy(); }), "P7 coupled forward: the worker goes idle after the cancel");
+  check(!worker.takeCoupledResult().has_value(), "P7 coupled forward: the cancelled job publishes nothing");
+  check(!worker.plateJobLive(token), "P7 coupled forward: plateJobLive is false once the job is dropped");
+  std::lock_guard<std::mutex> lock(gate.mutex);
+  checkS(gate.solves == 1, "P7 coupled forward: solve() is entered 0 more times after the cancel (solves=" +
+                               std::to_string(gate.solves) + ")");
+  check(gate.monitorCalls == gate.monitorCallsAtGate && gate.cancelThrows == 0,
+        "P7 coupled forward: the stop came from the stage mark, not from a monitor report");
+  check(gate.releases == 1, "P7 coupled forward: the cancel released the retained memory");
+}
+
+// The destructor during a parked loop station or coupled probe: it cancels every token and the
+// loop sequence, the parked job's next poll throws and the join returns. The gate keeps polling
+// the worker's monitor while parked (a destructor that did not stop the job would never return).
+void checkDestructorStopsLane(bool loop) {
+  const std::string tag = loop ? "P7 loop destructor" : "P7 coupled destructor";
+  MonitorGateBackend gate;
+  gate.gateSolve = 1;
+  gate.gateReport = 3;
+  gate.pollWhileGated = true;
+  auto worker = std::make_unique<cryostudio::SolverThread>();
+  worker->setInjectedBackend(&gate);
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, loop ? 641u : 642u};
+  if (loop) {
+    worker->submitPlateLoop(loopSpecE0(), token);
+  } else {
+    worker->submitPlateCoupled(coupledSampleInput(), cascadeSpec(), std::nullopt, token);
+  }
+  checkS(gate.waitGated(), tag + ": the job reaches CG iteration 2 of its first solve");
+  std::mutex closeMutex;
+  std::condition_variable closeCv;
+  bool destroyed = false;
+  std::thread closer([&] {
+    worker.reset();
+    std::lock_guard<std::mutex> lock(closeMutex);
+    destroyed = true;
+    closeCv.notify_all();
+  });
+  bool returned = false;
+  {
+    std::unique_lock<std::mutex> lock(closeMutex);
+    returned = closeCv.wait_for(lock, std::chrono::seconds(60), [&] { return destroyed; });
+  }
+  checkS(returned, tag + ": the destructor returns while the job is mid-solve (it cancels the job)");
+  if (!returned) {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    gate.giveUp = true;
+  }
+  closer.join();
+  std::lock_guard<std::mutex> lock(gate.mutex);
+  if (!returned) return;
+  checkS(gate.engineReports == gate.engineReportsAtGate && gate.cancelThrows == 1,
+         tag + ": no further engine report after the cancel, and one monitor call threw");
+  checkS(gate.solves == 1 && gate.releases == 1 && gate.installs == gate.clears,
+         tag + ": no other solve ran, the release ran and the monitor was cleared");
+}
+
+// A cancel that lands after the job's last solve, between the lane's unlocked cancel check and
+// its lock (the drop hook): the coupled and loop lanes release the retained memory before they
+// drop the job, as plate-auto does, so plateJobLive is still true while the release runs and
+// nothing is published.
+void checkLateCancelReleasesBeforeDropLane(bool loop) {
+  const std::string tag = loop ? "P7 loop late cancel" : "P7 coupled late cancel";
+  std::atomic<MonitorGateBackend*> gatePtr{nullptr};
+  cryostudio::SolverThread worker;
+  worker.setBackendFactoryForTesting([&]() -> std::unique_ptr<cryo::conduction::ConductionBackend> {
+    auto gate = std::make_unique<MonitorGateBackend>(1);
+    gate->parkInRelease = true;
+    gatePtr.store(gate.get());
+    return gate;
+  });
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, loop ? 651u : 652u};
+  std::atomic<int> hookCalls{0};
+  std::atomic<bool> cancelAccepted{false};
+  worker.setPlateAutoDropHookForTesting([&] {
+    if (hookCalls.fetch_add(1) == 0) cancelAccepted.store(worker.requestPlateCancel(token));
+  });
+  if (loop) {
+    worker.submitPlateLoop(loopSpecE0(), token);
+  } else {
+    worker.submitPlateCoupled(coupledSampleInput(), cascadeSpec(), std::nullopt, token);
+  }
+  (void)within(300, [&] {
+    MonitorGateBackend* gate = gatePtr.load();
+    if (gate == nullptr) return false;
+    {
+      std::lock_guard<std::mutex> lock(gate->mutex);
+      if (gate->releaseParked) return true;
+    }
+    return hookCalls.load() > 0 && !worker.plateJobLive(token);
+  });
+  bool parked = false;
+  if (MonitorGateBackend* gate = gatePtr.load()) {
+    std::lock_guard<std::mutex> lock(gate->mutex);
+    parked = gate->releaseParked;
+  }
+  checkS(cancelAccepted.load(), tag + ": the job accepts a cancel after its last solve, before the drop");
+  checkS(parked, tag + ": the lane releases the retained memory for a cancel seen under its lock");
+  checkS(!parked || worker.plateJobLive(token), tag + ": plateJobLive is true while the release runs");
+  if (MonitorGateBackend* gate = gatePtr.load()) {
+    std::lock_guard<std::mutex> lock(gate->mutex);
+    gate->releaseGo = true;
+    gate->cv.notify_all();
+  }
+  checkS(within(60, [&] { return !worker.busy(); }), tag + ": the worker goes idle");
+  const bool published = loop ? worker.takePlateLoopResult().has_value() : worker.takeCoupledResult().has_value();
+  checkS(!published, tag + ": the cancelled job publishes nothing");
+  checkS(!worker.plateJobLive(token), tag + ": the job is dropped after its release");
+  checkS(hookCalls.load() >= 2, tag + ": the lane went back after the cancel it saw under its lock");
+  if (MonitorGateBackend* gate = gatePtr.load()) {
+    std::lock_guard<std::mutex> lock(gate->mutex);
+    checkS(gate->releases == 1 && gate->cancelThrows == 0,
+           tag + ": one release, and no monitor call threw (releases=" + std::to_string(gate->releases) + ")");
+  }
+}
+
+// Ruling 12 for the new lanes: every progress callback and every monitor report of a coupled
+// solve-for (stage 1 on two threads: auxProps given) and of a loop reaches the calling thread.
+void checkCoupledAndLoopCallsOnCallingThread() {
+  const std::thread::id caller = std::this_thread::get_id();
+  for (const bool loop : {false, true}) {
+    const std::string tag = loop ? "ruling 12: loop" : "ruling 12: coupled";
+    auto backend = cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Cpu, 4);
+    std::mutex mutex;
+    std::size_t progressCalls = 0, progressElsewhere = 0, reports = 0, reportsElsewhere = 0;
+    backend->setSolveMonitor([&](const cryo::conduction::SolveIteration&) {
+      std::lock_guard<std::mutex> lock(mutex);
+      ++reports;
+      if (std::this_thread::get_id() != caller) ++reportsElsewhere;
+    });
+    const auto onProgress = [&](std::optional<double>, const std::string&) {
+      std::lock_guard<std::mutex> lock(mutex);
+      ++progressCalls;
+      if (std::this_thread::get_id() != caller) ++progressElsewhere;
+    };
+    const std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+    bool ok = false;
+    if (loop) {
+      const cryostudio::PlateLoopPrepResult prep = cryostudio::preparePlateLoopRun(*props, loopSpecE0());
+      ok = prep.ok && cryo::coupled::runPlateLoop(prep.spec, prep.tables, backend.get(), onProgress).ok;
+    } else {
+      const std::unique_ptr<cryo::PropsAPI> aux = cryo::makeCoolPropBackend();
+      cryo::coupled::CoupledPlateArgs args;
+      args.input = coupledSampleInput();
+      args.cycleSpec = cascadeSpec();
+      ok = cryo::coupled::runCoupledPlate(args, *props, backend.get(), onProgress, aux.get())
+               .solveForResult.has_value();
+    }
+    backend->setSolveMonitor({});
+    checkS(ok, tag + ": the run completes");
+    checkS(progressCalls > 0 && progressElsewhere == 0,
+           tag + ": every onProgress call is on the calling thread (" + std::to_string(progressElsewhere) +
+               " of " + std::to_string(progressCalls) + " elsewhere)");
+    checkS(reports > 0 && reportsElsewhere == 0,
+           tag + ": every monitor report is on the calling thread (" + std::to_string(reportsElsewhere) +
+               " of " + std::to_string(reports) + " elsewhere)");
+  }
+}
+#endif  // CRYO_HAVE_COOLPROP
 }  // namespace
 
 void checkWorkerDeviceSelection() {
@@ -1768,7 +3589,13 @@ void checkWorkerDeviceSelection() {
         "selecting CPU clears the previous GPU fallback for the next solve");
 }
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc > 1 && std::string(argv[1]) == "--gpu-cancel") {
+    // gpu::solver_thread_cancel: the worker's owned GPU backend cancelled mid-solve.
+    if (!checkOwnedBackendMidSolveCancel(true)) return 125;
+    (void)checkTransientMidStepCancel(true);  // E19 P8: the transient lane on the owned GPU
+    return failures == 0 ? 0 : 1;
+  }
   checkWorkerDeviceSelection();
   {
     auto input=sampleInput();
@@ -1843,6 +3670,40 @@ int main() {
   }
   checkPlatePublicationCancellation();
   checkOutOfMemoryRecovery();  // E19 no-cap (S5)
+  checkLegacyPrepCancel();     // E19 run window (P9)
+  // E19 run window (P4): mid-solve cancel and the measured solve progress of the plate-auto lane.
+  checkProgressCallsOnCallingThread();  // ruling 12
+  checkPlateMidSolveCancel();           // (a), (e)
+  checkCancelBetweenStages();           // (b), (e)
+  checkProgressNoteRule();              // lead ruling 49
+  checkSolveDroppedOnNoteChange();      // (e), lead ruling 49
+  checkAutoMatchesSync();               // (c)
+  checkCancelledPlaceholderNeverPublished();  // ruling 13
+  checkDestructorStopsSolve();          // (d)
+  checkUntokenedIgnoresOtherCancels();  // (f)
+  checkAdaptiveCancelPublishesNothing();  // ruling 19
+  (void)checkOwnedBackendMidSolveCancel(false);  // the worker's own backend (no injection)
+  checkLateCancelReleasesBeforeDrop();
+  // E19 run window, round 2 (P8): the transient lane.
+  (void)checkTransientMidStepCancel(false);  // (d)
+  checkTransientSeedCancel();                // (b), lane side; lead ruling 25
+  checkTransientBackstop();                  // the lane's SolveCancelled catch
+  checkDestructorStopsTransient();
+#ifdef CRYO_HAVE_COOLPROP
+  checkPrepBranchMidSolveCancel();      // the second try block of the lane
+  // E19 run window, round 2 (P7): the coupled and loop lanes.
+  checkCoupledAndLoopCallsOnCallingThread();  // ruling 12
+  checkLoopMidSolveCancel(false);       // (b), token
+  checkLoopMidSolveCancel(true);        // (b), sequence
+  checkLoopMatchesDirect();             // (c), loop
+  checkCoupledMidSolveCancel();         // (a), (c) coupled
+  checkCoupledNeverSaysDone();          // lead ruling 50
+  checkCoupledCancelBetweenStages();
+  checkDestructorStopsLane(true);
+  checkDestructorStopsLane(false);
+  checkLateCancelReleasesBeforeDropLane(true);
+  checkLateCancelReleasesBeforeDropLane(false);
+#endif
   cryostudio::SolverThread solver;
   check(!solver.busy(), "a new solver is idle");
 

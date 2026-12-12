@@ -101,6 +101,12 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cpu::thread_pool" COMMAND thread_pool_test)
   set_tests_properties("cpu::thread_pool" PROPERTIES LABELS "cpu" TIMEOUT 60)
 
+  # E19 run window: the solve-monitor contract (types, defaulted virtual, the default-width
+  # wrapper's forwarding); the engine report and cancel cases join it in later steps.
+  cryo_add_conduction_test(conduction_monitor_test tests/conduction_monitor_test.cpp)
+  add_test(NAME "cpu::conduction_monitor" COMMAND conduction_monitor_test)
+  set_tests_properties("cpu::conduction_monitor" PROPERTIES LABELS "cpu;determinism")
+
   cryo_add_conduction_test(conduction_workspace_test tests/conduction_workspace_test.cpp)
   add_test(NAME "cpu::conduction_workspace" COMMAND conduction_workspace_test)
   set_tests_properties("cpu::conduction_workspace" PROPERTIES LABELS "cpu")
@@ -225,6 +231,10 @@ if(CRYO_BUILD_TESTS)
     # no-longer-frozen pin, warm rerun byte identity, the CRYO_GPU_CHUNK dev grammar + REJECT
     # fuzz, and cross-process latch inheritance.
     cryo_add_gpu_test(gpu_cg_chunk_test "gpu::cg_chunk" tests/gpu_cg_chunk_test.cpp)
+    # E19 run window: the solve monitor on the GPU engine (set-up polls, iteration 0 and the
+    # chunk boundaries, byte neutrality, cancel at every point with reuse of the same backend,
+    # and the CPU fallback's reports).
+    cryo_add_gpu_test(gpu_cg_monitor_test "gpu::cg_monitor" tests/gpu_cg_monitor_test.cpp)
     # ~500k-cell slab, timestamped coarse chunks (two-tier fine prefix excluded), ≤ 2 ms/iter.
     cryo_add_gpu_test(gpu_cg_perf_test "gpu::cg_perf" tests/gpu_cg_perf_test.cpp)
     # Per-context dispatch coexistence (the in-app GPU enabler): a volk-driven "window" device

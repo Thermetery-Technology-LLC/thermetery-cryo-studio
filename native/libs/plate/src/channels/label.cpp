@@ -12,6 +12,7 @@
 #include <limits>
 #include <map>
 
+#include "cryo/conduction.hpp"  // SolveCancelled (E19 run window, P9)
 #include "faces.hpp"  // cryo::conduction CELL_SOLID / VOID_OUTSIDE / VOID_INTERNAL constants
 
 namespace cryo::plate {
@@ -75,7 +76,8 @@ static bool cellCenterInRegion(const VoxelGrid& grid, const cryo::PortRegion& r,
  */
 std::vector<uint8_t> classifyVoidsSealed(const VoxelGrid& grid, const cryo::PortRegion& inlet,
                                          const cryo::PortRegion& outlet,
-                                         std::optional<int64_t> plateTopLayer) {
+                                         std::optional<int64_t> plateTopLayer,
+                                         const std::function<bool()>& cancelled) {
   const int64_t nx = grid.nx;
   const int64_t ny = grid.ny;
   const int64_t nz = grid.nz;
@@ -88,7 +90,10 @@ std::vector<uint8_t> classifyVoidsSealed(const VoxelGrid& grid, const cryo::Port
   // Sealed cells are excluded from the outside flood fill entirely.
   std::vector<uint8_t> sealed(static_cast<size_t>(total), 0);
   const int64_t sealTop = plateTopLayer ? std::min<int64_t>(nz, *plateTopLayer) : nz;
+  // E19 run window (P9): cancel polls only in the serial loops (one per k-layer here and in the
+  // seed loop, one per 65,536 pops of the flood fill).
   for (int64_t k = 0; k < sealTop; k++) {
+    if (cancelled && cancelled()) throw cryo::conduction::SolveCancelled{};
     for (int64_t j = 0; j < ny; j++) {
       for (int64_t i = 0; i < nx; i++) {
         const int64_t idx = i + nx * j + nxny * k;
@@ -112,6 +117,7 @@ std::vector<uint8_t> classifyVoidsSealed(const VoxelGrid& grid, const cryo::Port
 
   // Seed from every domain-boundary void cell (same scan order as voxelize).
   for (int64_t k = 0; k < nz; k++) {
+    if (cancelled && cancelled()) throw cryo::conduction::SolveCancelled{};
     for (int64_t j = 0; j < ny; j++) {
       for (int64_t i = 0; i < nx; i++) {
         if (i == 0 || i == nx - 1 || j == 0 || j == ny - 1 || k == 0 || k == nz - 1) {
@@ -120,7 +126,9 @@ std::vector<uint8_t> classifyVoidsSealed(const VoxelGrid& grid, const cryo::Port
       }
     }
   }
+  std::uint64_t pops = 0;
   while (stack.size() > 0) {
+    if ((pops++ & 0xFFFFu) == 0 && cancelled && cancelled()) throw cryo::conduction::SolveCancelled{};
     const int64_t idx = stack.back();
     stack.pop_back();
     const int64_t i = idx % nx;

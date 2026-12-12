@@ -76,7 +76,15 @@ class CpuBackend final : public ConductionBackend {
     if (!pool_ || pool_->size() != requestedWidth)
       pool_ = std::make_unique<ThreadPool>(static_cast<int>(requestedWidth));
     lastWidth_.store(requestedWidth, std::memory_order_relaxed);
-    return solveAssembled(A, problem, *pool_, workspace_);
+    // E19 run window: the set-up poll (both residuals NaN), before the workspace is touched.
+    // It runs under solveMutex_, so the monitor must not call back into this backend.
+    if (monitor_) {
+      SolveIteration setup;
+      setup.maxIterations = problem.maxIterations;
+      setup.tolerance = problem.tolerance;
+      monitor_(setup);
+    }
+    return solveAssembled(A, problem, *pool_, workspace_, monitor_ ? &monitor_ : nullptr);
   }
   const char* kind() const override { return "cpu"; }
   std::string describe() const override {
@@ -106,6 +114,10 @@ class CpuBackend final : public ConductionBackend {
     workspace_ = CpuWorkspace{};
     asmCache_.clear();
   }
+  void setSolveMonitor(SolveMonitor monitor) override {
+    std::lock_guard<std::mutex> lock(solveMutex_);
+    monitor_ = std::move(monitor);
+  }
 
  private:
   std::string reason_;  ///< empty when CPU was the requested preference.
@@ -118,6 +130,7 @@ class CpuBackend final : public ConductionBackend {
   mutable std::mutex solveMutex_;
   AssemblyCache asmCache_;  ///< topology reuse across this backend's solves (byte-neutral).
   std::shared_ptr<adaptive::DiffusionExecutionBackend> adaptive_;
+  SolveMonitor monitor_;  ///< E19 run window; read by solve() under solveMutex_.
 };
 
 // A GPU still owns its normal device buffers and publication handle. The configured CPU
@@ -137,6 +150,7 @@ class DefaultThreadsBackend final : public ConductionBackend {
   void setHostHeadroom(std::optional<std::uint64_t> bytes) override { backend_->setHostHeadroom(bytes); }
   std::uint64_t retainedHostBytes() const override { return backend_->retainedHostBytes(); }
   void releaseRetained() override { backend_->releaseRetained(); }
+  void setSolveMonitor(SolveMonitor monitor) override { backend_->setSolveMonitor(std::move(monitor)); }
 
  private:
   std::unique_ptr<ConductionBackend> backend_;

@@ -165,7 +165,8 @@ if(CRYO_BUILD_TESTS)
       duct                    # E18/2D
       thin_features           # E18/2C
       cold_plate_generator    # E18/2A
-      host_memory_admission)  # E19 no-cap: the engine's host memory admission
+      host_memory_admission   # E19 no-cap: the engine's host memory admission
+      single_solve_note)      # E19 run window: which paths report kSingleSolveProgressNote
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()
@@ -432,4 +433,10 @@ if(CRYO_BUILD_TESTS)
                    -DPLATE_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src
                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/DeterminismGuard.cmake")
   set_tests_properties("plate::determinism_guard" PROPERTIES LABELS "determinism;plate")
+  # E19 run window: kSingleSolveProgressNote is reported at one call site only, on every path
+  # (plate::single_solve_note covers the paths with fixtures; this scan covers the rest).
+  add_test(NAME "plate::single_solve_note_pin"
+           COMMAND "${CMAKE_COMMAND}" -DSRC_ROOT=${CMAKE_SOURCE_DIR}/libs
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/single_solve_note_pin.cmake")
+  set_tests_properties("plate::single_solve_note_pin" PROPERTIES LABELS "plate")
 endif()

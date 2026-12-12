@@ -500,5 +500,118 @@ int main() {
     check(surface.surfaceSmoke && !surface.previewBenchmark, "surface smoke flag parses independently");
     check(benchmark.previewBenchmark && !benchmark.surfaceSmoke, "preview benchmark flag parses independently");
   }
+  // E19 run window (ruling 30): --plate-cancel-probe.
+  {
+    using Trigger = cryostudio::PlateCancelProbe::Trigger;
+    check(!parse({"cryostudio", "--run-plate"}).plateCancelProbe.has_value(),
+          "--plate-cancel-probe is absent by default");
+    const cryostudio::Options f =
+        parse({"cryostudio", "--open", "d.json", "--run-plate", "--plate-cancel-probe",
+               "fraction:0.3"});
+    check(f.parseError.empty() && f.plateCancelProbe &&
+              f.plateCancelProbe->trigger == Trigger::Fraction &&
+              f.plateCancelProbe->fraction == 0.3 && !f.plateCancelProbe->destroy &&
+              f.plateCancelProbe->text == "fraction:0.3",
+          "--plate-cancel-probe fraction:0.3 parsed");
+    const cryostudio::Options n =
+        parse({"cryostudio", "--run-plate", "--plate-cancel-probe", "note:voxelizing mesh"});
+    check(n.parseError.empty() && n.plateCancelProbe &&
+              n.plateCancelProbe->trigger == Trigger::Note &&
+              n.plateCancelProbe->note == "voxelizing mesh",
+          "--plate-cancel-probe note:<text> parsed");
+    const cryostudio::Options m =
+        parse({"cryostudio", "--run-plate", "--plate-cancel-probe", "ms:250,destroy"});
+    check(m.parseError.empty() && m.plateCancelProbe &&
+              m.plateCancelProbe->trigger == Trigger::Ms && m.plateCancelProbe->ms == 250 &&
+              m.plateCancelProbe->destroy && m.plateCancelProbe->text == "ms:250,destroy",
+          "--plate-cancel-probe ms:<n>,destroy parsed");
+    const cryostudio::Options two =
+        parse({"cryostudio", "--run-plate", "--plate-cancel-probe", "fraction:2"});
+    check(two.parseError.empty() && two.plateCancelProbe && two.plateCancelProbe->fraction == 2.0,
+          "--plate-cancel-probe accepts a fraction that can never be reached");
+    for (const char* bad : {"fraction:", "fraction:x", "fraction:-0.1", "fraction:nan",
+                            "note:", "note:,destroy", "ms:", "ms:-3", "ms:1.5", "seconds:2",
+                            "destroy", ",destroy"}) {
+      const cryostudio::Options o = parse({"cryostudio", "--run-plate", "--plate-cancel-probe", bad});
+      if (o.parseError.find("--plate-cancel-probe: expected") == std::string::npos) {
+        std::fprintf(stderr, "FAIL: --plate-cancel-probe accepted '%s' (parseError '%s')\n", bad,
+                     o.parseError.c_str());
+        ++failures;
+      }
+    }
+    check(parse({"cryostudio", "--run-plate", "--plate-cancel-probe"})
+                  .parseError.find("--plate-cancel-probe: expected") != std::string::npos,
+          "--plate-cancel-probe needs an operand");
+    check(parse({"cryostudio", "--run-plate", "--plate-cancel-probe", "--plate-async"})
+                  .parseError.find("--plate-cancel-probe: expected") != std::string::npos,
+          "--plate-cancel-probe rejects an operand that starts with --");
+    check(parse({"cryostudio", "--open", "d.json", "--plate-cancel-probe", "fraction:0.3"})
+                  .parseError == "--plate-cancel-probe requires --run-plate, --run-plate-loop or --run-transient",
+          "--plate-cancel-probe without --run-plate, --run-plate-loop or --run-transient is a usage error");
+    {
+      // E19 ruling 41: the transient lane's probe (a march).
+      const cryostudio::Options o = parse({"cryostudio", "--open", "d.json", "--plate-use-sample",
+                                           "--run-transient", "--transient-duration", "5",
+                                           "--transient-dtmax", "1", "--plate-cancel-probe", "fraction:0.3"});
+      check(o.parseError.empty() && o.runTransient && o.plateCancelProbe.has_value(),
+            "--plate-cancel-probe with --run-transient parses (the transient lane)");
+    }
+    check(parse({"cryostudio", "--open", "d.json", "--run-transient", "--plate-cancel-probe", "fraction:0.3",
+                 "--dump-transient-json", "t.json"})
+                  .parseError == "--plate-cancel-probe cannot be combined with --dump-transient-json",
+          "the transient probe refuses the transient dump");
+    check(parse({"cryostudio", "--open", "d.json", "--run-transient", "--run-plate-loop",
+                 "--plate-cancel-probe", "fraction:0.3"})
+                  .parseError == "--plate-cancel-probe cannot be combined with --run-transient",
+          "the probe takes one run: --run-transient beside --run-plate-loop is refused");
+    // Ruling 41: the probe also drives the loop lane and the coupled lane.
+    const cryostudio::Options loopProbe =
+        parse({"cryostudio", "--open", "d.json", "--run-plate-loop", "--plate-cancel-probe", "fraction:0.3"});
+    check(loopProbe.parseError.empty() && loopProbe.runPlateLoop && loopProbe.plateCancelProbe &&
+              loopProbe.plateCancelProbe->fraction == 0.3,
+          "--plate-cancel-probe with --run-plate-loop parses (the loop lane)");
+    const cryostudio::Options coupledProbe =
+        parse({"cryostudio", "--open", "d.json", "--run-plate", "--plate-coupled", "--plate-solve-for",
+               "die:85", "--plate-cancel-probe", "ms:250"});
+    check(coupledProbe.parseError.empty() && coupledProbe.plateCoupled && coupledProbe.plateCancelProbe &&
+              coupledProbe.plateCancelProbe->trigger == Trigger::Ms,
+          "--plate-cancel-probe with --run-plate --plate-coupled parses (the coupled lane)");
+    check(parse({"cryostudio", "--open", "d.json", "--run-plate-loop", "--plate-cancel-probe", "fraction:0.3",
+                 "--dump-plate-loop-json", "l.json"})
+                  .parseError == "--plate-cancel-probe cannot be combined with --dump-plate-loop-json",
+          "the loop probe refuses the loop dump");
+    check(parse({"cryostudio", "--open", "d.json", "--run-plate-loop", "--plate-cancel-probe", "fraction:0.3",
+                 "--apply-loop-to-evaporator"})
+                  .parseError == "--plate-cancel-probe cannot be combined with --apply-loop-to-evaporator",
+          "the loop probe refuses --apply-loop-to-evaporator");
+    const std::vector<std::vector<std::string>> probeConflicts = {
+        {"--plate-async"}, {"--dump-plate-json", "p.json"},
+        {"--dump-plate-loop-json", "l.json"}, {"--export-dir", "out"},
+        {"--run-transient"},
+        // Every command selectHeadlessCommand picks before the plate run (it would run instead).
+        {"--dump-transient-json", "t.json"}, {"--list-plate-devices"}, {"--ws-smoke"},
+        {"--surface-smoke"}, {"--plate-preview-benchmark"}, {"--dump-field", "f.json"},
+        {"--dump-3d", "s.json"}, {"--solve-async"}, {"--save-roundtrip", "a.json", "b.json"},
+        {"--check-transient-goldens"}, {"--gen-transient-goldens"}, {"--check-slhx-validation"},
+        {"--check-coolant-table", "in.json", "out.json"}};
+    for (const std::vector<std::string>& extra : probeConflicts) {
+      std::vector<std::string> args = {"cryostudio", "--open", "d.json", "--run-plate",
+                                       "--plate-cancel-probe", "fraction:0.3"};
+      args.insert(args.end(), extra.begin(), extra.end());
+      std::vector<char*> argv;
+      for (std::string& a : args) argv.push_back(a.data());
+      const cryostudio::Options o =
+          cryostudio::parseArgs(static_cast<int>(argv.size()), argv.data());
+      const std::string flag =
+          extra.front() == "--gen-transient-goldens" ? "--check-transient-goldens" : extra.front();
+      const std::string want = "--plate-cancel-probe cannot be combined with " + flag;
+      if (o.parseError != want) {
+        std::fprintf(stderr, "FAIL: %s beside --plate-cancel-probe: got '%s'\n",
+                     extra.front().c_str(), o.parseError.c_str());
+        ++failures;
+      }
+    }
+  }
+
   return failures == 0 ? 0 : 1;
 }

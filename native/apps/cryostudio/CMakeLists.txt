@@ -50,6 +50,7 @@ add_executable(cryostudio
   submission_fingerprint.cpp
   run_fingerprint.cpp
   run_history_session.cpp
+  run_progress.cpp   # E19 run window: the measured fraction of a conduction solve
   transient_cli.cpp
   transient_pool_context.cpp
   slhx_check_cli.cpp
@@ -66,6 +67,8 @@ add_executable(cryostudio
   ui/top_bar.cpp
   ui/export_menu_model.cpp
   ui/status_bar.cpp
+  ui/run_window_model.cpp   # E19 run window: texts, bar rules, tracker (ImGui-free)
+  ui/run_window.cpp         # E19 run window: the ImGui modal
   ui/results_view.cpp
   ui/run_history_panel.cpp
   ui/run_history_panel_model.cpp
@@ -163,7 +166,7 @@ set_source_files_properties(build_info.cpp PROPERTIES COMPILE_DEFINITIONS
 
 # Win32 native file dialogs (IFileOpenDialog / IFileSaveDialog) need the COM + shell libraries.
 if(WIN32)
-  target_link_libraries(cryostudio PRIVATE ole32 uuid shell32)
+  target_link_libraries(cryostudio PRIVATE ole32 uuid shell32 winmm)  # winmm: --plate-cancel-probe's 1 ms timer
 endif()
 target_include_directories(cryostudio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 # The generated font_data.cpp lives in the binary dir but includes the source-dir font_data.hpp.
@@ -785,6 +788,32 @@ if(CRYO_BUILD_TESTS)
            COMMAND cryostudio_window_view_transition_test)
   set_tests_properties("cryostudio::window_view_transition" PROPERTIES LABELS "cpu;app")
 
+  # E19 run window (P5): the model's texts, bar rules and tracker (ImGui-free; needs only the
+  # SolveProgress struct of run_progress.hpp, whose header pulls cryo/conduction.hpp via cryo_plate),
+  # then the ImGui adapter in a headless context.
+  add_executable(cryostudio_run_window_model_test
+    tests/run_window_model_test.cpp
+    ui/run_window_model.cpp)
+  target_include_directories(cryostudio_run_window_model_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/app/include")  # EngineJobToken (header-only)
+  target_link_libraries(cryostudio_run_window_model_test PRIVATE cryo_plate)
+  cryo_target_warnings(cryostudio_run_window_model_test)
+  cryo_fp_strict(cryostudio_run_window_model_test)
+  add_test(NAME "cryostudio::run_window_model" COMMAND cryostudio_run_window_model_test)
+  set_tests_properties("cryostudio::run_window_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_run_window_test
+    tests/run_window_test.cpp
+    ui/run_window.cpp
+    ui/run_window_model.cpp)
+  target_include_directories(cryostudio_run_window_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/app/include")  # EngineJobToken (header-only)
+  target_link_libraries(cryostudio_run_window_test PRIVATE cryo_plate imgui)
+  cryo_target_warnings(cryostudio_run_window_test)
+  cryo_fp_strict(cryostudio_run_window_test)
+  add_test(NAME "cryostudio::run_window" COMMAND cryostudio_run_window_test)
+  set_tests_properties("cryostudio::run_window" PROPERTIES LABELS "cpu;app")
+
   add_executable(cryostudio_window_frame_renderer_test
     tests/window_frame_renderer_test.cpp)
   target_include_directories(cryostudio_window_frame_renderer_test PRIVATE
@@ -942,6 +971,20 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::plate_cli_json" COMMAND cryostudio_plate_cli_json_test)
   set_tests_properties("cryostudio::plate_cli_json" PROPERTIES LABELS "cpu;app")
 
+  # E19 run window (round 2, P9): a cancel predicate inside a Uniform plate preparation; never
+  # true, the canonical result dump is byte-identical; true at a poll, simulatePlate throws.
+  add_executable(cryostudio_prep_cancel_test
+    tests/prep_cancel_test.cpp
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_prep_cancel_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_prep_cancel_test PRIVATE cryo_plate)
+  cryo_target_warnings(cryostudio_prep_cancel_test)
+  cryo_fp_strict(cryostudio_prep_cancel_test)
+  add_test(NAME "cryostudio::prep_cancel" COMMAND cryostudio_prep_cancel_test)
+  set_tests_properties("cryostudio::prep_cancel" PROPERTIES LABELS "cpu;app")
+
   # E17 1C.1: the export stamp — FNV vectors, the submission envelope hash, MeshEncoding, mesh
   # descriptors, the compiled build identity (build_info.cpp carries the two definitions), the
   # engineStamp/ResultProvenance member-count pin and knownEngineVersions. cryo_plate brings the
@@ -994,6 +1037,18 @@ if(CRYO_BUILD_TESTS)
            COMMAND cryostudio_controls_panel_wiring_test
                    "${CMAKE_CURRENT_SOURCE_DIR}/ui/platelab/controls_panel.cpp")
   set_tests_properties("cryostudio::controls_panel_wiring" PROPERTIES LABELS "cpu;app")
+
+  # E19 run window (P3): the pure fraction and tracker of a conduction solve's reports. ImGui-free;
+  # the test solves a small plate on the CPU backend for the real residual history.
+  add_executable(cryostudio_run_progress_test
+    tests/run_progress_test.cpp
+    run_progress.cpp)
+  target_include_directories(cryostudio_run_progress_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_run_progress_test PRIVATE cryo_plate cryo_test_support)
+  cryo_target_warnings(cryostudio_run_progress_test)
+  cryo_fp_strict(cryostudio_run_progress_test)
+  add_test(NAME "cryostudio::run_progress" COMMAND cryostudio_run_progress_test)
+  set_tests_properties("cryostudio::run_progress" PROPERTIES LABELS "cpu;app")
 
   # E18 2E.2 (spec 2E test 4): the current-state fingerprint equals the ledger fingerprint of the
   # beginPlateRun token on three fixtures, moves with the inputs it covers, and agrees with
@@ -1155,9 +1210,28 @@ if(CRYO_BUILD_TESTS)
                    -DPLATE_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/ui/platelab
                    -P "${CMAKE_SOURCE_DIR}/libs/plate/cmake/DeterminismGuard.cmake")
   set_tests_properties("cryostudio::determinism_guard" PROPERTIES LABELS "determinism;app")
+  # E19 run window: no ProgressBar in the app reads a clock or draws ImGui's cycling bar (a
+  # negative fraction); every bar shows a measured fraction (tests/progress_bar_guard.cmake).
+  add_test(NAME "cryostudio::progress_bar_guard"
+           COMMAND "${CMAKE_COMMAND}" -DAPP_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/progress_bar_guard.cmake")
+  set_tests_properties("cryostudio::progress_bar_guard" PROPERTIES LABELS "app")
+  # E19 run window, rulings 26 and 42(a): the Workshop's and the Builder canvas's Delete/Backspace
+  # are gated by the same value as Ctrl+N/O/Z/Y while a run is tracked (a text pin:
+  # tests/workshop_delete_gate.cmake).
+  add_test(NAME "cryostudio::workshop_delete_gate"
+           COMMAND "${CMAKE_COMMAND}" -DAPP_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/workshop_delete_gate.cmake")
+  set_tests_properties("cryostudio::workshop_delete_gate" PROPERTIES LABELS "app")
+  # E19 run window, ruling 42(b): the status bar's engine segment is fed the run window's
+  # "Cancelling…" while a cancelled run stops (a text pin: tests/status_bar_engine_feed.cmake).
+  add_test(NAME "cryostudio::status_bar_engine_feed"
+           COMMAND "${CMAKE_COMMAND}" -DAPP_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/status_bar_engine_feed.cmake")
+  set_tests_properties("cryostudio::status_bar_engine_feed" PROPERTIES LABELS "app")
 
   if(CRYO_BUILD_COOLPROP)
-    add_executable(cryostudio_e16_defaults_test tests/e16_defaults_test.cpp solver_thread.cpp crash_handler.cpp transient_pool_context.cpp)
+    add_executable(cryostudio_e16_defaults_test tests/e16_defaults_test.cpp solver_thread.cpp run_progress.cpp crash_handler.cpp transient_pool_context.cpp)
     target_include_directories(cryostudio_e16_defaults_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")
     target_link_libraries(cryostudio_e16_defaults_test PRIVATE cryo_plate cryo_app cryo_props cryo_coupled)
     target_compile_definitions(cryostudio_e16_defaults_test PRIVATE CRYO_HAVE_COOLPROP)
@@ -1176,7 +1250,7 @@ if(CRYO_BUILD_TESTS)
     # presenter (loop_panel_model needs cryo_coolant and cryo_core's private src headers).
     # E18 2F.6: loop_panel_model's presentEvaporatorApplyStatus reuses presentPlateApplyStatus,
     # so the results presenter (with the plate_panel_model it reads its bath title from) links too.
-    add_executable(cryostudio_coolant_preview_test tests/coolant_preview_test.cpp solver_thread.cpp
+    add_executable(cryostudio_coolant_preview_test tests/coolant_preview_test.cpp solver_thread.cpp run_progress.cpp
       crash_handler.cpp transient_pool_context.cpp ui/platelab/loop_panel_model.cpp
       ui/platelab/number_field_model.cpp
       ui/platelab/plate_lab_view_model.cpp ui/platelab/results_panel_model.cpp
@@ -1195,15 +1269,18 @@ if(CRYO_BUILD_TESTS)
   add_executable(cryostudio_solver_thread_test
     tests/solver_thread_test.cpp
     solver_thread.cpp
+    run_progress.cpp              # E19 run window: the worker's SolveTracker
     crash_handler.cpp             # solver_thread.cpp publishes crash-report breadcrumbs
-    transient_pool_context.cpp)  # E9/β: the worker's dynamic-pool run-context builder
+    transient_pool_context.cpp   # E9/β: the worker's dynamic-pool run-context builder
+    plate_cli_json.cpp)          # E19 run window (P7): the canonical dumps the lanes are compared by
   # TEMPORARY WP-B link stub — deleted at the WP-A merge (solver_thread.cpp's loop mailbox
   # references cryo::coupled::runPlateLoop, which has no definition until WP-A lands).
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_loop_stub.cpp")
     target_sources(cryostudio_solver_thread_test PRIVATE plate_loop_stub.cpp)
   endif()
   target_include_directories(cryostudio_solver_thread_test PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")  # bath_fluids.hpp (prepareBathRun)
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src"  # bath_fluids.hpp (prepareBathRun)
+    "${CMAKE_SOURCE_DIR}/libs/core/src")  # json_adapters.hpp and the loop writers (plate_cli_json.cpp)
   # E18 2F.5: cryo_coolant for the CoolProp-free preview route (previewCoolantWithoutProps).
   target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_plate cryo_app cryo_coolant)
   if(CRYO_BUILD_COOLPROP)
@@ -1215,6 +1292,11 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_solver_thread_test)
   add_test(NAME "cryostudio::solver_thread" COMMAND cryostudio_solver_thread_test)
   set_tests_properties("cryostudio::solver_thread" PROPERTIES LABELS "cpu;app")
+  # E19 run window: the worker's own GPU backend (makeConductionBackend(Gpu), no injection)
+  # cancelled mid-solve stops at a chunk boundary with no CPU fallback, releases, and the next
+  # job equals a fresh backend's bytes. Exit 125 = no Vulkan device (SKIPPED).
+  add_test(NAME "gpu::solver_thread_cancel" COMMAND cryostudio_solver_thread_test --gpu-cancel)
+  set_tests_properties("gpu::solver_thread_cancel" PROPERTIES LABELS "gpu;app" SKIP_RETURN_CODE 125)
 
   add_test(NAME "cryostudio::credits" COMMAND cryostudio --credits)
 
@@ -1610,6 +1692,111 @@ if(CRYO_BUILD_TESTS)
     SKIP_REGULAR_EXPRESSION "plate_gpu_fallback_skip: SKIPPED-NO-GPU"
     ENVIRONMENT "CRYO_HOST_MEMORY_BYTES=268435456")
 
+  # E19 run window (lead ruling 30): the headless cancel probe of --run-plate. The die-region
+  # fixture at 0.25 mm (written by plate_cancel_probe.cmake) goes to the worker's own backend as a
+  # tokened plate-auto job; at 30 % of its solve the probe cancels it and requires the stop
+  # (plateJobLive false) with nothing published, and requires that the job did not go on solving
+  # after the cancel (at most one progress update after the request). No time is asserted. The
+  # GPU case cancels at 1 % (after the first fine chunks), so chunks are left for a job that
+  # ignored the cancel to report. The no-trigger case asks
+  # for a fraction that can never be reached: the job finishes and the probe exits 1. The GPU
+  # case runs the same on the GPU (six chunk boundaries at this size) and SKIPs without a usable
+  # device or after a CPU fallback (exit 125, mapped to the skip regex by the script). The
+  # fallback case forces that fallback with a 768 MiB budget (it admits the CPU run and leaves
+  # less than the GPU path needs, as in gpu::plate_gpu_fallback_skip) and requires the stop and
+  # then exit 125. E0 (manual coolant temperature, channels off), so registered outside
+  # CRYO_BUILD_COOLPROP.
+  foreach(_probe "cpu;cryostudio::plate_cancel_probe;fraction:0.3;stopped"
+                 "cpu;cryostudio::plate_cancel_probe_no_trigger;fraction:2;finished"
+                 "gpu;gpu::plate_cancel_probe;fraction:0.01;stopped"
+                 "gpu;gpu::plate_cancel_probe_fallback;fraction:0.3;fallback")
+    list(GET _probe 0 _probe_backend)
+    list(GET _probe 1 _probe_name)
+    list(GET _probe 2 _probe_trigger)
+    list(GET _probe 3 _probe_expect)
+    string(REPLACE "::" "_" _probe_dir "${_probe_name}")
+    add_test(NAME "${_probe_name}"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-die-region.design.json"
+                     "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/${_probe_dir}"
+                     "-DVOXEL=0.00025"
+                     "-DTRIGGER=${_probe_trigger}"
+                     "-DEXPECT=${_probe_expect}"
+                     "-DBACKEND=${_probe_backend}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_cancel_probe.cmake")
+    if(_probe_expect STREQUAL "fallback")
+      set_tests_properties("${_probe_name}" PROPERTIES
+        LABELS "gpu;app"
+        SKIP_REGULAR_EXPRESSION "plate_cancel_probe: SKIPPED-NO-GPU"
+        ENVIRONMENT "CRYO_HOST_MEMORY_BYTES=805306368")
+    elseif(_probe_backend STREQUAL "gpu")
+      set_tests_properties("${_probe_name}" PROPERTIES
+        LABELS "gpu;app"
+        SKIP_RETURN_CODE 125
+        SKIP_REGULAR_EXPRESSION "plate_cancel_probe: SKIPPED-NO-GPU")
+    else()
+      set_tests_properties("${_probe_name}" PROPERTIES LABELS "cpu;app;plate")
+    endif()
+  endforeach()
+
+  # E19 run window (lead ruling 41): the cancel probe on the transient lane (--run-transient, the
+  # transient_cli march: the sample plate, 5 s in 1 s steps). The march goes to the worker's own
+  # backend as the window submits it, and the probe cancels it with requestTransientCancel. A
+  # cancelled march publishes its completed steps, so the probe requires "published=1
+  # cancelled=1 steps=K". fraction:0.3 fires inside the seed's solve (K is 0: the set-up shape);
+  # the _step case gives the copy a power step at t = 0, so every step solve works, and fires on
+  # the note of step 1: the march is stopped in a later step and keeps at least the seed and step
+  # 1 (K is 2 to 5 of the march's 6 rows). No time is asserted. The gpu:: case SKIPs without a usable device or after a CPU
+  # fallback. E0 (manual coolant temperature, channels off), so registered outside
+  # CRYO_BUILD_COOLPROP.
+  foreach(_probe "cpu|cryostudio::plate_cancel_probe_transient|fraction:0.3||"
+                 "gpu|gpu::plate_cancel_probe_transient|fraction:0.3||"
+                 "cpu|cryostudio::plate_cancel_probe_transient_step|note:t = 1 s|1|[2-5]")
+    string(REPLACE "|" ";" _probe "${_probe}")
+    list(GET _probe 0 _probe_backend)
+    list(GET _probe 1 _probe_name)
+    list(GET _probe 2 _probe_trigger)
+    list(GET _probe 3 _probe_step_profile)
+    list(GET _probe 4 _probe_steps)
+    string(REPLACE "::" "_" _probe_dir "${_probe_name}")
+    add_test(NAME "${_probe_name}"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-e9-transient-gpu.design.json"
+                     "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/${_probe_dir}"
+                     "-DRUN=transient"
+                     "-DNOTE=marching transient"
+                     "-DTRIGGER=${_probe_trigger}"
+                     "-DSTEP_PROFILE=${_probe_step_profile}"
+                     "-DSTEPS=${_probe_steps}"
+                     "-DEXPECT=stopped"
+                     "-DBACKEND=${_probe_backend}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_cancel_probe.cmake")
+    if(_probe_backend STREQUAL "gpu")
+      set_tests_properties("${_probe_name}" PROPERTIES
+        LABELS "gpu;app"
+        SKIP_RETURN_CODE 125
+        SKIP_REGULAR_EXPRESSION "plate_cancel_probe: SKIPPED-NO-GPU")
+    else()
+      set_tests_properties("${_probe_name}" PROPERTIES LABELS "cpu;app;plate")
+    endif()
+  endforeach()
+  # A trigger on the last step's note: the march completes before the cancel can stop it, so
+  # the probe fails it (exit 1: published uncancelled, or finished before the cancel). At 0.5 mm
+  # the march's end outlasts the probe's poll, so the first form is the one seen here.
+  add_test(NAME "cryostudio::plate_cancel_probe_transient_late"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-e9-transient-gpu.design.json"
+                   "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/cryostudio_plate_cancel_probe_transient_late"
+                   "-DVOXEL=0.0005"
+                   "-DRUN=transient"
+                   "-DTRIGGER=note:t = 5 s"
+                   "-DEXPECT=late"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_cancel_probe.cmake")
+  set_tests_properties("cryostudio::plate_cancel_probe_transient_late" PROPERTIES LABELS "cpu;app;plate")
+
   # E19 no-cap (ruling 18): the same for --run-transient. 768 MiB admits the march of this design
   # (on the GB10 the smallest admitted budget measured 611992576 bytes: the grid, its 48 B per cell
   # and the default 512 MiB keyframe budget) and leaves less than the GPU path's need (the GPU ran
@@ -1843,6 +2030,53 @@ if(CRYO_BUILD_TESTS)
         SKIP_REGULAR_EXPRESSION "plate_gpu_fallback_skip: SKIPPED-NO-GPU"
         ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR};CRYO_HOST_MEMORY_BYTES=268435456")
     endif()
+
+    # E19 run window (lead ruling 41): the cancel probe on the loop lane (--run-plate-loop, the
+    # series E0 loop at 0.5 mm) and on the coupled lane (--run-plate --plate-solve-for on the
+    # demo2 cascade, as plate_e2e_cycle_power runs it, at 0.5 mm). Each run goes to the worker's
+    # own backend as the window submits it; the trigger fires inside a station or probe solve
+    # and the probe requires the stop with nothing published (plate_cancel_probe.cmake, RUN).
+    # No time is asserted. The gpu:: cases SKIP without a usable device or after a CPU fallback.
+    # NOTE is a stage note only that lane reports (a loop station; the coupled module's cycle
+    # search), so a probe that sent the run to another lane fails.
+    set(_loop_fixture "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e13-loop-series-e0.design.json")
+    set(_coupled_fixture "${CRYO_VALIDATION_DIR}/designs/demo2-cascade.json")
+    set(_coupled_note "finding the refrigeration cycle")
+    foreach(_probe "cpu|cryostudio::plate_cancel_probe_loop|loop|${_loop_fixture}|station b1s1"
+                   "gpu|gpu::plate_cancel_probe_loop|loop|${_loop_fixture}|station b1s1"
+                   "cpu|cryostudio::plate_cancel_probe_coupled|coupled|${_coupled_fixture}|${_coupled_note}"
+                   "gpu|gpu::plate_cancel_probe_coupled|coupled|${_coupled_fixture}|${_coupled_note}")
+      string(REPLACE "|" ";" _probe "${_probe}")
+      list(GET _probe 0 _probe_backend)
+      list(GET _probe 1 _probe_name)
+      list(GET _probe 2 _probe_run)
+      list(GET _probe 3 _probe_fixture)
+      list(GET _probe 4 _probe_note)
+      string(REPLACE "::" "_" _probe_dir "${_probe_name}")
+      add_test(NAME "${_probe_name}"
+               COMMAND "${CMAKE_COMMAND}"
+                       "-DEXE=$<TARGET_FILE:cryostudio>"
+                       "-DFIXTURE=${_probe_fixture}"
+                       "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/${_probe_dir}"
+                       "-DVOXEL=0.0005"
+                       "-DRUN=${_probe_run}"
+                       "-DNOTE=${_probe_note}"
+                       "-DTRIGGER=fraction:0.3"
+                       "-DEXPECT=stopped"
+                       "-DBACKEND=${_probe_backend}"
+                       -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_cancel_probe.cmake")
+      if(_probe_backend STREQUAL "gpu")
+        set_tests_properties("${_probe_name}" PROPERTIES
+          LABELS "gpu;app;coolprop"
+          SKIP_RETURN_CODE 125
+          SKIP_REGULAR_EXPRESSION "plate_cancel_probe: SKIPPED-NO-GPU"
+          ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+      else()
+        set_tests_properties("${_probe_name}" PROPERTIES
+          LABELS "cpu;app;coolprop"
+          ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+      endif()
+    endforeach()
 
     # E15/M1 (D-E15-16): the secondary-loop CLI gate — the MEG-30 % setpoint-sink fixture through
     # the store path with the loop's own fluid, thread byte-replay 1 vs 4 and the dump shape

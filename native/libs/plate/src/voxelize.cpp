@@ -23,12 +23,14 @@
 #include "cryo/plate/voxelize.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <utility>
 #include <vector>
 
+#include "cryo/conduction.hpp"  // cryo::conduction::SolveCancelled (E19 run window, P9)
 #include "parallel.hpp"  // cryo::conduction::BlockedFor (deterministic fixed partition)
 
 namespace cryo::plate {
@@ -125,7 +127,8 @@ VoxelGridEstimate voxelGridEstimate(const std::array<double, 3>& extents, double
 // ---------------------------------------------------------------------------
 RasterizeStats rasterizeMeshInto(std::vector<uint8_t>& solid, const cryo::TriangleMesh& mesh,
                                  double ox, double oy, double oz, int64_t nx, int64_t ny,
-                                 int64_t nz, double dx) {
+                                 int64_t nz, double dx,
+                                 const std::function<bool()>& cancelled) {
   const Bounds bounds = meshBounds(mesh.positions);
   const double* min = bounds.min;
   const double* max = bounds.max;
@@ -135,6 +138,9 @@ RasterizeStats rasterizeMeshInto(std::vector<uint8_t>& solid, const cryo::Triang
   // --- bucket triangles into the XY grid by XY bbox ---------------------------
   std::vector<std::vector<int64_t>> buckets(static_cast<size_t>(nx * ny));
   for (int64_t t = 0; t < triCount; t++) {
+    // E19 run window (P9): a cancel poll every 4096 triangles. Serial code on the calling
+    // thread, before the column pass, so the throw unwinds only locals.
+    if ((t & 4095) == 0 && cancelled && cancelled()) throw cryo::conduction::SolveCancelled{};
     const int64_t b = t * 9;
     const double px0 = static_cast<double>(positions[b]);
     const double px3 = static_cast<double>(positions[b + 3]);
@@ -179,6 +185,13 @@ RasterizeStats rasterizeMeshInto(std::vector<uint8_t>& solid, const cryo::Triang
   cryo::conduction::BlockedFor columns(static_cast<std::size_t>(nxny), kColumnGrain);
   std::vector<int64_t> blockSolid(columns.blocks(), 0);
   std::vector<int64_t> blockParity(columns.blocks(), 0);
+  // E19 run window (P9): block 0 runs on the calling thread (ThreadPool::parallelFor runs it
+  // inline), so only block 0 calls `cancelled`, once per 1024 of its columns. A true answer
+  // sets `stop`; every block reads it before each column and leaves its loop. Nothing throws
+  // inside the body: a throw from block 0 would skip the pool's join. The throw comes after
+  // columns.run returns. Without a predicate `polls` is false and the loop is the old one.
+  const bool polls = static_cast<bool>(cancelled);
+  std::atomic<bool> stop{false};
   columns.run([&](std::size_t block, std::size_t colLo, std::size_t colHi) {
     /**
      * Collect SIGNED z crossings of the +z ray through (px,py) against bucket
@@ -293,6 +306,16 @@ RasterizeStats rasterizeMeshInto(std::vector<uint8_t>& solid, const cryo::Triang
     int64_t ci = static_cast<int64_t>(colLo) % nx;
     int64_t cj = static_cast<int64_t>(colLo) / nx;
     for (std::size_t col = colLo; col < colHi; col++) {
+      if (polls) {
+        if (block == 0) {
+          if (((col - colLo) & 1023u) == 0 && cancelled()) {
+            stop.store(true, std::memory_order_relaxed);
+            break;
+          }
+        } else if (stop.load(std::memory_order_relaxed)) {
+          break;
+        }
+      }
       const int64_t i = ci, j = cj;
       if (++ci == nx) {  // advance BEFORE the empty-bucket skip below
         ci = 0;
@@ -332,6 +355,7 @@ RasterizeStats rasterizeMeshInto(std::vector<uint8_t>& solid, const cryo::Triang
     blockSolid[block] = localSolid;
     blockParity[block] = localParity;
   });
+  if (stop.load(std::memory_order_relaxed)) throw cryo::conduction::SolveCancelled{};
   for (std::size_t b = 0; b < columns.blocks(); b++) {  // ascending block order
     solidCount += blockSolid[b];
     parityColumns += blockParity[b];
@@ -342,7 +366,8 @@ RasterizeStats rasterizeMeshInto(std::vector<uint8_t>& solid, const cryo::Triang
 
 VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
                          std::optional<int64_t> maxTotalCells,
-                         std::optional<int64_t> maxSolidCells) {
+                         std::optional<int64_t> maxSolidCells,
+                         const std::function<bool()>& cancelled) {
   std::vector<cryo::SimWarning> warnings;
   if (!std::isfinite(voxelSize) || voxelSize <= 0) {
     VoxelizeOutcome out;
@@ -420,7 +445,8 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
   // bbox min, shape from voxelGridEstimate, both caps above and below) — a pure extraction, so the
   // mask, solidCount and parityColumns below are bit-for-bit what the inline loop produced.
   std::vector<uint8_t> solid(static_cast<size_t>(total), 0);
-  const RasterizeStats stats = rasterizeMeshInto(solid, mesh, ox, oy, oz, nx, ny, nz, dx);
+  const RasterizeStats stats =
+      rasterizeMeshInto(solid, mesh, ox, oy, oz, nx, ny, nz, dx, cancelled);
   const int64_t solidCount = stats.solidCount;
   const int64_t parityColumns = stats.parityColumns;
   if (parityColumns > 0) {

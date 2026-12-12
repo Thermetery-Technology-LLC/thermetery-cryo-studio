@@ -74,7 +74,7 @@ cryo::PlateSimResult simulatePlateForward(
   // boundary faces → E0 uniform-h Robin → heat loads) moved VERBATIM to simulate_prep.hpp
   // (preparePlate) so transient.cpp shares it. The bindings below keep every remaining call
   // site textually unchanged — the forward path is byte-identical (plate goldens gate it).
-  PreparedPlate prep = preparePlate(input, table, progress, thinFeatureCache);
+  PreparedPlate prep = preparePlate(input, table, progress, thinFeatureCache, {}, cancelled);
   if (prep.refusal.has_value()) return std::move(*prep.refusal);
   std::vector<SimWarning> warnings = std::move(prep.warnings);
 
@@ -202,7 +202,7 @@ cryo::PlateSimResult simulatePlateForward(
     }
     // E8/α: an active slab on the bath base rides ihsEngineVersion (review engine MAJOR-1).
     stampIhsProvenance(result);
-    progress(100, "done");
+    progress(100, kDoneProgressNote);
     return result;
   }
 
@@ -271,7 +271,7 @@ cryo::PlateSimResult simulatePlateForward(
                       std::isfinite(outcome.sol.residual) ? outcome.sol.residual : 0.0, outcome.sol.ok}};
       result.provenance = prov;
     }
-    progress(100, "done");
+    progress(100, kDoneProgressNote);
     return result;
   }
 
@@ -359,7 +359,7 @@ cryo::PlateSimResult simulatePlateForward(
               // returns through THIS site, so the readout must ride it too. Empty ⇒ nullptr ⇒
               // absent, so the byte freeze is untouched.
               placements);
-          progress(100, "done");
+          progress(100, kDoneProgressNote);
           result.channels = outcome.channels;
           result.provenance = outcome.provenance;
           if (channelTec) result.tecStages = std::move(outcome.tecStages);
@@ -427,7 +427,7 @@ cryo::PlateSimResult simulatePlateForward(
               input.channels->inletTemperature,
               nullptr, &prep.bodyTracks,  // E14/M0 (D-E13-21 breakage 3) — empty ⇒ no block.
               placements);  // E14 INTEGRATION — see the single-phase site above.
-          progress(100, "done");
+          progress(100, kDoneProgressNote);
           result.channels = outcome.channels;
           result.provenance = outcome.provenance;
           stampIhsProvenance(result);  // E8/α: slab on a coupled base rides ihsEngineVersion
@@ -480,7 +480,7 @@ cryo::PlateSimResult simulatePlateForward(
                            // E14/M0 (D-E13-21 breakage 3) — empty bodyTracks ⇒ no block.
                            &prep.bodyTracks,
                            placements);  // E14 INTEGRATION — see the single-phase site above.
-        progress(100, "done");
+        progress(100, kDoneProgressNote);
         result.channels = outcome.channels;
         result.provenance = outcome.provenance;
         stampIhsProvenance(result);  // E8/α: slab on the E1 coupled base rides ihsEngineVersion
@@ -522,7 +522,7 @@ cryo::PlateSimResult simulatePlateForward(
     // power for the energy balance / Rjc / totalPower (the load loop accumulated Q_die).
     appliedPower = outcome.appliedPower;
   } else {
-    progress(30, "solving conduction (CG)");
+    progress(30, kSingleSolveProgressNote);
     cc::ConductionProblem problem;
     problem.nx = grid.nx;
     problem.ny = grid.ny;
@@ -596,7 +596,7 @@ cryo::PlateSimResult simulatePlateForward(
   } else {
     stampIhsProvenance(result);  // TEC-on-E0: the TEC block keeps engineVersion, IHS rides the sub-field
   }
-  progress(100, "done");
+  progress(100, kDoneProgressNote);
   return result;
 }
 

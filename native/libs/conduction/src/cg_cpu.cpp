@@ -250,7 +250,8 @@ int64_t firstBadNeighborEntry(const int32_t* nbTable, int64_t n) {
 }
 
 ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProblem& problem,
-                                  ThreadPool& pool, CpuWorkspace& workspace) {
+                                  ThreadPool& pool, CpuWorkspace& workspace,
+                                  const SolveMonitor* monitor) {
   // Precondition (assemble() contract): a non-early-out system always carries its topology
   // arrays. Self-check instead of a blind deref — mirrors the GPU engine's entry guard.
   if (!A.active || !A.nbTable) {
@@ -345,7 +346,21 @@ ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProb
 
   double relRes = std::sqrt(dotReduce(pool, r.data(), r.data(), n)) / bNorm;
   const double rel0 = relRes;
+  // E19 run window: the monitor reads copies of scalars the loop already holds, on this thread,
+  // after every parallel pass of the iteration has joined. Nothing it does flows back into the
+  // iteration; a SolveCancelled it throws leaves through here with no result.
+  const bool reporting = monitor != nullptr && static_cast<bool>(*monitor);
+  auto report = [&](int64_t iteration, double residual) {
+    SolveIteration state;
+    state.iteration = iteration;
+    state.maxIterations = maxIterations;
+    state.initialResidual = rel0;
+    state.residual = residual;
+    state.tolerance = tolerance;
+    (*monitor)(state);
+  };
   sol.residualHistory.push_back(relRes);
+  if (reporting) report(0, relRes);
   if (relRes <= tolerance) return finish(true, 0, relRes, std::string());
 
   // z = r/diag ; p = z
@@ -387,6 +402,7 @@ ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProb
                                                     q.data(), diag, alpha, n);
     relRes = std::sqrt(dots.rr) / bNorm;
     sol.residualHistory.push_back(relRes);
+    if (reporting) report(it, relRes);
     if (relRes <= tolerance) return finish(true, it, relRes, std::string());
     const double rzNew = dots.rz;
     const double beta = rzNew / rz;
@@ -396,7 +412,6 @@ ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProb
   }
 
   const double relResExp = relRes;
-  (void)rel0;  // rel0 tracked for parity with the TS progress path (not part of the gate here)
   return finish(false, it, relResExp,
                 "CG did not converge in " + std::to_string(maxIterations) +
                     " iterations (relative residual " + std::to_string(relResExp) + ", target " +
@@ -404,16 +419,16 @@ ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProb
 }
 
 ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProblem& problem,
-                                  ThreadPool& pool) {
+                                  ThreadPool& pool, const SolveMonitor* monitor) {
   CpuWorkspace workspace;
-  return solveAssembled(A, problem, pool, workspace);
+  return solveAssembled(A, problem, pool, workspace, monitor);
 }
 
 ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProblem& problem,
-                                  int threadCount) {
+                                  int threadCount, const SolveMonitor* monitor) {
   ThreadPool pool(static_cast<int>(resolveCpuThreadCount(threadCount, A.n)));
   CpuWorkspace workspace;
-  return solveAssembled(A, problem, pool, workspace);
+  return solveAssembled(A, problem, pool, workspace, monitor);
 }
 
 }  // namespace cryo::conduction

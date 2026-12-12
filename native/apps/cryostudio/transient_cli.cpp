@@ -2,6 +2,7 @@
 // transient_cli.cpp — E9/α headless transient march (see transient_cli.hpp).
 // ============================================================================================
 #include "transient_cli.hpp"
+#include "plate_e2e_cli.hpp"  // runTransientCancelProbe (E19 run window, ruling 41)
 
 #include <algorithm>
 #include <array>
@@ -842,6 +843,16 @@ int runTransientCommand(const Options& opts) {
   // preset identity still hits TRANSIENT_MATERIAL_INCAPABLE inside buildMarchContext.
   tin.plate.material = cryo::app::materialWithPresetThermalMass(tin.plate.material);
   tin.profiles = lowerTransientProfiles(app.plate.transientProfiles);
+
+  // E19 run window (lead ruling 41): the cancel probe replaces the marches below. The worker
+  // prepares the march's tables itself, as for the window, which submits the same input, the
+  // compiled cycle for a dynamic pool, and the authored coolant (window_app.cpp).
+  if (opts.plateCancelProbe.has_value()) {
+    std::optional<cryo::SystemSpec> probeCycleSpec;
+    if (spec.pool.posture == cryo::plate::PoolPosture::Dynamic) probeCycleSpec = app.transientCycleSpec();
+    return runTransientCancelProbe(opts, std::move(tin), std::move(spec), std::move(probeCycleSpec),
+                                   app.plate.channels.fluid);
+  }
 
   // Optional GPU backend for the CPU-vs-GPU tolerance comparison (skip-not-fail when absent).
   std::unique_ptr<cryo::conduction::ConductionBackend> gpuBackend;

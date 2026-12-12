@@ -28,8 +28,8 @@
 //      border, nodes filled partMiniMapColor, mask rgba(11,15,20,0.72) outside the viewport
 //      rect, drag -> miniMapDrag)
 //
-// Keys (when the canvas item is hovered or active): Delete/Backspace -> deleteKey; Escape ->
-// escapeKey. Wheel over the canvas -> wheelZoom at the cursor.
+// Keys (when the canvas item is hovered or active): Delete/Backspace -> deleteKey, except while
+// documentKeysBlocked; Escape -> escapeKey. Wheel over the canvas -> wheelZoom at the cursor.
 #pragma once
 
 #include "cryo/app/app_state.hpp"
@@ -38,6 +38,8 @@
 namespace cryostudio::ui {
 
 /// Draw the canvas pane into the CURRENT child region (caller wraps in a child window).
-void drawBuilderCanvas(cryo::app::AppState& app, BuilderUiState& ui);
+/// documentKeysBlocked (E19 run window): Delete and Backspace change nothing while it is set; the
+/// shell passes the value that gates Ctrl+N/O/Z/Y (a run is tracked).
+void drawBuilderCanvas(cryo::app::AppState& app, BuilderUiState& ui, bool documentKeysBlocked);
 
 }  // namespace cryostudio::ui

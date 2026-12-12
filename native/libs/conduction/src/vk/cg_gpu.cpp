@@ -11,8 +11,11 @@
 // boundary by the deterministic two-tier schedule (fine while < 50 iterations executed, coarse
 // after; a pure function of executed-iteration count + the CRYO_GPU_CHUNK construction latch,
 // never of device data). The only device→host traffic between chunks is the 8-byte SCAL[rr]
-// readback that feeds the chunk-boundary convergence test. α/β/rz/pq live and die on the
-// device. CRYO_GPU_CHUNK=uniform latches the pre-R3 single-K=50 schedule (rollback reference).
+// readback that feeds the chunk-boundary convergence test — and, only while a solve monitor is
+// installed (E19 run window), the same 8 bytes read after each fine sub-submission of a coarse
+// chunk, which go to the monitor alone (no exit test, no residualHistory entry). α/β/rz/pq live
+// and die on the device. CRYO_GPU_CHUNK=uniform latches the pre-R3 single-K=50 schedule
+// (rollback reference; it records no fine CB, so a monitored solve is not split there).
 //
 // Sequencing (CG_KERNELS.md "Per-iteration sequencing", incl. the rz-rotation subtlety).
 // PRECOND-APPLY is mode-dependent, fixed at recording (see recordPrecondApply):
@@ -615,6 +618,14 @@ ConductionSolution GpuBackend::solve(const ConductionProblem& problem, int threa
   guardMissed_ = false;
   AssembledSystem A = asmCache_.assemble(problem);
   if (A.earlyOut) return A.solution;
+  // E19 run window: the set-up poll (both residuals NaN). A SolveCancelled from the monitor,
+  // here or inside solveOnDevice(), leaves this function as it is: no CPU fallback, no field.
+  if (monitor_) {
+    SolveIteration setup;
+    setup.maxIterations = problem.maxIterations;
+    setup.tolerance = problem.tolerance;
+    monitor_(setup);
+  }
 
   ConductionSolution sol;
   std::string reason;
@@ -633,7 +644,7 @@ ConductionSolution GpuBackend::solve(const ConductionProblem& problem, int threa
     mgHierarchyTag_.reset();
     mgHierarchyTagN_ = 0;
   }
-  return solveAssembled(A, problem, threadCount);
+  return solveAssembled(A, problem, threadCount, monitor_ ? &monitor_ : nullptr);
 }
 
 bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem& problem,
@@ -710,6 +721,15 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
   // Rebuilt only when the assembly topology (or n) moves; a coupled ladder's ~100 same-topology
   // solves reuse everything and re-upload only x0/diag/b/SCAL below.
   if (!ensureArena(A, problem, reason)) return false;
+  // E19 run window: the set-up poll once the arena is ready, before the staging writes. No
+  // command buffer is pending; a throw here leaves arenaFreshlyBuilt_ as ensureArena() set it,
+  // so the next solve still submits the full init.
+  if (monitor_) {
+    SolveIteration ready;
+    ready.maxIterations = maxIterations;
+    ready.tolerance = tolerance;
+    monitor_(ready);
+  }
   const DeviceArena& ar = arena_;
   // ARENA facts, not solve facts: the recorded preconditioner's dispatch shape and the achieved
   // multigrid hierarchy belong to the arena, so they are republished after every ensureArena()
@@ -812,7 +832,20 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
     return rr;
   };
   double relRes = std::sqrt(readRr()) / bNorm;
+  const double rel0 = relRes;
+  // E19 run window: reports read copies of the host scalars at a point with no submission
+  // pending; nothing they do reaches the device or the chunk schedule.
+  auto report = [&](int64_t iteration, double residual) {
+    SolveIteration state;
+    state.iteration = iteration;
+    state.maxIterations = maxIterations;
+    state.initialResidual = rel0;
+    state.residual = residual;
+    state.tolerance = tolerance;
+    monitor_(state);
+  };
   sol.residualHistory.push_back(relRes);
+  if (monitor_) report(0, relRes);
   if (relRes <= tolerance) {
     // Converged at the initial guess (CPU parity: finish(true, 0, relRes)). X still holds x0.
     finish(A.x0.data(), true, 0, relRes, std::string());
@@ -831,13 +864,57 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
   // condition), any of which can now legitimately fire up to 40 iterations earlier (the
   // cg_gpu.hpp header enumerates the three ways). No device data feeds the chunk choice; the
   // convergence EXIT below is unchanged (the deterministic rr readback).
+  //
+  // E19 run window (lead ruling 39): with a monitor installed and the fine CB recorded (two-tier
+  // latch, non-zero prefix), a COARSE chunk is submitted as kChunkIterations / fineK_
+  // submissions of the fine CB — the same iterations in the same order, since a fine chunk is
+  // bit-equivalent to fineK_ iterations of a coarse one (the copy-out and the timestamps touch
+  // no solver buffer). After each sub-submission but the last the monitor gets a report of the
+  // fine CB's own rr copy-out and may throw SolveCancelled (the fence has been waited, so the
+  // device is idle). A sub-boundary runs NO exit test and pushes nothing to residualHistory;
+  // stats_ counts the coarse chunk once. After the last sub-submission the code below runs as
+  // for one coarse submission. The split is a pure function of (monitor installed, the
+  // construction latch): no clock and no device data decides it, and without a monitor the
+  // loop submits exactly what it always did.
+  const bool splitCoarse = monitor_ && useTwoTier_ && finePrefix_ > 0;
+  // One chunk-CB submission, its two timestamps summed into `ms` (`timed` drops to false when
+  // a query readback fails, which skips this chunk's chunkMs entry as before).
+  auto submitChunk = [&](VkCommandBuffer cb, double& ms, bool& timed) {
+    const VkResult r = ctx.submitAndWait(cb);
+    if (r != VK_SUCCESS) return r;
+    ++chunkSubmits_;
+    if (useTimestamps) {
+      uint64_t ts[2] = {0, 0};
+      if (ctx_->fn().vkGetQueryPoolResults(ctx_->device(), ctx_->queryPool(), 0, 2, sizeof(ts), ts,
+                                           sizeof(uint64_t),
+                                           VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) ==
+          VK_SUCCESS) {
+        ms += static_cast<double>(ts[1] - ts[0]) *
+              static_cast<double>(ctx.timestampPeriodNs()) * 1e-6;
+      } else {
+        timed = false;
+      }
+    }
+    return r;
+  };
   int64_t it = 0;
   bool converged = false;
   bool nonFinite = false;
   while (it < maxIterations) {
     const bool fine = useTwoTier_ && it < finePrefix_;
     const int64_t k = fine ? fineK_ : kChunkIterations;
-    vr = ctx.submitAndWait(fine ? ar.chunkFineCb : ar.chunkCb);
+    double ms = 0.0;
+    bool timed = useTimestamps;
+    if (!fine && splitCoarse) {
+      const int64_t subs = kChunkIterations / fineK_;
+      vr = VK_SUCCESS;
+      for (int64_t s = 1; s <= subs && vr == VK_SUCCESS; ++s) {
+        vr = submitChunk(ar.chunkFineCb, ms, timed);
+        if (vr == VK_SUCCESS && s < subs) report(it + s * fineK_, std::sqrt(readRr()) / bNorm);
+      }
+    } else {
+      vr = submitChunk(fine ? ar.chunkFineCb : ar.chunkCb, ms, timed);
+    }
     if (vr != VK_SUCCESS) {
       reason = "chunk submit failed (VkResult " + std::to_string(static_cast<int>(vr)) + ")";
       return false;
@@ -845,17 +922,10 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
     it += k;
     stats_.chunks++;
     stats_.chunkIters.push_back(k);
-    if (useTimestamps) {
-      uint64_t ts[2] = {0, 0};
-        if (ctx_->fn().vkGetQueryPoolResults(ctx_->device(), ctx_->queryPool(), 0, 2, sizeof(ts), ts,
-                                sizeof(uint64_t),
-                                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS) {
-        stats_.chunkMs.push_back(static_cast<double>(ts[1] - ts[0]) *
-                                 static_cast<double>(ctx.timestampPeriodNs()) * 1e-6);
-      }
-    }
+    if (timed) stats_.chunkMs.push_back(ms);
     relRes = std::sqrt(readRr()) / bNorm;
     sol.residualHistory.push_back(relRes);
+    if (monitor_) report(it, relRes);
     if (!std::isfinite(relRes)) {  // SPD breakdown guard tripped into non-finite territory
       nonFinite = true;
       break;

@@ -526,7 +526,7 @@ void paintMiniMap(ImDrawList* dl, ImVec2 rectMin, ImVec2 rectSize, const ca::Gra
 
 }  // namespace
 
-void drawBuilderCanvas(cryo::app::AppState& app, BuilderUiState& ui) {
+void drawBuilderCanvas(cryo::app::AppState& app, BuilderUiState& ui, bool documentKeysBlocked) {
   ImVec2 avail = ImGui::GetContentRegionAvail();
   avail.x = std::max(1.0f, avail.x);
   avail.y = std::max(1.0f, avail.y);
@@ -632,7 +632,9 @@ void drawBuilderCanvas(cryo::app::AppState& app, BuilderUiState& ui) {
     ca::wheelZoom(ui.canvas, localMouse, static_cast<double>(io.MouseWheel));
   }
   if (canvasHovered || ui.canvas.drag != ca::DragKind::None) {
-    if (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace)) {
+    // E19 (lead ruling 42a): no delete while a run is tracked, as in the Workshop.
+    if (!documentKeysBlocked &&
+        (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace))) {
       ca::deleteKey(ui.canvas, app);
     }
     if (ImGui::IsKeyPressed(ImGuiKey_Escape)) ca::escapeKey(ui.canvas);

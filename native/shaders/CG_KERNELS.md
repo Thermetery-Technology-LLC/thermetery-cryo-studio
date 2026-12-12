@@ -22,6 +22,13 @@ Twenty-one f64 compute kernels implementing preconditioned CG on the voxel-condu
    The schedule is a pure function of (executed-iteration count, the CRYO_GPU_CHUNK
    construction latch) — it reads no device data, so the purity claim above is unchanged.
    `CRYO_GPU_CHUNK=uniform` latches the original single-K=50 schedule.)*
+   *(Amended E19 run window, lead ruling 39: while a solve monitor is installed, and the fine command buffer
+   exists, each coarse chunk is submitted as `50 / K_{fine}` submissions of the fine command buffer
+   — the same iterations in the same order — and its `rr` copy-out is also read after each
+   sub-submission but the last. That readback goes to the monitor only: no convergence test
+   runs there and nothing is recorded, so the boundary set, the iterate sequence and the purity
+   claim above are unchanged; the split depends only on whether a monitor is installed and on
+   the latch.)*
 4. Command buffers are pre-recorded per chunk shape and resubmitted (no per-iteration CPU
    decisions inside a chunk). *(R3: two chunk shapes exist per arena — one coarse, one fine —
    each recorded once and resubmitted unchanged; the invariant binds both.)*

@@ -20,9 +20,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -31,6 +34,7 @@
 #include <unistd.h>
 #endif
 
+#include "cryo/conduction.hpp"  // SolveCancelled (E19 run window, P9)
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/voxelize.hpp"
 #include "golden.hpp"
@@ -523,22 +527,116 @@ std::vector<uint8_t> runWideTwoMeshRig(cryo::plate::RasterizeStats& stats) {
   return mask;
 }
 
+/// E19 run window (P9): a cancel predicate that counts its calls, records every call made off
+/// the thread that built it, and answers true on call `trueAt` (0: never).
+struct CountingCancel {
+  std::thread::id owner{std::this_thread::get_id()};
+  int64_t calls{0};
+  int64_t foreign{0};
+  int64_t trueAt{0};
+  std::function<bool()> predicate() {
+    return [this] {
+      ++calls;
+      if (std::this_thread::get_id() != owner) ++foreign;
+      return trueAt > 0 && calls >= trueAt;
+    };
+  }
+};
+
+/// runWideTwoMeshRig with `cancelled` passed to both rasterizations.
+std::vector<uint8_t> runWideTwoMeshRigPolled(cryo::plate::RasterizeStats& stats,
+                                             const std::function<bool()>& cancelled) {
+  const cryo::TriangleMesh bar = cryo::plate::makeBoxMesh({0, 0, 0}, {0.13, 0.13, 0.005});
+  const cryo::TriangleMesh box = cryo::plate::makeBoxMesh({0.134, 0, 0}, {0.138, 0.004, 0.004});
+  std::vector<uint8_t> mask(static_cast<size_t>(kWideNx * kWideNy * kWideNz), 0);
+  const cryo::plate::RasterizeStats a = cryo::plate::rasterizeMeshInto(
+      mask, bar, 0.0, 0.0, 0.0, kWideNx, kWideNy, kWideNz, kWideDx, cancelled);
+  const cryo::plate::RasterizeStats b = cryo::plate::rasterizeMeshInto(
+      mask, box, 0.0, 0.0, 0.0, kWideNx, kWideNy, kWideNz, kWideDx, cancelled);
+  stats.solidCount = a.solidCount + b.solidCount;
+  stats.parityColumns = a.parityColumns + b.parityColumns;
+  return mask;
+}
+
+void writePayload(std::ofstream& f, const cryo::plate::RasterizeStats& stats,
+                  const std::vector<uint8_t>& mask) {
+  f.write(reinterpret_cast<const char*>(&stats.solidCount), sizeof(stats.solidCount));
+  f.write(reinterpret_cast<const char*>(&stats.parityColumns), sizeof(stats.parityColumns));
+  f.write(reinterpret_cast<const char*>(mask.data()), static_cast<std::streamsize>(mask.size()));
+}
+
 /// Child leg: run the wide rig, write `<out>` = solidCount + parityColumns + the raw mask, and
 /// `<out>.meta` = the latched width and the block count the column pass actually used.
+/// E19 run window (P9): also `<out>.pred`, the same payload with a never-true counting
+/// predicate, and in the meta the predicate's calls, its calls off this thread, the calls the
+/// partition predicts (one bucket poll per mesh of 12 triangles, one per 1024 columns of block
+/// 0), and a cancel of the bar at its first column poll (poll 2): whether SolveCancelled came
+/// out and the polls made (on every attempt), the most solid cells one attempt wrote before
+/// every block stopped, and in how many of the 8 attempts no worker finished its block.
 int runThreadReplayChild(const std::string& outPath) {
   cryo::plate::RasterizeStats stats;
   const std::vector<uint8_t> mask = runWideTwoMeshRig(stats);
   std::ofstream f(outPath, std::ios::binary);
-  f.write(reinterpret_cast<const char*>(&stats.solidCount), sizeof(stats.solidCount));
-  f.write(reinterpret_cast<const char*>(&stats.parityColumns), sizeof(stats.parityColumns));
-  f.write(reinterpret_cast<const char*>(mask.data()), static_cast<std::streamsize>(mask.size()));
+  writePayload(f, stats, mask);
   const bool ok = f.good();
   f.close();
+
+  CountingCancel never;
+  cryo::plate::RasterizeStats predStats;
+  const std::vector<uint8_t> predMask = runWideTwoMeshRigPolled(predStats, never.predicate());
+  std::ofstream fp(outPath + ".pred", std::ios::binary);
+  writePayload(fp, predStats, predMask);
+  const bool okPred = fp.good();
+  fp.close();
+
+  // The cancel leg runs kCancelAttempts times (fresh predicate, fresh mask). Whether the three
+  // pool workers see `stop` before they finish their blocks depends on the scheduler: block 0
+  // runs inline right after the epoch notify, and a dispatcher descheduled there lets the
+  // workers finish, so ONE attempt can write a worker's whole quarter of the bar (about 21,100
+  // cells) on a correct engine (seen once under a ctest -j 6 battery: 63,350). The throw, the
+  // poll count and the calling thread are required on EVERY attempt. The cell bound counts the
+  // attempts in which no worker finished its quarter (under 84,500 / 8 solid cells), and the
+  // parent requires at least half of them. A throw out of block 0 that never sets `stop` (the
+  // P9 mutant M1) lets every worker that started run its whole block: on 200 attempts it wrote
+  // 0 cells twice and 21,100 or more 198 times, so it cannot reach half.
+  constexpr int kCancelAttempts = 8;
+  const cryo::TriangleMesh bar = cryo::plate::makeBoxMesh({0, 0, 0}, {0.13, 0.13, 0.005});
+  int thrown = 1;
+  int64_t cancelPolls = 2;
+  int64_t cancelForeign = 0;
+  long long cancelSolidMax = -1;
+  int cancelUnder = 0;
+  for (int attempt = 0; attempt < kCancelAttempts; attempt++) {
+    CountingCancel stopAtColumns;
+    stopAtColumns.trueAt = 2;
+    std::vector<uint8_t> cancelMask(static_cast<size_t>(kWideNx * kWideNy * kWideNz), 0);
+    bool thisThrown = false;
+    try {
+      (void)cryo::plate::rasterizeMeshInto(cancelMask, bar, 0.0, 0.0, 0.0, kWideNx, kWideNy,
+                                           kWideNz, kWideDx, stopAtColumns.predicate());
+    } catch (const cryo::conduction::SolveCancelled&) {
+      thisThrown = true;
+    }
+    if (!thisThrown) thrown = 0;
+    if (stopAtColumns.calls != 2) cancelPolls = stopAtColumns.calls;
+    cancelForeign += stopAtColumns.foreign;
+    const long long solid =
+        static_cast<long long>(std::count(cancelMask.begin(), cancelMask.end(), uint8_t{1}));
+    if (cancelSolidMax < 0 || solid > cancelSolidMax) cancelSolidMax = solid;
+    if (solid < 84'500 / 8) ++cancelUnder;
+  }
+
   const cryo::conduction::BlockedFor probe(static_cast<std::size_t>(kWideNx * kWideNy), 1u << 14);
+  const long long block0 = static_cast<long long>(probe.end(0) - probe.begin(0));
+  const long long expectedPolls = 2 * (1 + (block0 + 1023) / 1024);
   std::ofstream m(outPath + ".meta");
-  m << "width=" << cryo::conduction::hostParallelWidth() << " blocks=" << probe.blocks() << "\n";
+  m << "width=" << cryo::conduction::hostParallelWidth() << " blocks=" << probe.blocks()
+    << " polls=" << never.calls << " expected=" << expectedPolls << " foreign=" << never.foreign
+    << " cancelThrown=" << thrown << " cancelPolls=" << cancelPolls
+    << " cancelForeign=" << cancelForeign << " cancelSolidMax=" << cancelSolidMax
+    << " cancelUnder=" << cancelUnder << " cancelAttempts=" << kCancelAttempts << "\n";
   m.close();
-  return ok && m.good() ? 0 : 1;
+  return ok && okPred && m.good() ? 0 : 1;
 }
 
 std::string ownExePath(const char* argv0) {
@@ -636,6 +734,30 @@ void runThreadReplayAssert(const char* argv0) {
             "native: the wide rig actually partitions at width 4 (the replay is not vacuous)",
             "blocks=" + std::to_string(blocks));
     }
+    // E19 run window (P9), tests (a) and (b) at this width.
+    const auto metaValue = [&metaStr](const char* key) -> long long {
+      const std::size_t p = metaStr.find(std::string(" ") + key + "=");
+      return p == std::string::npos ? -1 : std::atoll(metaStr.c_str() + p + std::strlen(key) + 2);
+    };
+    const std::string at = std::string(" at CRYO_HOST_THREADS=") + widths[i];
+    check(readAll(out + ".pred") == readAll(out) && !readAll(out).empty(),
+          "P9 (a): a never-true cancel predicate leaves the mask and the counts byte-identical" + at);
+    check(metaValue("polls") == metaValue("expected") && metaValue("polls") > 0,
+          "P9 (b): the predicate is polled once per 4096 triangles and once per 1024 columns of "
+          "block 0" + at, "meta: " + metaStr);
+    check(metaValue("foreign") == 0 && metaValue("cancelForeign") == 0,
+          "P9 (b): every poll is on the calling thread" + at, "meta: " + metaStr);
+    check(metaValue("cancelThrown") == 1 && metaValue("cancelPolls") == 2,
+          "P9 (c): a true answer at the first column poll throws SolveCancelled after the pass, "
+          "with no further poll" + at, "meta: " + metaStr);
+    if (i == 1)
+      check(metaValue("cancelAttempts") > 0 &&
+                2 * metaValue("cancelUnder") >= metaValue("cancelAttempts"),
+            "P9 (c): after a cancel in the column pass the other blocks stop too (in at least "
+            "half of the attempts no worker finished its quarter of the bar's 84,500 cells)" + at,
+            "meta: " + metaStr);
+    std::remove((out + ".pred").c_str());
+
     std::vector<char> got = readAll(out);
     check(!got.empty(), std::string("native: replay payload at width ") + widths[i] + " non-empty");
     if (i == 0)
@@ -647,6 +769,124 @@ void runThreadReplayAssert(const char* argv0) {
     std::remove(out.c_str());
     std::remove((out + ".meta").c_str());
   }
+}
+
+// -------------------------------------------------------------------------------------------
+// E19 run window (P9): the cancel predicate of voxelize. A finely tessellated copy of a box
+// (generated here, not a fixture): every face of the 50 x 50 x 10 mm box is cut into
+// kTessN x kTessN quads, each two triangles wound like makeBoxMesh's, 12·kTessN² triangles in all.
+// At 0.5 mm the grid is 100 x 100 x 20; its 10,000 columns stay under the column grain, so the
+// pass is one block (the calling thread) at any width and the poll count is exact:
+// ceil(triangles / 4096) bucket polls + ceil(10,000 / 1024) column polls.
+// -------------------------------------------------------------------------------------------
+constexpr int kTessN = 96;
+constexpr double kTessDx = 5e-4;
+
+void tessellatedQuad(std::vector<float>& out, const cryo::plate::V3& a, const cryo::plate::V3& b,
+                     const cryo::plate::V3& d) {
+  const auto at = [&](int iu, int iv) {
+    const double u = static_cast<double>(iu) / kTessN;
+    const double v = static_cast<double>(iv) / kTessN;
+    cryo::plate::V3 p{};
+    for (int c = 0; c < 3; c++) p[c] = a[c] + u * (b[c] - a[c]) + v * (d[c] - a[c]);
+    return p;
+  };
+  const auto push = [&out](const cryo::plate::V3& p) {
+    for (int c = 0; c < 3; c++) out.push_back(static_cast<float>(p[c]));
+  };
+  for (int iv = 0; iv < kTessN; iv++)
+    for (int iu = 0; iu < kTessN; iu++) {
+      const cryo::plate::V3 p0 = at(iu, iv), p1 = at(iu + 1, iv), p2 = at(iu + 1, iv + 1),
+                            p3 = at(iu, iv + 1);
+      push(p0); push(p1); push(p2);  // the sample's quad(): (a, b, c), (a, c, d)
+      push(p0); push(p2); push(p3);
+    }
+}
+
+cryo::TriangleMesh tessellatedBox(const cryo::plate::V3& lo, const cryo::plate::V3& hi) {
+  const double x0 = lo[0], y0 = lo[1], z0 = lo[2], x1 = hi[0], y1 = hi[1], z1 = hi[2];
+  std::vector<float> t;
+  // makeBoxMesh's quads (a, b, c, d) with c = b + d - a: each face is spanned by a->b and a->d.
+  tessellatedQuad(t, {x0, y0, z0}, {x0, y1, z0}, {x1, y0, z0});  // -z
+  tessellatedQuad(t, {x0, y0, z1}, {x1, y0, z1}, {x0, y1, z1});  // +z
+  tessellatedQuad(t, {x0, y0, z0}, {x1, y0, z0}, {x0, y0, z1});  // -y
+  tessellatedQuad(t, {x0, y1, z0}, {x0, y1, z1}, {x1, y1, z0});  // +y
+  tessellatedQuad(t, {x0, y0, z0}, {x0, y0, z1}, {x0, y1, z0});  // -x
+  tessellatedQuad(t, {x1, y0, z0}, {x1, y1, z0}, {x1, y0, z1});  // +x
+  return {std::move(t)};
+}
+
+void runCancelPredicateAssert() {
+  const cryo::TriangleMesh mesh = tessellatedBox({0, 0, 0}, {0.05, 0.05, 0.01});
+  const int64_t triangles = static_cast<int64_t>(mesh.positions.size()) / 9;
+  check(triangles == 12LL * kTessN * kTessN, "P9: the tessellated box has 12·N² triangles",
+        "triangles=" + std::to_string(triangles));
+  const cryo::plate::VoxelizeOutcome plain = cryo::plate::voxelize(mesh, kTessDx);
+  check(plain.ok && plain.grid.nx == 100 && plain.grid.ny == 100 && plain.grid.nz == 20,
+        "P9: the tessellated box voxelizes to 100 x 100 x 20");
+  const cryo::plate::VoxelizeOutcome box =
+      cryo::plate::voxelize(cryo::plate::makeBoxMesh({0, 0, 0}, {0.05, 0.05, 0.01}), kTessDx);
+  check(plain.ok && box.ok && plain.grid.solid == box.grid.solid &&
+            plain.solidCount == box.solidCount && plain.warnings.empty(),
+        "P9: the tessellated box fills exactly the cells of the 12-triangle box (it is watertight)");
+  const int64_t columns = static_cast<int64_t>(plain.grid.nx) * plain.grid.ny;
+  const cryo::conduction::BlockedFor partition(static_cast<std::size_t>(columns), 1u << 14);
+  check(partition.blocks() == 1, "P9: the 10,000 columns run as one block at any width");
+  const int64_t bucketPolls = (triangles + 4095) / 4096;
+  const int64_t expected = bucketPolls + (columns + 1023) / 1024;
+
+  // (a) and (b): never true. Same bytes, and the exact poll count, all on this thread.
+  CountingCancel never;
+  const cryo::plate::VoxelizeOutcome polled =
+      cryo::plate::voxelize(mesh, kTessDx, std::nullopt, std::nullopt, never.predicate());
+  check(sameGrid(plain, polled) && polled.warnings.size() == plain.warnings.size(),
+        "P9 (a): voxelize with a never-true predicate gives the same grid and counts");
+  std::printf("[p9] tessellated box: %lld triangles, %lld bucket polls, %lld polls in all "
+              "(expected %lld), %lld off the calling thread\n",
+              static_cast<long long>(triangles), static_cast<long long>(bucketPolls),
+              static_cast<long long>(never.calls), static_cast<long long>(expected),
+              static_cast<long long>(never.foreign));
+  check(never.calls == expected,
+        "P9 (b): voxelize polls once per 4096 triangles and once per 1024 columns",
+        "polls=" + std::to_string(never.calls) + " expected=" + std::to_string(expected));
+  check(never.foreign == 0, "P9 (b): every poll is on the calling thread");
+
+  // (c): a true answer at poll j throws SolveCancelled, and poll j is the last one made. The
+  // first, a middle and the last bucket poll; the first, a middle and the last column poll.
+  for (const int64_t j : {int64_t{1}, bucketPolls / 2, bucketPolls, bucketPolls + 1,
+                          bucketPolls + 5, expected}) {
+    CountingCancel stopAt;
+    stopAt.trueAt = j;
+    bool thrown = false;
+    try {
+      (void)cryo::plate::voxelize(mesh, kTessDx, std::nullopt, std::nullopt, stopAt.predicate());
+    } catch (const cryo::conduction::SolveCancelled&) {
+      thrown = true;
+    }
+    const std::string where = j <= bucketPolls ? "bucket pass" : "column pass";
+    check(thrown && stopAt.calls == j,
+          "P9 (c): a true answer at poll " + std::to_string(j) + " (" + where +
+              ") throws SolveCancelled and polls no more",
+          "thrown=" + std::to_string(thrown) + " polls=" + std::to_string(stopAt.calls));
+  }
+}
+
+/// E19 run window (P9): every module fixture (the sample plate included) voxelizes to the same
+/// bytes with a never-true predicate, which is polled at least once.
+void runPredicateFixtureCase(const std::string& caseId) {
+  const nlohmann::json j = loadModuleCase("voxelize", caseId);
+  const nlohmann::json& inputs = j.at("inputs");
+  const double voxelSize = inputs.at("voxelSize").get<double>();
+  const cryo::TriangleMesh mesh = buildMesh(inputs);
+  const cryo::plate::VoxelizeOutcome a =
+      cryo::plate::voxelize(mesh, voxelSize, kWebMaxTotalCells, kWebMaxSolidCells);
+  CountingCancel never;
+  const cryo::plate::VoxelizeOutcome b = cryo::plate::voxelize(
+      mesh, voxelSize, kWebMaxTotalCells, kWebMaxSolidCells, never.predicate());
+  check(sameGrid(a, b) && a.warnings.size() == b.warnings.size(),
+        caseId + ": P9 (a) a never-true cancel predicate changes no byte");
+  check(!a.ok || never.calls > 0, caseId + ": P9 the predicate is polled",
+        "polls=" + std::to_string(never.calls));
 }
 
 }  // namespace
@@ -676,6 +916,10 @@ int main(int argc, char** argv) {
     runSamplePlateThroughHelperAssert();                                     // (ii)
     runTwoMeshUnionAssert();                                                 // (iii)
     runThreadReplayAssert(argv != nullptr ? argv[0] : nullptr);              // (iv)
+
+    // E19 run window (P9): the cancel predicate.
+    for (const std::string& id : ids) runPredicateFixtureCase(id);
+    runCancelPredicateAssert();
   } catch (const std::exception& ex) {
     fail("plate::voxelize threw", ex.what());
   }

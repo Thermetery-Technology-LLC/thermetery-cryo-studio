@@ -10,11 +10,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <string>
 
 #include "cryo/app/plate_material.hpp"  // E9 (D-E9-6) catalog resolution for the run gate
 #include "cryo/app/units.hpp"
 #include "ui/platelab/plate_panel_widgets.hpp"
+#include "ui/run_window.hpp"
 #include "ui/ui_scale.hpp"
 
 namespace cryostudio::ui {
@@ -184,8 +186,8 @@ void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
     ImGui::PopStyleColor();
     ImGui::SameLine();
     // Progress bar + "step k / N · t = … s".
-    const float frac =
-        live.progressPct.has_value() ? static_cast<float>(*live.progressPct / 100.0) : -1.0f;
+    const std::optional<double> frac =
+        live.progressPct.has_value() ? std::optional<double>(*live.progressPct / 100.0) : std::nullopt;
     std::string overlay = ui.cancelRequested
                               ? "Cancelling\xE2\x80\xA6 waiting for the current operation to finish"
                               : live.progressNote;
@@ -194,12 +196,11 @@ void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
       overlay = "step " + std::to_string(k) + " / " + std::to_string(live.totalSteps) +
                 (live.progressNote.empty() ? "" : "  \xC2\xB7  " + live.progressNote);
     }
-    if (frac >= 0.0f) {
-      ImGui::ProgressBar(frac, ImVec2(-1.0f, 0.0f), overlay.c_str());
+    if (frac.has_value()) {
+      drawMeasuredBar(*frac, -1.0f, overlay.c_str());
     } else {
-      // Indeterminate — ImGui animates a cycling bar for a negative fraction (plate-panel idiom).
-      ImGui::ProgressBar(-1.0f, ImVec2(-1.0f, 0.0f),
-                         overlay.empty() ? "working\xE2\x80\xA6" : overlay.c_str());
+      // E19: no step fraction is measured yet (set-up): text only, no clock-driven bar.
+      ImGui::TextUnformatted(overlay.empty() ? "working\xE2\x80\xA6" : overlay.c_str());
     }
   } else {
     ImGui::BeginDisabled(!gate.canRun);

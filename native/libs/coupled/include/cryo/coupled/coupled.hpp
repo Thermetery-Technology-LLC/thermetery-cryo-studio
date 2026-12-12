@@ -54,7 +54,9 @@ using ProgressFn = std::function<void(std::optional<double>, const std::string&)
 /// Cancellation is polled between stages and before/after each atomic cycle solve/table build,
 /// and throughout adaptive preparation/pool/HMM work. With auxProps the predicate must be
 /// thread-safe: both stage-1 searches poll it. A cancellation returns E16_CANCELLED without
-/// publishing a candidate mesh/field. An in-progress cycle Newton solve remains atomic.
+/// publishing a candidate mesh/field. An in-progress cycle Newton solve remains atomic. A
+/// cryo::conduction::SolveCancelled thrown by onProgress or by the backend's solve monitor is not
+/// converted: it propagates out of runCoupledPlate (neither reaches the stage-1 thread).
 ///
 /// Results are IDENTICAL either way: both searches are pure boolean searches over
 /// cycleFeasible(solveSystem(withImposedLoad(spec, Q), props)), which is a deterministic function of

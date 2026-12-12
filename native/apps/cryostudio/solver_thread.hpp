@@ -29,9 +29,21 @@
 // conduction.hpp D-N6). Results stay deterministic either way: the CPU engine is thread-count-
 // invariant (D-N5) and the GPU engine is byte-deterministic per device, so a fixed preference
 // byte-matches the synchronous solve made with the SAME preference (the --plate-async gate).
-// Mid-solve cancellation is not offered — coalescing keeps each queue bounded to one pending
-// job. N5.1 added the cycle solve strictly beside the plate solve; later ownership work added
-// token metadata and atomic progress attribution without changing either solver's arithmetic.
+// Coalescing keeps each queue bounded to one pending job. N5.1 added the cycle solve strictly
+// beside the plate solve; later ownership work added token metadata and atomic progress
+// attribution without changing either solver's arithmetic.
+//
+// MID-SOLVE CANCEL (E19 run window): a cancelled plate-auto, coupled or loop job stops at its
+// next stage mark, CG iteration (CPU) or chunk boundary (GPU). The lane installs a SolveMonitor
+// on the conduction backend and both it and the progress callback throw
+// cryo::conduction::SolveCancelled once the job is cancelled; the lane catches it, frees what the
+// backend retained, and publishes nothing. The same monitor feeds the measured SolveProgress of
+// the snapshot. A cancelled transient march stops the same way inside its seed or step solve
+// (round 2, P8), but runTransient takes the throw as a cancel and the lane publishes the
+// completed steps, as a cancel between steps does, and releases nothing. The legacy, scrub,
+// cycle and boot lanes keep their own checkpoints (a running conduction solve there finishes);
+// since P9 the legacy plate and scrub lanes also stop inside a Uniform plate preparation
+// (voxelize, void classification), where simulatePlate and the re-march poll their predicate.
 //
 // COOLPROP: the cycle/boot paths need the props backend, guarded on CRYO_HAVE_COOLPROP. Built
 // WITHOUT CoolProp, submitCycle still publishes an error-shaped SystemResult ("rebuild with
@@ -60,6 +72,7 @@
 #include "cryo/plate/transient.hpp"  // E9/α: TransientInput/TransientSpec/TransientResult/runTransient
 #include "cryo/plate_loop.hpp"  // E13/P2: PlateLoopSpec/Tables/Result (plain core types, CoolProp-free)
 #include "cryo/props.hpp"  // PropsAPI, SaturationDome, FluidInfo (contract types — no CoolProp linkage)
+#include "run_progress.hpp"  // E19 run window: SolveProgress (pure, ImGui-free)
 #include "ui/platelab/loop_panel_model.hpp"  // E18 2F.5: ui::CoolantPreview (plain data, no ImGui)
 
 namespace cryostudio {
@@ -281,10 +294,16 @@ class SolverThread {
   // Poll (UI thread): the most recently finished plate-auto solve since the last call. Reuses
   // the Done shape (result + ownership token).
   std::optional<Done> takePlateAutoResult();
-  // Cancels publication of exactly a known queued/captured plate generation. Running atomic
-  // solver work may finish; an old/unknown token cannot cancel a later job. UI also releases
-  // its claim with AppState::cancelRunPlate. Untokened legacy jobs are unaffected.
+  // Cancels exactly a known queued/captured plate generation: its result is never published,
+  // and a plate-auto, coupled or loop job stops at its next stage mark, CG iteration or GPU
+  // chunk (the legacy plate lane stops inside a Uniform plate preparation or at its own
+  // checkpoints; a running conduction solve there finishes).
+  // An old/unknown token cannot cancel a later job. UI also releases its claim with
+  // AppState::cancelRunPlate. Untokened legacy jobs are unaffected.
   bool requestPlateCancel(const cryo::app::EngineJobToken& token);
+  /// True while `token` is queued or running on the worker. A cancelled job turns false exactly
+  /// when the worker has dropped it (after it released what it held).
+  bool plateJobLive(const cryo::app::EngineJobToken& token) const;
 
   // -- coupled solve-for-power mailbox (v0.5, D-V5-1) — beside the plate-auto mailbox ----------
   // Submit a coupled plate job: the worker runs cryo::coupled::runCoupledPlate, which owns the
@@ -294,8 +313,12 @@ class SolverThread {
   // (loops[COLD_LOOP_INDEX].evaporator overridden per candidate); `commandedChargeKg` = compressor
   // refrigerantCharge/1000 (nullopt ⇒ no per-candidate chargeInverse). COOLPROP-off ⇒ an
   // error-shaped result (rebuild-with-CoolProp message). Coalescing: replaces any not-yet-started
-  // coupled job. The coupled module reports progress only on its final forward solve (probes are
-  // silent), carried through the same progress transport as the plate paths.
+  // coupled job. The coupled module reports stage notes on its forward solves, and on every probe
+  // of the cycle-backed solve-for (detail::solveCycleHtcPower passes onProgress into each probe's
+  // simulatePlate, so those probes report "done" and the next probe's stage notes mid-run; the
+  // other paths' probes are silent), carried through the same progress transport as the plate
+  // paths; the solve progress (SolveProgress) of every probe and forward solve is published as
+  // well, and a cancelled job's onProgress throws on any of them.
   void submitPlateCoupled(cryo::PlateSimInput input, cryo::SystemSpec cycleSpec,
                           std::optional<double> commandedChargeKg,
                           std::optional<cryo::app::EngineJobToken> token = std::nullopt);
@@ -321,8 +344,10 @@ class SolverThread {
   // Poll (UI thread): the most recently finished loop run since the last call, or nullopt.
   std::optional<LoopDone> takePlateLoopResult();
   // Cooperative cancel (UI thread), SEQUENCE-SCOPED exactly like requestTransientCancel: cancels
-  // every loop submitted AT OR BEFORE this call. The lane polls between station solves only (a
-  // running simulatePlate is atomic), so a cancel never changes a completed station's bytes.
+  // every loop submitted AT OR BEFORE this call. Between stations the loop driver returns its
+  // cancelled result (published unless the token is cancelled too); inside a Uniform station's
+  // solve the job stops at the next CG iteration or GPU chunk and publishes nothing. A cancel
+  // never changes a completed station's bytes.
   void requestPlateLoopCancel();
 
   // -- transient run mailbox (E9/α, D-E9-12) — added BESIDE the coupled mailbox ----------------
@@ -331,9 +356,12 @@ class SolverThread {
   // owns props", the submitPlateAuto pattern; E0 modes need none), then runs
   // cryo::plate::runTransient with token-tagged setup phase notes and a per-step callback that
   // publishes pct = stepIndex/totalSteps + "t = … s". requestTransientCancel() is polled during
-  // dynamic-pool setup between property-table operations and stage-1 cycle solves, and between
-  // marched steps — no mid-operation cancellation exists. A setup cancel publishes a successful
-  // cancelled completion with no series; a march cancel publishes the well-formed partial result.
+  // dynamic-pool setup between property-table operations and stage-1 cycle solves, between
+  // marched steps, and (E19 run window, P8) by the backend's solve monitor at every CG iteration
+  // or GPU chunk of the seed's and the steps' conduction solves, which also publishes each solve
+  // in progress (SolveProgress) under the token. A setup or seed cancel publishes a successful
+  // cancelled completion with no series; a march cancel publishes the well-formed partial result
+  // of the completed steps.
   // Cancellation is sequence-scoped (see requestTransientCancel below), so a fresh submit is
   // never affected by a cancel aimed at an earlier march. The steady plate/coupled/cycle paths
   // are untouched.
@@ -358,10 +386,11 @@ class SolverThread {
 
   // Cooperative cancel (UI thread). SEQUENCE-SCOPED (β-start N-2 discharge, delta-review NEW-1):
   // cancels every transient march submitted AT OR BEFORE this call — setup checkpoints and the
-  // per-step callback of a march with submit sequence S poll `cancelSeq >= S`. An in-flight
-  // property-table operation, cycle solve, or conduction solve completes, then setup returns a
-  // cancelled completion or the march returns its partial result. Idempotent. Properties the old
-  // clear-the-flag scheme lacked:
+  // per-step callback of a march with submit sequence S poll `cancelSeq >= S`, and so does the
+  // solve monitor, which stops a conduction solve at its next CG iteration or GPU chunk (E19 run
+  // window, P8). An in-flight property-table operation or cycle solve completes, then setup
+  // returns a cancelled completion or the march returns its partial result. Idempotent.
+  // Properties the old clear-the-flag scheme lacked:
   //  - cancel(A) → submit(B): B's sequence is newer than the recorded cancel, so B runs — the
   //    N-2 un-cancel race (submit-time clear resurrecting A) AND its inverse (a stale cancel
   //    killing B) are both structurally impossible;
@@ -453,9 +482,23 @@ class SolverThread {
     std::string note;
     std::optional<cryo::app::EngineJobToken> token;
     std::optional<cryo::app::PlateBackendJobPhase> phase{};
+    /// E19 run window: the conduction solve in progress of a job (nullopt before its first
+    /// measured report). Cleared for a new token. Under the same token a note that differs from
+    /// the current one clears a solve that is not a single solve (that solve has ended: the
+    /// job moved on to its next stage, station, probe or step), and the job's next measured
+    /// report puts the new solve in; a single solve is kept through post-processing and "done";
+    /// a note re-published with the same text keeps the solve (lead ruling 49).
+    std::optional<SolveProgress> solve{};
   };
   /// One coherent copy of the last callback and the job generation that emitted it.
   ProgressSnapshot progressSnapshot() const;
+  /// The rule every progress note is published with, applied to `snapshot` (publishProgress
+  /// runs it under its lock; public so the rule is tested without a worker): pct, note, token
+  /// and phase are replaced (a missing phase keeps the current one for the same token) and
+  /// `solve` follows the rule on ProgressSnapshot::solve.
+  static void applyProgressNote(ProgressSnapshot& snapshot, std::optional<double> pct, std::string note,
+                                std::optional<cryo::app::EngineJobToken> token,
+                                std::optional<cryo::app::PlateBackendJobPhase> phase);
 
   // Choose the conduction engine for plate solves. Default Cpu, so every existing headless
   // gate keeps its byte behavior. May be called at ANY time (UI thread included): the worker
@@ -502,6 +545,19 @@ class SolverThread {
       std::function<std::unique_ptr<cryo::conduction::ConductionBackend>()> factory) {
     backendFactory_ = std::move(factory);
   }
+
+  /// Test seam (E19 run window): `hook` runs on the worker at the end of every plate-auto,
+  /// coupled and loop job (retirePlateJob), after the lane's unlocked cancel check and before it
+  /// takes m_ to drop or publish the job, so a test can land a cancel in that gap
+  /// (requestPlateCancel from inside the hook). Call BEFORE the first plate submit.
+  void setPlateAutoDropHookForTesting(std::function<void()> hook) { plateAutoDropHook_ = std::move(hook); }
+
+  /// Test seam (E19 run window): `observer` gets a copy of the snapshot after every publish of a
+  /// note or a solve, on the publishing thread (the worker; a submit's reset runs on the caller),
+  /// in publish order. It must not call back into this SolverThread. Call BEFORE the first submit.
+  void setProgressObserverForTesting(std::function<void(const ProgressSnapshot&)> observer) {
+    progressObserver_ = std::move(observer);
+  }
  private:
   struct EngineSettings {
     cryo::conduction::BackendPreference preference{cryo::conduction::BackendPreference::Cpu};
@@ -533,6 +589,18 @@ class SolverThread {
   void publishProgress(std::optional<double> pct, std::string note,
                        std::optional<cryo::app::EngineJobToken> token,
                        std::optional<cryo::app::PlateBackendJobPhase> phase = std::nullopt);
+  // E19 run window: publish the solve in progress under progressM_ (no breadcrumb). A snapshot
+  // of another token is first reset to this token with no pct, note or phase.
+  void publishSolve(std::optional<cryo::app::EngineJobToken> token, const SolveProgress& solve);
+  // E19 run window: after a cancelled plate-auto, coupled or loop job, free what the backend
+  // retained (worker and injected); the backend object, and so the Vulkan context, is kept.
+  void releaseAfterCancel();
+  // E19 run window: the end of a plate-auto, coupled or loop job. Releases the retained memory
+  // of a job whose token is cancelled (unless `solveCancelled`: its catch released), takes m_
+  // into `lock` and retires the token; true when the job's result may be published (its token
+  // was not cancelled and no SolveCancelled stopped it).
+  bool retirePlateJob(std::optional<cryo::app::EngineJobToken> token, bool solveCancelled,
+                      std::unique_lock<std::mutex>& lock);
   void trackPlateTokenLocked(std::optional<cryo::app::EngineJobToken> oldPending,
                              std::optional<cryo::app::EngineJobToken> next);
   bool finishPlateTokenLocked(std::optional<cryo::app::EngineJobToken> token);
@@ -609,7 +677,8 @@ class SolverThread {
   // Cooperative cancel, sequence-scoped (D-E9-12; N-2/NEW-1 discharge at β start). Every
   // submitTransient mints a monotonically increasing submit sequence (never reset, never
   // reused); requestTransientCancel records the newest sequence at call time; a march with
-  // sequence S polls `transientCancelSeq_ >= S` during setup and between steps. NO clear exists
+  // sequence S polls `transientCancelSeq_ >= S` during setup, between steps and in the solve
+  // monitor of its conduction solves (E19 P8). NO clear exists
   // anywhere, so the
   // whole clear-timing bug class (submit-time un-cancel = N-2; capture-time lost-cancel) is
   // structurally gone. Atomics: the cancel writes and the per-step polls cross threads without
@@ -691,10 +760,12 @@ class SolverThread {
   std::atomic<cryo::conduction::ConductionBackend*> injectedBackend_{nullptr};
   std::shared_ptr<cryo::conduction::ConductionBackend> backend_;
   std::function<std::unique_ptr<cryo::conduction::ConductionBackend>()> backendFactory_;  // tests
+  std::function<void()> plateAutoDropHook_;  // tests: setPlateAutoDropHookForTesting
+  std::function<void(const ProgressSnapshot&)> progressObserver_;  // tests: setProgressObserverForTesting
 
   std::atomic<bool> busy_{false};
   mutable std::mutex progressM_;
-  ProgressSnapshot progress_;  // pct/note/token are always read and written as one unit
+  ProgressSnapshot progress_;  // pct/note/token/phase/solve are always read and written as one unit
 };
 
 }  // namespace cryostudio

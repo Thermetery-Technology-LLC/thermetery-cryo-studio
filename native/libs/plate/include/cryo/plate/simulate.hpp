@@ -48,6 +48,20 @@ std::optional<cryo::PlateSimResult> plateDiscretizationRefusal(const cryo::Plate
 /// bound that fits. Uniform only: an Adaptive caller does not ask.
 std::optional<cryo::PlateSimResult> hostMemoryStageARefusal(const cryo::PlateSimInput& input);
 
+/// E19 run window: the progress note that means "one conduction solve follows and it is the only
+/// one". Inside simulatePlate only the plain Uniform forward path reports this note before its
+/// first conduction solve; a caller that runs simulatePlate as a probe (the coupled run cache, the
+/// cycle heat-transfer probe) reports it once per probe. The run window draws a measured bar for
+/// a job whose first solve starts right after this note.
+inline constexpr const char* kSingleSolveProgressNote = "solving conduction (CG)";
+
+/// E19 run window: the progress note a plate forward solve reports last, once its result is
+/// built ("done"); the coupled module reports it too when it ends on a replayed probe. A caller
+/// that runs simulatePlate as a probe (the cycle-backed solve-for) reports it once per probe, so
+/// it does not mean that the caller's job has ended: the app's coupled and loop lanes do not
+/// publish it (lead ruling 50).
+inline constexpr const char* kDoneProgressNote = "done";
+
 /// `liquidTable` (E7β) is present-IFF the input carries `channels.phase == 'singlePhase'`; the
 /// single-phase branch consumes it (mirror of runPlateSim's 4th arg). `scTable` (E7ζ) is
 /// present-IFF `channels.phase == 'supercritical'` AND the caller's prep validated P > Pcrit and
@@ -60,6 +74,12 @@ std::optional<cryo::PlateSimResult> hostMemoryStageARefusal(const cryo::PlateSim
 /// keeps the behaviour before the cache for a forward solve; a solve-for always shares one
 /// measurement across its probes, through this cache when given, else through its own. Results,
 /// warnings included, are the same bytes with or without it.
+///
+/// A cryo::conduction::SolveCancelled thrown by `onProgress` or by the backend's solve monitor
+/// propagates out of simulatePlate: no result is built and the caller owns the catch. And when
+/// `cancelled` turns true during the preparation of a Uniform run (voxelize, void
+/// classification, between those phases; E19 P9), simulatePlate throws SolveCancelled. Empty, or
+/// never true there: the result is the same bytes as without it.
 cryo::PlateSimResult simulatePlate(
     const cryo::PlateSimInput& input,
     const std::optional<cryo::SatTable>& table,
