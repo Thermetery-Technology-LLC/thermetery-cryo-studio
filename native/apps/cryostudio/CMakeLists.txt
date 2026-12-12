@@ -1202,6 +1202,12 @@ if(CRYO_BUILD_TESTS)
            COMMAND "${CMAKE_COMMAND}" -DAPP_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}
                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/progress_bar_guard.cmake")
   set_tests_properties("cryostudio::progress_bar_guard" PROPERTIES LABELS "app")
+  # E19 run window, ruling 26: the Workshop's Delete/Backspace are gated by the same value as
+  # Ctrl+N/O/Z/Y while a run is tracked (a text pin: tests/workshop_delete_gate.cmake).
+  add_test(NAME "cryostudio::workshop_delete_gate"
+           COMMAND "${CMAKE_COMMAND}" -DAPP_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/workshop_delete_gate.cmake")
+  set_tests_properties("cryostudio::workshop_delete_gate" PROPERTIES LABELS "app")
 
   if(CRYO_BUILD_COOLPROP)
     add_executable(cryostudio_e16_defaults_test tests/e16_defaults_test.cpp solver_thread.cpp run_progress.cpp crash_handler.cpp transient_pool_context.cpp)

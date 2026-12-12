@@ -662,7 +662,10 @@ void drawWorkshopView(cryo::app::AppState& app, WorkshopViewState& state,
     if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
       ws::handleKey(state.interaction, ctx, {ws::KeyEvent::Key::Escape, textActive});
     }
-    if (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace)) {
+    // E19: while a run is tracked (the shell's Ctrl+N/O/Z/Y gate), Delete and Backspace do
+    // not change the document.
+    if (!deps.documentKeysBlocked &&
+        (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace))) {
       ws::handleKey(state.interaction, ctx, {ws::KeyEvent::Key::Delete, textActive});
     }
   }

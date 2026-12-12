@@ -2801,13 +2801,15 @@ void drawResultsWindow(ShellState& st) {
 // Workshop view (N8): the shell owns the dockable "Workshop" window; ui/workshop/
 // workshop_view.cpp owns its content per the workshop_view.hpp contract (U1b). The deps
 // carry the Workshop-specific Run policy + the frame clock for the writeback debounce.
-void drawWorkshopWindow(ShellState& st) {
+// documentKeysBlocked is buildUi's runTracked, the value that gates Ctrl+N/O/Z/Y (E19).
+void drawWorkshopWindow(ShellState& st, bool documentKeysBlocked) {
   if (ImGui::Begin(
           cryostudio::ui::viewDescriptor(cryo::app::AppView::Workshop).windowTitle)) {
     cryostudio::ui::WorkshopViewDeps deps;
     deps.onRun = [&st]() { (void)startCycleRun(st, /*stay=*/true); };
     deps.nowMs = ImGui::GetTime() * 1000.0;
     deps.solverBusy = st.app.workerStatus() == cryo::app::WorkerStatus::Busy;
+    deps.documentKeysBlocked = documentKeysBlocked;
     cryostudio::ui::drawWorkshopView(st.app, st.workshopUi, deps);
   }
   ImGui::End();
@@ -2891,7 +2893,7 @@ void buildUi(ShellState& st) {
     requestDocumentAction(st, cryostudio::PendingAction::Close);
   }
   // E19: while a run is live, or a cancelled one is still stopping, Ctrl+N, Ctrl+O, Ctrl+Z and
-  // Ctrl+Y do nothing; Ctrl+S still saves.
+  // Ctrl+Y do nothing, nor do the Workshop's Delete and Backspace; Ctrl+S still saves.
   const bool runTracked = st.runWindow.blocksDocumentKeys(currentRunKind(st));
   // Ctrl+S saves and Ctrl+Shift+S is Save As (the old check ignored Shift); Ctrl+N and Ctrl+O
   // queue New and Open. None of them act while a request or the prompt is pending.
@@ -3164,7 +3166,7 @@ void buildUi(ShellState& st) {
   switch (view) {
     case cryo::app::AppView::Platelab: drawPlateLabView(st); break;
     case cryo::app::AppView::Builder:  drawBuilderWindow(st); break;
-    case cryo::app::AppView::Workshop: drawWorkshopWindow(st); break;
+    case cryo::app::AppView::Workshop: drawWorkshopWindow(st, runTracked); break;
     case cryo::app::AppView::Results:  drawResultsWindow(st); break;
   }
 

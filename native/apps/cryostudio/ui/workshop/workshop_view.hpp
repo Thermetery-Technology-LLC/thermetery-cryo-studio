@@ -62,6 +62,7 @@ struct WorkshopViewDeps {
   std::function<void()> onRun;  ///< Workshop HUD Run action; retains stay=true through completion.
   double nowMs{0};              ///< monotonic ms (writeback debounce clock)
   bool solverBusy{false};
+  bool documentKeysBlocked{false};  ///< E19: a run is tracked; Delete/Backspace change nothing.
 };
 
 /// Draw the Workshop window content (inside the dock window "Workshop").
