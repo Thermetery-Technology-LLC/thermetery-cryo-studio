@@ -333,3 +333,31 @@ Entries are appended here, newest last, each with its time (UTC).
   **Of section 1, steps 1, 4 and 5 are done.** Open: step 2 (the review of the last three
   commits), the measurements' figures into the pull request body, the Windows results, the
   document edits of the entry above, then section 7.
+- **2026-12-12T08:04Z. Round 2 is measured on the Spark and passed on Windows; pull request #176 carries both.**
+  - Spark, the build of `d64ddacb`, every cancel and close run exit 0 (summaries in the evidence
+    folder under `measurements/`: `g1-m2.log`, `p10cost-c1.log`, `g2-n1.log`). GB10 click to
+    stop: 0.44 to 0.72 s at 20 million cells (round 1: 0.46 to 1.87 s) and 1.05 to 1.46 s at 40
+    million (1.33 to 3.77 s). CPU: 0.38 to 0.41 s and 0.69 to 0.75 s, as in round 1. A cancel
+    during voxelization now takes 0.01 to 0.02 s and during cavity classification 0.03 to 0.07 s;
+    the two later stages (wetted surfaces, heat loads) still wait up to 0.09 s and 0.45 s.
+    Transient, loop and coupled runs on a 0.175 mm grid stop in 0.03 to 0.22 s. The round-1
+    binary against the round-2 binary on the GB10, five runs each: 6.71 s and 6.66 s at 20
+    million cells, so the 10-iteration cancel points cost nothing visible.
+  - Windows (its report at `d64ddacb`; evidence branch `agent/e19/10900k-evidence` at
+    `cfdc1a78d8b79103e18db129e458292fae9ccdc4`, folder
+    `docs/evidence/e19-10900k/run-window-d64ddacb/`): build with GCC 16.1 `-Werror` exit 0 with
+    0 warnings; "100% tests passed, 0 tests failed out of 350"; `run-gpu-gates.ps1` "status=pass
+    passed=34 failed=0 skipped=0"; the repeat test passed; TITAN RTX click to stop 0.29 to
+    0.42 s (round 1: 0.29 to 0.89 s); old against new binary +0.4% at 20 million cells, inside
+    the spread; the loop, coupled and transient probes stop in 2 to 10 ms. Its folder stays at
+    `d64ddacb` and it is idle until a new SHA.
+  - One observation of the Windows session is not traced: in a GPU transient probe run, the
+    engine line printed after the cancel ends "nmin=30000 (degenerate c=0 -> cheb k=3 a=30)]
+    [chunk=twotier f=10 p=50]", and the line at the start has no "(degenerate ...)". Give it to
+    the reviewer of the last three commits.
+  - **Open now, in this order:** the review of `22ccc3c6`, `952d9433` and `d64ddacb` (section 1,
+    step 2); the document edits the owner allowed; a real-window capture of round 2 (status bar
+    while "Cancelling…", a loop or transient window); then section 7 (alpha part 2, W7). If the
+    review or the document edits add commits, the Spark gates run again (a new tag) and the
+    Windows session gets the new SHA.
+
