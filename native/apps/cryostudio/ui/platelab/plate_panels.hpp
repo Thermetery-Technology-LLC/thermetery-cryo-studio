@@ -25,8 +25,8 @@
 // fully-scoped ImGui id (PushID discipline per panel — the N6 MAJOR-finding rule).
 //
 // Displayed-bytes deviations (recorded here, panel authors add no new ones without an [F]
-// note): (1) no <input type=number> spinner/ArrowUp step behavior (N6 precedent); (2) the web's
-// indeterminate progress animation renders as ImGui's cycling ProgressBar; (3) file-read
+// note): (1) no <input type=number> spinner/ArrowUp step behavior (N6 precedent); (2) no
+// indeterminate progress animation: runs show measured progress in the run window; (3) file-read
 // "busy" state is skipped — the native dialog + parseSTL are synchronous. The "Remember
 // camera view" checkbox is session-scoped on both sides (native ShellState; web uiPrefsStore).
 // ============================================================================================

@@ -160,11 +160,10 @@ void drawStatusBar(cryo::app::AppState& app, ChromeState& chrome) {
     // --- 4/5. solve-failed text (mutually exclusive with the KPI chips, StatusBar.tsx:47-77) ---
     const std::shared_ptr<const cryo::SystemResult> result = app.cycleResult;
     if (!hasNotice && app.plate.running) {
+      // E19: the stage note only; the run window shows the measured progress.
       std::string progress = app.plate.preparing ? "Preparing plate" : "Solving plate";
-      if (app.plate.progress) {
-        if (app.plate.progress->pct) progress += "  " + cryo::app::fmt(*app.plate.progress->pct, 0) + "%";
-        if (!app.plate.progress->note.empty()) progress += "  " + app.plate.progress->note;
-      }
+      if (app.plate.progress && !app.plate.progress->note.empty())
+        progress += "  " + app.plate.progress->note;
       ImGui::SameLine(0.0f, 14.0f * uiScale());
       ImGui::TextUnformatted(progress.c_str());
       hoverTooltip(progress);

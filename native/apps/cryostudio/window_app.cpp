@@ -29,6 +29,7 @@
 #include "run_history_session.hpp"  // E18 2E.3: run history and its .cryoruns sidecar
 #include "run_fingerprint.hpp"      // E18 2E.4: the history rows' current-state hashes
 #include "ui/run_history_panel.hpp"  // E18 2E.4: drawRunHistory in Plate Lab and Results
+#include "ui/run_window.hpp"         // E19: the run window (measured progress and Cancel)
 #include "ui/sweep_panel.hpp"        // E18 2E.6: the Sweep window (Simulate > Sweep…)
 #include "field_texture.hpp"
 #include "png_write.hpp"  // E17 1C.6: File > Export PNG crop and encode
@@ -217,6 +218,16 @@ struct ShellState {
   std::vector<std::string> sweepPointUtc;
   std::size_t sweepsBegun{0};
   cryostudio::ui::ChromeState chrome;  // transient load-error banner
+  // E19 run window: the modal that shows a live run's measured progress and its Cancel. The
+  // tracker holds the opening delay and the cancelling latch (run_window_model.hpp).
+  cryostudio::ui::RunWindowTracker runWindow;
+  /// The plate-family job whose cancel the worker accepted (requestPlateCancel returned true): a
+  /// plate run, a loop, a Prepare or a sweep's plate point. Held until the worker has dropped it
+  /// (SolverThread::plateJobLive turns false); the window says "Cancelling…" until then.
+  std::optional<cryo::app::EngineJobToken> stopping;
+  /// The token of the last loop run this shell started (startPlateLoopRun). The active plate
+  /// token equal to it is a loop run.
+  std::optional<cryo::app::EngineJobToken> loopToken;
 
   // N6 Builder view --------------------------------------------------------------------------
   cryostudio::ui::BuilderUiState builder;  // canvas view transform + interaction state
@@ -534,6 +545,7 @@ bool startPlateLoopRun(ShellState& st) {
       st.asyncController.beginPlateLoopRun(st.app);
   if (!run.has_value()) return false;
   applyConductionEnginePreference(st);
+  st.loopToken = run->token;  // E19: the run window tells a loop from a plate run by it
   st.solver.submitPlateLoop(std::move(run->spec), run->token, std::move(run->cycleSpec));
   return true;
 }
@@ -926,6 +938,12 @@ void drawSavePrompt(ShellState& st) {
   }
 }
 
+// E17 1A.4: the recovery modal is up: a candidate is held and no document request or save
+// prompt is pending. The run window steps aside while it is (E19).
+bool recoveryPromptPending(const ShellState& st) {
+  return !st.autosave.candidates().empty() && !st.session.busy();
+}
+
 // E17 1A.4: the startup recovery modal, 'Recover, Discard or Later' for the newest candidate the
 // scan holds. Hidden while a document request or the save prompt is pending, and shown again if a
 // Recover is cancelled at the prompt or fails, since the candidate is still held. Recover is a
@@ -934,7 +952,7 @@ void drawSavePrompt(ShellState& st) {
 // files for a later launch.
 void drawRecoveryPrompt(ShellState& st) {
   constexpr const char* kRecoveryId = "Recover unsaved work?";
-  if (st.autosave.candidates().empty() || st.session.busy()) return;
+  if (!recoveryPromptPending(st)) return;
   if (!ImGui::IsPopupOpen(kRecoveryId)) ImGui::OpenPopup(kRecoveryId);
   const ImGuiViewport* vp = ImGui::GetMainViewport();
   ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
@@ -1002,6 +1020,36 @@ void autosaveTick(ShellState& st) {
                                        st.documentEditOpen);
 }
 
+// ---- E19 run window: the live run's kind and the Plate Lab's cancel --------------------------
+
+/// The kind of the run that is live this frame (run_window_model.hpp, liveRunKind).
+cryostudio::ui::RunWindowKind currentRunKind(const ShellState& st) {
+  const std::optional<cryo::app::EngineJobToken>& active = st.app.engineCoordinator.active;
+  const bool activeIsLoop =
+      active.has_value() && st.loopToken.has_value() && *active == *st.loopToken;
+  const std::optional<cryostudio::SweepRunner>& sweep = st.asyncController.sweep();
+  return cryostudio::ui::liveRunKind(st.app.plate.running, st.app.plate.preparing, activeIsLoop,
+                                     sweep.has_value() && sweep->active(),
+                                     st.transientRun.running);
+}
+
+/// Cancel the Plate Lab's running plate-family job (a plate run, a loop, a Prepare): the top
+/// bar's "Cancel plate" and the run window's button. As before, the worker is asked to drop the
+/// job and the claim is released at once (plate.result and lastCompletedResult stay). When the
+/// worker knows the job, its token is held as `stopping` until the worker has dropped it; the
+/// run window says "Cancelling…" until then and "Run cancelled." after.
+void cancelPlateRun(ShellState& st) {
+  const std::optional<cryo::app::EngineJobToken> token = st.app.engineCoordinator.active;
+  if (!st.app.plate.running || !token || token->kind != cryo::app::EngineJobKind::Plate) return;
+  const cryostudio::ui::RunWindowKind kind = currentRunKind(st);
+  const bool accepted = st.solver.requestPlateCancel(*token);
+  (void)st.app.cancelRunPlate(*token);
+  if (accepted) st.stopping.emplace(*token);
+  // A refused cancel (the worker no longer knows the job) has nothing to wait for: the notice
+  // comes on the next frame.
+  st.runWindow.cancelDispatched(kind, /*waitForStop=*/true);
+}
+
 // Build the ChromeActions surface the TopBar invokes. Constructed fresh each frame (cheap —
 // std::function over lambdas capturing &st; no per-frame allocation of note): keeps the wiring
 // beside the shell state it mutates and avoids any lifetime coupling to a persistent object.
@@ -1012,13 +1060,7 @@ cryostudio::ui::ChromeActions makeChromeActions(
   // Read newly blurred fields after every workspace has submitted its widgets for this frame.
   actions.onRunCycle = [&st, &pendingRun]() { pendingRun = {cryo::app::EngineJobKind::Cycle, st.app.view}; };
   actions.onRunPlate = [&st, &pendingRun]() { pendingRun = {cryo::app::EngineJobKind::Plate, st.app.view}; };
-  actions.onCancelPlate = [&st]() {
-    const auto token = st.app.engineCoordinator.active;
-    if (st.app.plate.running && token && token->kind == cryo::app::EngineJobKind::Plate) {
-      (void)st.solver.requestPlateCancel(*token);
-      (void)st.app.cancelRunPlate(*token);
-    }
-  };
+  actions.onCancelPlate = [&st]() { cancelPlateRun(st); };
   actions.documentName = cryostudio::documentDisplayName(st.document.activeDocumentPath);
   if (!st.document.activeDocumentPath && st.recoveredFrom)
     actions.documentName = cryostudio::documentDisplayName(st.recoveredFrom) + " (recovered)";
@@ -1643,9 +1685,105 @@ void runSweepFromWindow(ShellState& st, const cryostudio::SweepPlan& plan) {
 
 /// Cancel: release the running point at once (cancelSweep) and ask the worker to drop a plate
 /// point; a cycle point cannot stop, so the worker finishes it and its result is discarded.
-void cancelSweepFromWindow(ShellState& st) {
+/// True when the worker accepted the cancel of a running plate point (it stops that point's
+/// solve); false for a cycle point, a point the worker no longer knows, or no running sweep.
+bool cancelSweepFromWindow(ShellState& st) {
   const std::optional<cryo::app::EngineJobToken> token = st.asyncController.cancelSweep(st.app);
-  if (token.has_value()) (void)st.solver.requestPlateCancel(*token);
+  return token.has_value() && st.solver.requestPlateCancel(*token);
+}
+
+/// E19: what the run window shows for `track.kind`. The worker's progress snapshot is used only
+/// when it belongs to this run (by token: the active plate token or the stopping one, the sweep's
+/// running point or the stopping one, the transient march's generation); any other snapshot gives
+/// empty facts ("Starting", no bar, no detail).
+cryostudio::ui::RunWindowFacts runWindowFacts(ShellState& st,
+                                              const cryostudio::ui::RunTrackOutput& track) {
+  using cryostudio::ui::RunWindowKind;
+  cryostudio::ui::RunWindowFacts facts;
+  facts.kind = track.kind;
+  facts.cancelling = track.cancelling;
+  cryostudio::SolverThread::ProgressSnapshot snapshot = st.solver.progressSnapshot();
+  const auto snapshotOf = [&snapshot](const std::optional<cryo::app::EngineJobToken>& token) {
+    return snapshot.token.has_value() && token.has_value() && *snapshot.token == *token;
+  };
+  bool matches = false;
+  switch (track.kind) {
+    case RunWindowKind::None:
+      break;
+    case RunWindowKind::Plate:
+    case RunWindowKind::Prepare:
+    case RunWindowKind::Loop:
+      matches = snapshotOf(st.app.engineCoordinator.active) || snapshotOf(st.stopping);
+      break;
+    case RunWindowKind::Transient:
+      matches = cryostudio::ui::transientTokenCurrent(snapshot.token,
+                                                      st.transientRun.submittedGeneration);
+      break;
+    case RunWindowKind::Sweep: {
+      const std::optional<cryostudio::SweepRunner>& sweep = st.asyncController.sweep();
+      if (sweep.has_value()) {
+        facts.settled = sweep->settledCount();
+        facts.total = sweep->points().size();
+        facts.sweepHeadline = cryostudio::ui::sweepStatusView(*sweep).headline;
+        facts.sweepCancelLabel = cryostudio::ui::sweepCancelText(sweep->target()).label;
+        matches = snapshotOf(sweep->runningToken()) || snapshotOf(st.stopping);
+      }
+      break;
+    }
+  }
+  if (matches) {
+    facts.note = std::move(snapshot.note);
+    facts.pct = snapshot.pct;
+    if (snapshot.solve.has_value()) facts.solve.emplace(*snapshot.solve);
+  }
+  return facts;
+}
+
+/// E19: the run window, once per frame at the tail of buildUi and before the document prompts.
+/// It is drawn every frame, hidden when it should not show, so an open window is dropped then
+/// (run_window.hpp). ImGui::GetTime() decides only when the window opens, never what it shows.
+void drawRunWindowFrame(ShellState& st) {
+  using cryostudio::ui::RunWindowKind;
+  const double now = ImGui::GetTime();
+  const bool stoppingLive = st.stopping.has_value() && st.solver.plateJobLive(*st.stopping);
+  const cryostudio::ui::RunTrackOutput track =
+      st.runWindow.step({currentRunKind(st), stoppingLive, now});
+  if (!stoppingLive) st.stopping.reset();
+  if (track.notice.has_value()) {
+    st.chrome.undoNotice = *track.notice;
+    st.chrome.undoNoticeUntil = now + 4.0;
+  }
+  // A document prompt (Save changes?, Recover unsaved work?) owns popup level 0 while it is up.
+  const bool hidden = !track.visible || st.session.busy() || recoveryPromptPending(st);
+  const cryostudio::ui::RunWindowView view =
+      hidden ? cryostudio::ui::RunWindowView{}
+             : cryostudio::ui::runWindowView(runWindowFacts(st, track));
+  if (!cryostudio::ui::drawRunWindow(view, hidden)) return;
+  switch (track.kind) {
+    case RunWindowKind::None:
+      break;
+    case RunWindowKind::Plate:
+    case RunWindowKind::Prepare:
+    case RunWindowKind::Loop:
+      cancelPlateRun(st);
+      break;
+    case RunWindowKind::Transient:
+      // The transient window's own button latches as its CANCEL does.
+      st.transient.cancelRequested = true;
+      st.solver.requestTransientCancel();
+      st.runWindow.cancelDispatched(RunWindowKind::Transient, /*waitForStop=*/false);
+      break;
+    case RunWindowKind::Sweep: {
+      const std::optional<cryostudio::SweepRunner>& sweep = st.asyncController.sweep();
+      const std::optional<cryo::app::EngineJobToken> point =
+          sweep.has_value() ? sweep->runningToken() : std::nullopt;
+      const bool accepted = cancelSweepFromWindow(st);
+      if (accepted && point.has_value()) st.stopping.emplace(*point);
+      // A cycle point cannot stop: the sweep is no longer live, so the window closes at once.
+      st.runWindow.cancelDispatched(RunWindowKind::Sweep, accepted && point.has_value());
+      break;
+    }
+  }
 }
 
 /// Export CSV: the settled points in screen units (runRecordsCsv through 1C's csv_format), with
@@ -2552,12 +2690,8 @@ void drawPlateLabView(ShellState& st) {
   // Result identity uses the same run fingerprint as history, so undoing to the solved
   // inputs clears the stale notice. Keep it visible when the inspector fills a small window.
   const auto displayedResult = retainedPlateViewportResult(plate.result, plate.lastCompletedResult);
-  if (plate.running) {
-    const auto pct = plate.progress ? plate.progress->pct : std::nullopt;
-    const std::string note = plate.progress ? plate.progress->note : (plate.preparing ? "Preparing geometry" : "Solving plate");
-    ImGui::ProgressBar(pct ? static_cast<float>(*pct / 100.0) : -static_cast<float>(ImGui::GetTime()),
-                       ImVec2(-1.0f, 0.0f), note.c_str());
-  } else if (plate.result && !plate.result->ok && workspace.page != PlatePage::Results) {
+  // E19: a running plate shows its progress in the run window (drawRunWindowFrame).
+  if (!plate.running && plate.result && !plate.result->ok && workspace.page != PlatePage::Results) {
     if (ImGui::SmallButton("Plate run failed — view results")) target.emplace(PlatePage::Results);
   }
   if (displayedResult && displayedResult->ok) {
@@ -2742,6 +2876,10 @@ void buildUi(ShellState& st) {
     st.closeRequested = false;
     requestDocumentAction(st, cryostudio::PendingAction::Close);
   }
+  // E19: while a run is live, or a cancelled one is still stopping, Ctrl+N, Ctrl+O, Ctrl+Z and
+  // Ctrl+Y do nothing; Ctrl+S still saves.
+  const bool runTracked =
+      currentRunKind(st) != cryostudio::ui::RunWindowKind::None || st.stopping.has_value();
   // Ctrl+S saves and Ctrl+Shift+S is Save As (the old check ignored Shift); Ctrl+N and Ctrl+O
   // queue New and Open. None of them act while a request or the prompt is pending.
   if (ImGui::GetIO().KeyCtrl && !st.session.busy()) {
@@ -2749,9 +2887,9 @@ void buildUi(ShellState& st) {
     if (ImGui::IsKeyPressed(ImGuiKey_S, false)) {
       ImGui::ClearActiveID();
       st.saveRequest = shift ? ShellState::SaveRequest::SaveAs : ShellState::SaveRequest::Save;
-    } else if (!shift && ImGui::IsKeyPressed(ImGuiKey_N, false)) {
+    } else if (!shift && !runTracked && ImGui::IsKeyPressed(ImGuiKey_N, false)) {
       requestDocumentAction(st, cryostudio::PendingAction::New);
-    } else if (!shift && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
+    } else if (!shift && !runTracked && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
       requestDocumentAction(st, cryostudio::PendingAction::Open);
     }
   }
@@ -2801,8 +2939,9 @@ void buildUi(ShellState& st) {
   };
   // Today's guard in every view: idle session, no focused text field (it keeps its own Ctrl+Z),
   // no active item and no left button held (Ctrl+Z mid-drag is ignored).
-  const bool documentHistoryKeys = !st.session.busy() && !ImGui::GetIO().WantTextInput &&
-      !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left);
+  const bool documentHistoryKeys = !st.session.busy() && !runTracked &&
+      !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() &&
+      !ImGui::IsMouseDown(ImGuiMouseButton_Left);
   if (documentHistoryKeys && ImGui::GetIO().KeyCtrl) {
     if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
       restoreDocumentHistory(ImGui::GetIO().KeyShift);
@@ -3059,7 +3198,7 @@ void buildUi(ShellState& st) {
   if (st.sweepWindow.open) {
     cryostudio::ui::SweepWindowActions sweepActions;
     sweepActions.run = [&st](const cryostudio::SweepPlan& plan) { runSweepFromWindow(st, plan); };
-    sweepActions.cancel = [&st]() { cancelSweepFromWindow(st); };
+    sweepActions.cancel = [&st]() { (void)cancelSweepFromWindow(st); };
     sweepActions.exportCsv = [&st]() { exportSweepCsvFromWindow(st); };
     cryostudio::ui::drawSweepWindow(st.app, st.asyncController.sweep(), st.sweepWindow,
                                     sweepActions);
@@ -3139,6 +3278,8 @@ void buildUi(ShellState& st) {
   // E17 1A.2: act on the request queued before this frame (clean: run it; modified: open the
   // prompt), then draw the prompt while it is open.
   if (resolveQueuedRequest && settled) resolveDocumentRequest(st);
+  // E19: the run window, before the prompts: it hides while one of them is up.
+  drawRunWindowFrame(st);
   drawRecoveryPrompt(st);  // E17 1A.4: only while no request or prompt is pending
   drawSavePrompt(st);
   // E17 1C.6: last, so every area is laid out and the footer is drawn above everything.

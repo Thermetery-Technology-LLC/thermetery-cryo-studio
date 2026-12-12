@@ -718,7 +718,7 @@ void drawLoopPanel(cryo::app::AppState& st, PlateLabUiState& ui, const PlateLabA
     panel::hintText(*cost);
   }
 
-  // ---- Run loop + progress ----
+  // ---- Run loop (E19: a running loop shows its progress in the run window) ----
   {
     const std::string geometryReason = st.emptyPlateImportReason();
     const bool canRun = st.plate.mesh != nullptr && geometryReason.empty() &&
@@ -731,18 +731,6 @@ void drawLoopPanel(cryo::app::AppState& st, PlateLabUiState& ui, const PlateLabA
     if ((!geometryReason.empty() || !st.plate.mesh) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
       panel::wrappedTooltip(geometryReason.empty() ? noPlateTooltip(st) : geometryReason);
     if (!canRun) ImGui::EndDisabled();
-
-    if (st.plate.running) {
-      const std::optional<double> pct =
-          st.plate.progress.has_value() ? st.plate.progress->pct : std::nullopt;
-      const float frac = pct.has_value() ? static_cast<float>(*pct / 100.0)
-                                         : static_cast<float>(-1.0 * ImGui::GetTime());
-      ImGui::ProgressBar(frac, ImVec2(-1.0f, 0.0f), "");
-      std::string line =
-          st.plate.progress.has_value() ? st.plate.progress->note : std::string("working");
-      if (pct.has_value()) line += " \xE2\x80\x94 " + cryo::app::fmt(*pct, 0) + "%";
-      panel::hintText(line);
-    }
   }
 
   ImGui::PopID();
