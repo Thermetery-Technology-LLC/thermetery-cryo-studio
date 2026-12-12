@@ -546,8 +546,24 @@ int main() {
                   .parseError.find("--plate-cancel-probe: expected") != std::string::npos,
           "--plate-cancel-probe rejects an operand that starts with --");
     check(parse({"cryostudio", "--open", "d.json", "--plate-cancel-probe", "fraction:0.3"})
-                  .parseError == "--plate-cancel-probe requires --run-plate or --run-plate-loop",
-          "--plate-cancel-probe without --run-plate or --run-plate-loop is a usage error");
+                  .parseError == "--plate-cancel-probe requires --run-plate, --run-plate-loop or --run-transient",
+          "--plate-cancel-probe without --run-plate, --run-plate-loop or --run-transient is a usage error");
+    {
+      // E19 ruling 41: the transient lane's probe (a march).
+      const cryostudio::Options o = parse({"cryostudio", "--open", "d.json", "--plate-use-sample",
+                                           "--run-transient", "--transient-duration", "5",
+                                           "--transient-dtmax", "1", "--plate-cancel-probe", "fraction:0.3"});
+      check(o.parseError.empty() && o.runTransient && o.plateCancelProbe.has_value(),
+            "--plate-cancel-probe with --run-transient parses (the transient lane)");
+    }
+    check(parse({"cryostudio", "--open", "d.json", "--run-transient", "--plate-cancel-probe", "fraction:0.3",
+                 "--dump-transient-json", "t.json"})
+                  .parseError == "--plate-cancel-probe cannot be combined with --dump-transient-json",
+          "the transient probe refuses the transient dump");
+    check(parse({"cryostudio", "--open", "d.json", "--run-transient", "--run-plate-loop",
+                 "--plate-cancel-probe", "fraction:0.3"})
+                  .parseError == "--plate-cancel-probe cannot be combined with --run-transient",
+          "the probe takes one run: --run-transient beside --run-plate-loop is refused");
     // Ruling 41: the probe also drives the loop lane and the coupled lane.
     const cryostudio::Options loopProbe =
         parse({"cryostudio", "--open", "d.json", "--run-plate-loop", "--plate-cancel-probe", "fraction:0.3"});

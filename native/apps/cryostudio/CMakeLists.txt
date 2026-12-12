@@ -1719,6 +1719,63 @@ if(CRYO_BUILD_TESTS)
     endif()
   endforeach()
 
+  # E19 run window (lead ruling 41): the cancel probe on the transient lane (--run-transient, the
+  # transient_cli march: the sample plate, 5 s in 1 s steps). The march goes to the worker's own
+  # backend as the window submits it, and the probe cancels it with requestTransientCancel. A
+  # cancelled march publishes its completed steps, so the probe requires "published=1
+  # cancelled=1 steps=K". fraction:0.3 fires inside the seed's solve (K is 0: the set-up shape);
+  # the _step case gives the copy a power step at t = 0, so every step solve works, and fires on
+  # the note of step 1: the march is stopped in a later step and keeps at least the seed and step
+  # 1 (K is 2 to 5 of the march's 6 rows). No time is asserted. The gpu:: case SKIPs without a usable device or after a CPU
+  # fallback. E0 (manual coolant temperature, channels off), so registered outside
+  # CRYO_BUILD_COOLPROP.
+  foreach(_probe "cpu|cryostudio::plate_cancel_probe_transient|fraction:0.3||"
+                 "gpu|gpu::plate_cancel_probe_transient|fraction:0.3||"
+                 "cpu|cryostudio::plate_cancel_probe_transient_step|note:t = 1 s|1|[2-5]")
+    string(REPLACE "|" ";" _probe "${_probe}")
+    list(GET _probe 0 _probe_backend)
+    list(GET _probe 1 _probe_name)
+    list(GET _probe 2 _probe_trigger)
+    list(GET _probe 3 _probe_step_profile)
+    list(GET _probe 4 _probe_steps)
+    string(REPLACE "::" "_" _probe_dir "${_probe_name}")
+    add_test(NAME "${_probe_name}"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-e9-transient-gpu.design.json"
+                     "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/${_probe_dir}"
+                     "-DRUN=transient"
+                     "-DNOTE=marching transient"
+                     "-DTRIGGER=${_probe_trigger}"
+                     "-DSTEP_PROFILE=${_probe_step_profile}"
+                     "-DSTEPS=${_probe_steps}"
+                     "-DEXPECT=stopped"
+                     "-DBACKEND=${_probe_backend}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_cancel_probe.cmake")
+    if(_probe_backend STREQUAL "gpu")
+      set_tests_properties("${_probe_name}" PROPERTIES
+        LABELS "gpu;app"
+        SKIP_RETURN_CODE 125
+        SKIP_REGULAR_EXPRESSION "plate_cancel_probe: SKIPPED-NO-GPU")
+    else()
+      set_tests_properties("${_probe_name}" PROPERTIES LABELS "cpu;app;plate")
+    endif()
+  endforeach()
+  # A trigger on the last step's note: the march completes before the cancel can stop it, so
+  # the probe fails it (exit 1: published uncancelled, or finished before the cancel). At 0.5 mm
+  # the march's end outlasts the probe's poll, so the first form is the one seen here.
+  add_test(NAME "cryostudio::plate_cancel_probe_transient_late"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-e9-transient-gpu.design.json"
+                   "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/cryostudio_plate_cancel_probe_transient_late"
+                   "-DVOXEL=0.0005"
+                   "-DRUN=transient"
+                   "-DTRIGGER=note:t = 5 s"
+                   "-DEXPECT=late"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_cancel_probe.cmake")
+  set_tests_properties("cryostudio::plate_cancel_probe_transient_late" PROPERTIES LABELS "cpu;app;plate")
+
   # E19 no-cap (ruling 18): the same for --run-transient. 768 MiB admits the march of this design
   # (on the GB10 the smallest admitted budget measured 611992576 bytes: the grid, its 48 B per cell
   # and the default 512 MiB keyframe budget) and leaves less than the GPU path's need (the GPU ran

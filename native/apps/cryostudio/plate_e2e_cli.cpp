@@ -40,6 +40,7 @@
 #include "plate_import.hpp"
 #include "solver_thread.hpp"
 #include "submission_fingerprint.hpp"
+#include "ui/transient/transient_view_model.hpp"  // transientJobToken (the window's march token)
 
 #ifdef CRYO_HAVE_COOLPROP
 #include "cryo/coupled/coupled.hpp"  // runCoupledPlate (v0.5 coupled solve-for-power)
@@ -174,11 +175,13 @@ bool solveCycleForPlate(cryo::app::AppState& app) {
 // ---- E19 run window, lead ruling 30: --plate-cancel-probe -----------------------------------
 // The headless twin of the run window's Cancel: the prepared run goes to a SolverThread as a
 // TOKENED job of the lane the window uses for its kind (plate-auto; coupled for a coupled run;
-// loop for --run-plate-loop, ruling 41) on the worker's OWN backend (chosen like the window's
-// applyConductionEnginePreference; nothing is injected), the probe polls progressSnapshot()
-// about once per millisecond and stops the job at the trigger, by requestPlateCancel or, with
-// ",destroy", by destroying the SolverThread (the app-close case). The stop is the first poll
-// at which plateJobLive(token) is false. Times are milliseconds from the submit by a steady
+// loop for --run-plate-loop; the transient lane for --run-transient, ruling 41) on the worker's
+// OWN backend (chosen like the window's applyConductionEnginePreference; nothing is injected),
+// the probe polls progressSnapshot() about once per millisecond and stops the job at the
+// trigger, by requestPlateCancel (requestTransientCancel for a march) or, with ",destroy", by
+// destroying the SolverThread (the app-close case). The stop is the first poll at which
+// plateJobLive(token) is false (for a march: at which its result is published; a cancelled
+// march publishes its completed steps). Times are milliseconds from the submit by a steady
 // clock; the clock is read only here, never by the engine, the worker or the window. Every line
 // is flushed, so a caller reading a long run sees it as it happens.
 using ProbeClock = std::chrono::steady_clock;
@@ -302,19 +305,37 @@ class ProbeReporter {
 };
 
 /// The lane the probe drives: how the window submits that kind of run to the worker, and how the
-/// lane's published result is taken (true when one was published).
+/// lane's published result is taken (true when one was published). The plate-family lanes
+/// leave the rest empty: the job is live while plateJobLive(token), requestPlateCancel(token)
+/// cancels it, and a cancelled job publishes nothing. The transient lane (ruling 41) fills it.
 struct ProbeLane {
   std::function<void(SolverThread&, const cryo::app::EngineJobToken&)> submit;
   std::function<bool(SolverThread&)> takePublished;
+  /// True while the job has not finished (empty: plateJobLive).
+  std::function<bool(SolverThread&, const cryo::app::EngineJobToken&)> live;
+  /// Requests the cancel; false when the job had already finished (empty: requestPlateCancel).
+  std::function<bool(SolverThread&, const cryo::app::EngineJobToken&)> cancel;
+  /// Set for a lane whose cancelled job publishes its completed part (a march keeps its completed
+  /// steps): after the take, whether that result is cancelled and its series length.
+  std::function<std::pair<bool, std::size_t>()> publishedOutcome;
 };
+
+/// A plate-family lane: the submit and the take; the job's liveness and cancel are its token's.
+ProbeLane plateLane(std::function<void(SolverThread&, const cryo::app::EngineJobToken&)> submit,
+                    std::function<bool(SolverThread&)> takePublished) {
+  ProbeLane lane;
+  lane.submit = std::move(submit);
+  lane.takePublished = std::move(takePublished);
+  return lane;
+}
 
 ProbeLane plateAutoProbeLane(cryo::PlateSimInput input, std::optional<cryo::CoolantFluidSpec> fluid) {
   auto job = std::make_shared<std::pair<cryo::PlateSimInput, std::optional<cryo::CoolantFluidSpec>>>(
       std::move(input), std::move(fluid));
-  return {[job](SolverThread& solver, const cryo::app::EngineJobToken& token) {
+  return plateLane([job](SolverThread& solver, const cryo::app::EngineJobToken& token) {
             solver.submitPlateAuto(std::move(job->first), token, std::move(job->second));
           },
-          [](SolverThread& solver) { return solver.takePlateAutoResult().has_value(); }};
+          [](SolverThread& solver) { return solver.takePlateAutoResult().has_value(); });
 }
 
 /// The window's coupled submit (window_app.cpp, startPlateRun): the coupled mailbox.
@@ -326,20 +347,60 @@ ProbeLane coupledProbeLane(cryo::PlateSimInput input, cryo::SystemSpec cycleSpec
     std::optional<double> charge;
   };
   auto job = std::make_shared<Job>(Job{std::move(input), std::move(cycleSpec), commandedChargeKg});
-  return {[job](SolverThread& solver, const cryo::app::EngineJobToken& token) {
+  return plateLane([job](SolverThread& solver, const cryo::app::EngineJobToken& token) {
             solver.submitPlateCoupled(std::move(job->input), std::move(job->cycleSpec), job->charge, token);
           },
-          [](SolverThread& solver) { return solver.takeCoupledResult().has_value(); }};
+          [](SolverThread& solver) { return solver.takeCoupledResult().has_value(); });
 }
 
 /// The window's loop submit (window_app.cpp, startPlateLoopRun): the loop mailbox.
 ProbeLane loopProbeLane(cryo::PlateLoopSpec spec, std::optional<cryo::SystemSpec> cycleSpec) {
   auto job = std::make_shared<std::pair<cryo::PlateLoopSpec, std::optional<cryo::SystemSpec>>>(
       std::move(spec), std::move(cycleSpec));
-  return {[job](SolverThread& solver, const cryo::app::EngineJobToken& token) {
+  return plateLane([job](SolverThread& solver, const cryo::app::EngineJobToken& token) {
             solver.submitPlateLoop(std::move(job->first), token, std::move(job->second));
           },
-          [](SolverThread& solver) { return solver.takePlateLoopResult().has_value(); }};
+          [](SolverThread& solver) { return solver.takePlateLoopResult().has_value(); });
+}
+
+/// The window's march submit (window_app.cpp, the transient controller's run): the transient
+/// mailbox, cancelled by requestTransientCancel. The march is live until its result is published
+/// (the lane publishes one for every march, a cancelled one included), which this lane takes and
+/// keeps; its outcome is the result's cancelled flag and series length (the seed row and one row
+/// per completed step, as --run-transient's steps=).
+ProbeLane transientProbeLane(cryo::plate::TransientInput input, cryo::plate::TransientSpec spec,
+                             std::optional<cryo::SystemSpec> cycleSpec,
+                             std::optional<cryo::CoolantFluidSpec> fluid) {
+  struct Job {
+    cryo::plate::TransientInput input;
+    cryo::plate::TransientSpec spec;
+    std::optional<cryo::SystemSpec> cycleSpec;
+    std::optional<cryo::CoolantFluidSpec> fluid;
+    std::optional<SolverThread::TransientDone> done;
+  };
+  auto job = std::make_shared<Job>(
+      Job{std::move(input), std::move(spec), std::move(cycleSpec), std::move(fluid), std::nullopt});
+  const auto take = [job](SolverThread& solver) {
+    if (!job->done.has_value()) job->done = solver.takeTransientResult();
+    return job->done.has_value();
+  };
+  ProbeLane lane;
+  lane.submit = [job](SolverThread& solver, const cryo::app::EngineJobToken& token) {
+    solver.submitTransient(std::move(job->input), std::move(job->spec), token,
+                           std::move(job->cycleSpec), std::move(job->fluid));
+  };
+  lane.takePublished = take;
+  lane.live = [take](SolverThread& solver, const cryo::app::EngineJobToken&) { return !take(solver); };
+  lane.cancel = [take](SolverThread& solver, const cryo::app::EngineJobToken&) {
+    const bool running = !take(solver);
+    solver.requestTransientCancel();
+    return running;
+  };
+  lane.publishedOutcome = [job]() -> std::pair<bool, std::size_t> {
+    if (!job->done.has_value() || job->done->result == nullptr) return {false, 0};
+    return {job->done->cancelled && job->done->result->cancelled, job->done->result->timeS.size()};
+  };
+  return lane;
 }
 
 int runCancelProbe(const Options& opts, const cryo::app::EngineJobToken& token,
@@ -348,6 +409,9 @@ int runCancelProbe(const Options& opts, const cryo::app::EngineJobToken& token,
   const bool gpu = opts.plateBackend == "gpu";
   const ProbeTimerResolution timerResolution;
   auto solver = std::make_unique<SolverThread>();
+  const auto jobLive = [&]() {
+    return lane.live ? lane.live(*solver, token) : solver->plateJobLive(token);
+  };
   solver->setBackendPreference(gpu ? cryo::conduction::BackendPreference::Gpu
                                    : cryo::conduction::BackendPreference::Cpu,
                                opts.plateDevice);
@@ -370,7 +434,7 @@ int runCancelProbe(const Options& opts, const cryo::app::EngineJobToken& token,
     }
     triggerT = probeMsSince(submitted);
     if (probeTriggered(probe, snapshot, mine, triggerT)) break;
-    if (!solver->plateJobLive(token)) {
+    if (!jobLive()) {
       const bool published = lane.takePublished(*solver);
       std::printf("plate-probe: the job finished before the trigger, t=%.1f ms; published=%d\n",
                   probeMsSince(submitted), published ? 1 : 0);
@@ -388,7 +452,7 @@ int runCancelProbe(const Options& opts, const cryo::app::EngineJobToken& token,
 
   if (probe.destroy) {
     // The trigger can fire on the snapshot of a job the worker has already dropped.
-    if (!solver->plateJobLive(token)) {
+    if (!jobLive()) {
       const bool published = lane.takePublished(*solver);
       std::printf("plate-probe: the job finished before the trigger, t=%.1f ms; published=%d\n",
                   probeMsSince(submitted), published ? 1 : 0);
@@ -405,7 +469,8 @@ int runCancelProbe(const Options& opts, const cryo::app::EngineJobToken& token,
     return 0;
   }
 
-  const bool accepted = solver->requestPlateCancel(token);
+  const bool accepted =
+      lane.cancel ? lane.cancel(*solver, token) : solver->requestPlateCancel(token);
   const ProbeClock::time_point requested = ProbeClock::now();
   std::printf("plate-probe: cancel requested t=%.1f ms trigger=%s%s\n", triggerT,
               probe.text.c_str(), at);
@@ -433,8 +498,9 @@ int runCancelProbe(const Options& opts, const cryo::app::EngineJobToken& token,
     const SolverThread::ProgressSnapshot first = reporter.poll(*solver, mine);
     watchMoves(first, mine);
   }
-  // The stop: the first poll at which the worker has dropped the job (after its release).
-  while (solver->plateJobLive(token)) {
+  // The stop: the first poll at which the worker has dropped the job (after its release), or for
+  // the transient lane the first poll at which the march's result is published.
+  while (jobLive()) {
     if (probeMsSince(requested) > 120000.0) {
       std::printf("plate-probe: FAIL — the job did not stop within 120 s of the cancel\n");
       std::fflush(stdout);
@@ -457,7 +523,7 @@ int runCancelProbe(const Options& opts, const cryo::app::EngineJobToken& token,
   const ProbeClock::time_point hold = ProbeClock::now();
   while (!published && !liveAgain && probeMsSince(hold) < 100.0) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    liveAgain = solver->plateJobLive(token);
+    liveAgain = jobLive();
     published = lane.takePublished(*solver);
   }
   if (liveAgain) {
@@ -471,9 +537,18 @@ int runCancelProbe(const Options& opts, const cryo::app::EngineJobToken& token,
     std::fflush(stdout);
     return 1;
   }
-  std::printf("plate-probe: stopped after %.1f ms; published=%d\n", stoppedMs, published ? 1 : 0);
-  std::fflush(stdout);
-  if (published) return 1;
+  if (lane.publishedOutcome) {
+    // A march keeps its completed steps (ruling 41): it must publish, and as cancelled.
+    const auto [cancelled, steps] = lane.publishedOutcome();
+    std::printf("plate-probe: stopped after %.1f ms; published=%d cancelled=%d steps=%zu\n",
+                stoppedMs, published ? 1 : 0, cancelled ? 1 : 0, steps);
+    std::fflush(stdout);
+    if (!published || !cancelled) return 1;
+  } else {
+    std::printf("plate-probe: stopped after %.1f ms; published=%d\n", stoppedMs, published ? 1 : 0);
+    std::fflush(stdout);
+    if (published) return 1;
+  }
   if (reporter.engineOffGpu(*solver, gpu)) {
     std::fprintf(stderr, "plate-probe: SKIP — %s\n", reporter.engine().c_str());
     return 125;
@@ -499,6 +574,16 @@ bool forceCoupledCycleSpec(cryo::app::AppState& app, const cryo::PlateSimInput& 
 }
 
 }  // namespace
+
+int runTransientCancelProbe(const Options& opts, cryo::plate::TransientInput input,
+                            cryo::plate::TransientSpec spec,
+                            std::optional<cryo::SystemSpec> cycleSpec,
+                            std::optional<cryo::CoolantFluidSpec> fluid) {
+  // The window stamps a march with its run generation's token; the probe's march is the first.
+  return runCancelProbe(opts, cryostudio::ui::transientJobToken(1),
+                        transientProbeLane(std::move(input), std::move(spec), std::move(cycleSpec),
+                                           std::move(fluid)));
+}
 
 int runPlateE2eCommand(const Options& opts) {
   if (!checkExportDir(opts)) return 1;
