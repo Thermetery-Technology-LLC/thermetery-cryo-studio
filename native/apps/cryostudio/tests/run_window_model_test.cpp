@@ -140,6 +140,14 @@ void detailLine() {
   f.kind = RunWindowKind::Loop;
   f.solve = solve(3, 40, 0.2, false);
   check(!runWindowView(f).detail.empty(), "a loop station's solve has a detail line");
+  // E19 P8: the transient lane publishes each step's solve (solve k of the march, not single).
+  f = facts(RunWindowKind::Transient, "t = 1 s");
+  f.pct = 20.0;
+  f.solve = solve(3, 12, 0.4, false, 2.5e-3, 1e-6);
+  const RunWindowView march = runWindowView(f);
+  checkText(march.detail, "Iteration 12 \xC2\xB7 residual 2.5e-03 \xC2\xB7 target 1e-06",
+            "a march step's solve has a detail line");
+  checkText(march.overlay, "20%", "the march's overlay stays its step percent beside the detail");
 }
 
 // ---- bar -------------------------------------------------------------------------------------

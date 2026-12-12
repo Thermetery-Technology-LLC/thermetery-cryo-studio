@@ -2555,6 +2555,286 @@ void checkLateCancelReleasesBeforeDrop() {
 // Ruling 12: every progress callback and every monitor report of a run reaches the thread that
 // called simulatePlate (the worker, in the app), never a pool worker, on the fixtures E0, bath,
 // TEC, solve-for, channels and Adaptive. A 4-wide CPU backend, so pool workers exist.
+// ============================================================================================
+// E19 run window, round 2 (P8): the transient lane stops inside the seed or a step's solve.
+// ============================================================================================
+cryo::plate::TransientInput transientSampleInput() {
+  cryo::plate::TransientInput tin;
+  tin.plate = sampleInput();
+  tin.plate.material = cryo::PlateMaterial{"copper", 390, 8960.0, 385.0};  // transient-capable
+  // Seeded at 100 W, then 200 W from t = 0+: every step's solve has work to do (a constant load
+  // holds the steady seed, and its step solves converge at their first report).
+  tin.profiles.push_back({"test", cryo::plate::stepProfile(100.0, 200.0, 0.0)});
+  return tin;
+}
+
+cryo::plate::TransientSpec transientSampleSpec() {
+  cryo::plate::TransientSpec spec;
+  spec.durationS = 5;
+  spec.step.dtMaxS = 1;
+  spec.frames.keyframeStride = 1;
+  return spec;
+}
+
+std::optional<cryostudio::SolverThread::TransientDone> takeTransientWithin(cryostudio::SolverThread& worker,
+                                                                           int seconds) {
+  std::optional<cryostudio::SolverThread::TransientDone> done;
+  (void)within(seconds, [&] {
+    done = worker.takeTransientResult();
+    return done.has_value();
+  });
+  return done;
+}
+
+std::optional<cryostudio::SolverThread::ScrubDone> takeScrubWithin(cryostudio::SolverThread& worker,
+                                                                   int seconds) {
+  std::optional<cryostudio::SolverThread::ScrubDone> done;
+  (void)within(seconds, [&] {
+    done = worker.takeScrubResult();
+    return done.has_value();
+  });
+  return done;
+}
+
+bool sameDoubles(const std::vector<double>& a, const std::vector<double>& b) {
+  return a.size() == b.size() &&
+         (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0);
+}
+
+// The series, the frames and the final field of two marches, bytewise.
+bool sameMarch(const cryo::plate::TransientResult& a, const cryo::plate::TransientResult& b) {
+  bool frames = a.keyframes.size() == b.keyframes.size();
+  for (std::size_t i = 0; frames && i < a.keyframes.size(); ++i)
+    frames = a.keyframes[i].stepIndex == b.keyframes[i].stepIndex &&
+             sameDoubles(a.keyframes[i].T, b.keyframes[i].T);
+  return a.ok == b.ok && a.cancelled == b.cancelled && a.error == b.error &&
+         sameDoubles(a.timeS, b.timeS) && sameDoubles(a.TmaxK, b.TmaxK) &&
+         sameDoubles(a.TbaseAvgK, b.TbaseAvgK) && sameDoubles(a.residual, b.residual) && frames &&
+         sameField(a.lastStep, b.lastStep);
+}
+
+// (d): a march parked inside the solve of step 2 (solve 3: the seed is solve 1), then cancelled:
+// the lane publishes ok and cancelled with the seed and step 1, retains it as the scrub context
+// and releases nothing; the march equals a direct one stopped by perStep after step 1, and the
+// SAME backend (no release) then marches byte-equal to a fresh backend. `gpu` runs it on the
+// worker's own GPU backend (false when no usable device: the caller skips).
+bool checkTransientMidStepCancel(bool gpu) {
+  using cryo::conduction::BackendPreference;
+  const std::string tag = gpu ? "P8 transient (GPU)" : "P8 transient";
+  const auto engine = [gpu] {
+    return gpu ? cryo::conduction::makeConductionBackend(BackendPreference::Gpu)
+               : cryo::conduction::makeConductionBackend(BackendPreference::Cpu, 1);
+  };
+  const std::unique_ptr<cryo::conduction::ConductionBackend> probe = engine();
+  if (gpu && !probe->fallbackReason().empty()) {
+    std::printf("[gpu] SKIP: %s\n", probe->fallbackReason().c_str());
+    return false;
+  }
+  const cryo::plate::TransientInput tin = transientSampleInput();
+  const cryo::plate::TransientSpec spec = transientSampleSpec();
+  const cryo::plate::TransientResult byPerStep = cryo::plate::runTransient(
+      tin, spec, [](int64_t step, int64_t, double, const cryo::plate::TransientStepScalars&) { return step < 1; },
+      std::nullopt, engine().get());
+  const cryo::plate::TransientResult direct =
+      cryo::plate::runTransient(tin, spec, {}, std::nullopt, engine().get());
+  checkS(byPerStep.ok && byPerStep.cancelled && byPerStep.timeS.size() == 2 && direct.ok &&
+             direct.timeS.size() == 6,
+         tag + ": the direct marches (a perStep cancel after step 1; the whole march) ran");
+  std::atomic<MonitorGateBackend*> gatePtr{nullptr};
+  std::atomic<int> built{0};
+  cryostudio::SolverThread worker;
+  worker.setBackendFactoryForTesting([&]() -> std::unique_ptr<cryo::conduction::ConductionBackend> {
+    auto gate = std::make_unique<MonitorGateBackend>(engine());
+    gate->gateSolve = 3;
+    // The iteration-0 report of step 2's solve (the GPU polls twice before it).
+    gate->gateReport = gpu ? 2 : 1;
+    gatePtr.store(gate.get());
+    ++built;
+    return gate;
+  });
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, gpu ? 663u : 661u};
+  worker.submitTransient(tin, spec, token);
+  checkS(within(60, [&] { return gatePtr.load() != nullptr; }), tag + ": the worker builds its backend");
+  MonitorGateBackend* gate = gatePtr.load();
+  if (gate == nullptr) return true;
+  checkS(gate->waitGated(), tag + ": the march reaches the solve of step 2");
+  const cryostudio::SolverThread::ProgressSnapshot parked = worker.progressSnapshot();
+  checkS(parked.token == std::optional(token) && parked.solve.has_value() &&
+             parked.solve->solveIndex == 3 && parked.solve->iteration == 0 && !parked.solve->singleSolve &&
+             std::isfinite(parked.solve->residual),
+         tag + ": the snapshot carries the march's solve in progress under its token (solve 3, iteration 0)");
+  checkS(parked.note.rfind("t = 1", 0) == 0 && parked.pct.has_value() && *parked.pct == 20.0,
+         tag + ": the step note and percent of step 1 stay beside the solve (note '" + parked.note + "')");
+  worker.requestTransientCancel();
+  gate->release();
+  const auto done = takeTransientWithin(worker, 120);
+  checkS(done && done->token == std::optional(token) && done->cancelled && done->result &&
+             done->result->ok && done->result->cancelled && done->result->timeS.size() == 2,
+         tag + ": the march publishes ok and cancelled with the seed and step 1 (rows=" +
+             std::to_string(done && done->result ? done->result->timeS.size() : 0) + ")");
+  checkS(done && done->result && sameMarch(*done->result, byPerStep),
+         tag + ": the partial equals a direct march stopped by perStep after step 1, bytewise");
+  {
+    std::lock_guard<std::mutex> lock(gate->mutex);
+    checkS(gate->monitorCalls - gate->monitorCallsAtGate == 1 && gate->cancelThrows == 1 && gate->solves == 3,
+           tag + ": one more monitor call after the release, it threw, and no other solve started (calls=" +
+               std::to_string(gate->monitorCalls - gate->monitorCallsAtGate) +
+               " throws=" + std::to_string(gate->cancelThrows) + " solves=" + std::to_string(gate->solves) + ")");
+    checkS(gate->releases == 0, tag + ": a cancelled march releases nothing (its partial keeps its scrub context)");
+    checkS(gate->installs == 1 && gate->clears == 1, tag + ": the monitor is installed once and cleared once");
+    checkS(gate->cpu->fallbackReason().empty(), tag + ": the cancel caused no CPU fallback");
+    gate->gateSolve = 0;
+  }
+  // The partial is the retained scrub context: a scrub of step 1 with the march's token is served.
+  worker.submitScrub(1, token);
+  const auto scrub = takeScrubWithin(worker, 60);
+  checkS(scrub && scrub->field && done && done->result && done->result->keyframes.size() == 2 &&
+             sameDoubles(*scrub->field, done->result->keyframes[1].T),
+         tag + ": a scrub of the partial's last step is served from the retained march");
+  const cryo::app::EngineJobToken next{cryo::app::EngineJobKind::Plate, gpu ? 664u : 662u};
+  worker.submitTransient(tin, spec, next);
+  const auto again = takeTransientWithin(worker, 120);
+  checkS(again && again->token == std::optional(next) && again->result && !again->cancelled &&
+             sameMarch(*again->result, direct),
+         tag + ": the next march on the same backend (no release) equals a direct march on a fresh one");
+  checkS(built.load() == 1, tag + ": the backend object survives the cancel");
+  const cryostudio::SolverThread::ProgressSnapshot after = worker.progressSnapshot();
+  checkS(after.token == std::optional(next) && after.solve.has_value() && after.solve->solveIndex == 6,
+         tag + ": the completed march's snapshot holds its sixth solve (the seed and five steps)");
+  return true;
+}
+
+// (b), lane side: a cancel parked inside the seed's solve gives ok, cancelled and an empty
+// series; the lane keeps today's retention rule for that shape (lead ruling 25): it becomes the
+// scrub context (a scrub of it is answered empty), replacing the previous march's.
+void checkTransientSeedCancel() {
+  const std::string tag = "P8 transient seed";
+  MonitorGateBackend gate;
+  cryostudio::SolverThread worker;
+  worker.setInjectedBackend(&gate);
+  const cryo::plate::TransientInput tin = transientSampleInput();
+  const cryo::plate::TransientSpec spec = transientSampleSpec();
+  const cryo::app::EngineJobToken first{cryo::app::EngineJobKind::Plate, 671};
+  worker.submitTransient(tin, spec, first);
+  const auto done1 = takeTransientWithin(worker, 120);
+  checkS(done1 && done1->result && done1->result->ok && !done1->cancelled, tag + ": a first march completes");
+  {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    gate.solves = 0;
+    gate.gateSolve = 1;
+    gate.gateReport = 2;  // CG iteration 1 of the seed
+  }
+  const cryo::app::EngineJobToken second{cryo::app::EngineJobKind::Plate, 672};
+  worker.submitTransient(tin, spec, second);
+  checkS(gate.waitGated(), tag + ": the second march reaches its seed solve");
+  worker.requestTransientCancel();
+  gate.release();
+  const auto done2 = takeTransientWithin(worker, 120);
+  checkS(done2 && done2->token == std::optional(second) && done2->cancelled && done2->result &&
+             done2->result->ok && done2->result->cancelled && done2->result->timeS.empty() &&
+             done2->result->keyframes.empty() && !done2->result->error.has_value(),
+         tag + ": the march publishes ok, cancelled and an empty series");
+  {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    checkS(gate.solves == 1 && gate.cancelThrows == 1 && gate.releases == 0,
+           tag + ": no other solve ran after the throw and nothing was released");
+  }
+  worker.submitScrub(0, second);
+  const auto scrub2 = takeScrubWithin(worker, 60);
+  checkS(scrub2 && scrub2->field && scrub2->field->empty(),
+         tag + ": the empty march is the scrub context: a scrub of it is answered empty");
+  worker.submitScrub(0, first);
+  const auto scrub1 = takeScrubWithin(worker, 60);
+  checkS(scrub1 && scrub1->field && scrub1->field->empty(),
+         tag + ": it replaced the previous march's context (a scrub with the first token is refused)");
+}
+
+// The lane's backstop: a SolveCancelled that reaches the lane (here thrown by the injected
+// backend's adaptiveExecution(), which the Adaptive march calls after its preparation) gives the
+// set-up cancel's result and retains nothing: the previous march's scrub context stays.
+class AdaptiveExecutionThrows final : public cryo::conduction::ConductionBackend {
+ public:
+  std::unique_ptr<cryo::conduction::ConductionBackend> cpu =
+      cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Cpu, 1);
+  std::atomic<bool> throwNow{false};
+  cryo::conduction::ConductionSolution solve(const cryo::conduction::ConductionProblem& problem,
+                                             int threads) override {
+    return cpu->solve(problem, threads);
+  }
+  std::shared_ptr<cryo::conduction::adaptive::DiffusionExecutionBackend> adaptiveExecution() override {
+    if (throwNow.load()) throw cryo::conduction::SolveCancelled{};
+    return cpu->adaptiveExecution();
+  }
+  const char* kind() const override { return "cpu"; }
+  const std::string& fallbackReason() const override { return cpu->fallbackReason(); }
+};
+
+void checkTransientBackstop() {
+  const std::string tag = "P8 transient backstop";
+  AdaptiveExecutionThrows backend;
+  cryostudio::SolverThread worker;
+  worker.setInjectedBackend(&backend);
+  const cryo::app::EngineJobToken first{cryo::app::EngineJobKind::Plate, 681};
+  worker.submitTransient(transientSampleInput(), transientSampleSpec(), first);
+  const auto done1 = takeTransientWithin(worker, 120);
+  checkS(done1 && done1->result && done1->result->ok && !done1->cancelled, tag + ": a first march completes");
+  backend.throwNow = true;
+  cryo::plate::TransientInput adaptive;
+  adaptive.plate = adaptiveBoxInput();
+  adaptive.plate.material = cryo::PlateMaterial{"copper", 390, 8960.0, 385.0};
+  const cryo::app::EngineJobToken second{cryo::app::EngineJobKind::Plate, 682};
+  worker.submitTransient(adaptive, transientSampleSpec(), second);
+  const auto done2 = takeTransientWithin(worker, 120);
+  checkS(done2 && done2->token == std::optional(second) && done2->cancelled && done2->result &&
+             done2->result->ok && done2->result->cancelled && done2->result->timeS.empty() &&
+             !done2->result->error.has_value() && done2->result->warnings.empty(),
+         tag + ": a SolveCancelled that reaches the lane publishes ok, cancelled and an empty series");
+  worker.submitScrub(1, first);
+  const auto scrub = takeScrubWithin(worker, 60);
+  checkS(scrub && scrub->field && !scrub->field->empty() && done1 && done1->result &&
+             done1->result->keyframes.size() > 1 && sameDoubles(*scrub->field, done1->result->keyframes[1].T),
+         tag + ": nothing was retained: the first march's scrub context still serves its token");
+}
+
+// ~SolverThread during a march: the destructor's transient cancel stops the step's solve at its
+// next report instead of waiting for the step to end.
+void checkDestructorStopsTransient() {
+  const std::string tag = "P8 transient destructor";
+  MonitorGateBackend gate;
+  gate.gateSolve = 3;
+  gate.gateReport = 1;
+  gate.pollWhileGated = true;
+  auto worker = std::make_unique<cryostudio::SolverThread>();
+  worker->setInjectedBackend(&gate);
+  worker->submitTransient(transientSampleInput(), transientSampleSpec(),
+                          cryo::app::EngineJobToken{cryo::app::EngineJobKind::Plate, 691});
+  checkS(gate.waitGated(), tag + ": the march reaches the solve of step 2");
+  std::mutex closeMutex;
+  std::condition_variable closeCv;
+  bool destroyed = false;
+  std::thread closer([&] {
+    worker.reset();
+    std::lock_guard<std::mutex> lock(closeMutex);
+    destroyed = true;
+    closeCv.notify_all();
+  });
+  bool returned = false;
+  {
+    std::unique_lock<std::mutex> lock(closeMutex);
+    returned = closeCv.wait_for(lock, std::chrono::seconds(60), [&] { return destroyed; });
+  }
+  checkS(returned, tag + ": the destructor returns while the march is mid-solve (it cancels it)");
+  if (!returned) {
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    gate.giveUp = true;
+  }
+  closer.join();
+  std::lock_guard<std::mutex> lock(gate.mutex);
+  if (!returned) return;
+  checkS(gate.engineReports == gate.engineReportsAtGate && gate.cancelThrows == 1 && gate.solves == 3,
+         tag + ": no further engine report or solve after the cancel, and one monitor call threw");
+}
+
 void checkProgressCallsOnCallingThread() {
   struct Fixture {
     std::string name;
@@ -3050,6 +3330,7 @@ int main(int argc, char** argv) {
   if (argc > 1 && std::string(argv[1]) == "--gpu-cancel") {
     // gpu::solver_thread_cancel: the worker's owned GPU backend cancelled mid-solve.
     if (!checkOwnedBackendMidSolveCancel(true)) return 125;
+    (void)checkTransientMidStepCancel(true);  // E19 P8: the transient lane on the owned GPU
     return failures == 0 ? 0 : 1;
   }
   checkWorkerDeviceSelection();
@@ -3138,6 +3419,11 @@ int main(int argc, char** argv) {
   checkAdaptiveCancelPublishesNothing();  // ruling 19
   (void)checkOwnedBackendMidSolveCancel(false);  // the worker's own backend (no injection)
   checkLateCancelReleasesBeforeDrop();
+  // E19 run window, round 2 (P8): the transient lane.
+  (void)checkTransientMidStepCancel(false);  // (d)
+  checkTransientSeedCancel();                // (b), lane side; lead ruling 25
+  checkTransientBackstop();                  // the lane's SolveCancelled catch
+  checkDestructorStopsTransient();
 #ifdef CRYO_HAVE_COOLPROP
   checkPrepBranchMidSolveCancel();      // the second try block of the lane
   // E19 run window, round 2 (P7): the coupled and loop lanes.

@@ -2316,6 +2316,23 @@ void SolverThread::run() {
       cancelledDuringSetup = cancelledDuringSetup || cancellationRequested();
       cryo::plate::TransientResult res;
       bool outOfMemory = false;
+      // E19 run window (round 2, P8): every conduction solve of the march (the seed's and each
+      // step's) reports to this monitor on this thread. Once the march's sequence is cancelled it
+      // throws SolveCancelled, which runTransient takes as a cancel of the seed (ok, cancelled,
+      // empty series) or of the step it is in (the completed steps): the result is published
+      // and retained as today's cancel between steps is, and nothing is released (the partial
+      // keeps its scrub context; lead ruling 25). Each report is published under the transient
+      // token as the solve in progress; a march runs one solve per step, so none is a single
+      // solve. onStep and onSetupPhase stay non-throwing. Declared before the try: the
+      // MonitorScope dies first.
+      SolveTracker tracker;
+      const auto monitor = [this, transientToken, &cancellationRequested,
+                            &tracker](const cryo::conduction::SolveIteration& report) {
+        if (cancellationRequested()) throw cryo::conduction::SolveCancelled{};
+        if (const std::optional<SolveProgress> solve = tracker.onReport(report, false))
+          publishSolve(transientToken, *solve);
+      };
+      bool stoppedBySolveCancel = false;
       if (cancelledDuringSetup) {
         // Setup has no completed seed/step to retain, but cancellation is still a successful
         // transport completion — never an error-shaped march failure.
@@ -2325,12 +2342,22 @@ void SolverThread::run() {
       } else {
         publishProgress(0.0, "marching transient...", transientToken);
         try {
+          cryo::conduction::ConductionBackend* be = conductionBackend(engines.transient);
+          const MonitorScope scope(be, monitor);
           if (runInput.plate.discretization &&
               runInput.plate.discretization->mode == cryo::DiscretizationMode::Adaptive)
-            res = cryo::plate::runAdaptivePlateTransient(runInput, transientSpec, onStep, cancellationRequested, seedTable,conductionBackend(engines.transient));
+            res = cryo::plate::runAdaptivePlateTransient(runInput, transientSpec, onStep, cancellationRequested, seedTable,be);
           else
             res = cryo::plate::runTransient(runInput, transientSpec, onStep, seedTable,
-                                            conductionBackend(engines.transient), 0, poolDyn, cancellationRequested);
+                                            be, 0, poolDyn, cancellationRequested);
+        } catch (const cryo::conduction::SolveCancelled&) {
+          // Backstop only (lead ruling 25): runTransient catches first, and the Adaptive march
+          // calls no backend solve. If one ever arrives here it gets the set-up cancel's result
+          // (ok, cancelled, empty) and, like it, retains no scrub context.
+          res = cryo::plate::TransientResult{};
+          res.ok = true;
+          res.cancelled = true;
+          stoppedBySolveCancel = true;
         } catch (const std::bad_alloc&) {
           resetBackendAfterOutOfMemory();
           res = outOfMemoryTransientResult();
@@ -2349,7 +2376,7 @@ void SolverThread::run() {
       // rebuilds prep + frozen seed + schedule from these). The seed table rides along: pool
       // rigs re-run their frozen seed inside remarchFieldAtStep, and byte-equality requires the
       // SAME table the march used (Lane B's post-85d4d17 signature).
-      if (!cancelledDuringSetup && !outOfMemory) {
+      if (!cancelledDuringSetup && !outOfMemory && !stoppedBySolveCancel) {
         lastTransientInput_ = std::move(runInput);
         lastWaterBackend_ = lastTransientInput_.liquidTable && !injectedBackend_.load() ? backend_ : nullptr;
         lastTransientSpec_ = transientSpec;

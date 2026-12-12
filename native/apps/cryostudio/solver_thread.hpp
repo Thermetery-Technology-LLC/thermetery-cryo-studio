@@ -38,8 +38,10 @@
 // on the conduction backend and both it and the progress callback throw
 // cryo::conduction::SolveCancelled once the job is cancelled; the lane catches it, frees what the
 // backend retained, and publishes nothing. The same monitor feeds the measured SolveProgress of
-// the snapshot. The legacy, transient, scrub, cycle and boot lanes keep their own checkpoints (a
-// running simulatePlate there finishes).
+// the snapshot. A cancelled transient march stops the same way inside its seed or step solve
+// (round 2, P8), but runTransient takes the throw as a cancel and the lane publishes the
+// completed steps, as a cancel between steps does, and releases nothing. The legacy, scrub,
+// cycle and boot lanes keep their own checkpoints (a running simulatePlate there finishes).
 //
 // COOLPROP: the cycle/boot paths need the props backend, guarded on CRYO_HAVE_COOLPROP. Built
 // WITHOUT CoolProp, submitCycle still publishes an error-shaped SystemResult ("rebuild with
@@ -349,9 +351,12 @@ class SolverThread {
   // owns props", the submitPlateAuto pattern; E0 modes need none), then runs
   // cryo::plate::runTransient with token-tagged setup phase notes and a per-step callback that
   // publishes pct = stepIndex/totalSteps + "t = … s". requestTransientCancel() is polled during
-  // dynamic-pool setup between property-table operations and stage-1 cycle solves, and between
-  // marched steps — no mid-operation cancellation exists. A setup cancel publishes a successful
-  // cancelled completion with no series; a march cancel publishes the well-formed partial result.
+  // dynamic-pool setup between property-table operations and stage-1 cycle solves, between
+  // marched steps, and (E19 run window, P8) by the backend's solve monitor at every CG iteration
+  // or GPU chunk of the seed's and the steps' conduction solves, which also publishes each solve
+  // in progress (SolveProgress) under the token. A setup or seed cancel publishes a successful
+  // cancelled completion with no series; a march cancel publishes the well-formed partial result
+  // of the completed steps.
   // Cancellation is sequence-scoped (see requestTransientCancel below), so a fresh submit is
   // never affected by a cancel aimed at an earlier march. The steady plate/coupled/cycle paths
   // are untouched.
@@ -376,10 +381,11 @@ class SolverThread {
 
   // Cooperative cancel (UI thread). SEQUENCE-SCOPED (β-start N-2 discharge, delta-review NEW-1):
   // cancels every transient march submitted AT OR BEFORE this call — setup checkpoints and the
-  // per-step callback of a march with submit sequence S poll `cancelSeq >= S`. An in-flight
-  // property-table operation, cycle solve, or conduction solve completes, then setup returns a
-  // cancelled completion or the march returns its partial result. Idempotent. Properties the old
-  // clear-the-flag scheme lacked:
+  // per-step callback of a march with submit sequence S poll `cancelSeq >= S`, and so does the
+  // solve monitor, which stops a conduction solve at its next CG iteration or GPU chunk (E19 run
+  // window, P8). An in-flight property-table operation or cycle solve completes, then setup
+  // returns a cancelled completion or the march returns its partial result. Idempotent.
+  // Properties the old clear-the-flag scheme lacked:
   //  - cancel(A) → submit(B): B's sequence is newer than the recorded cancel, so B runs — the
   //    N-2 un-cancel race (submit-time clear resurrecting A) AND its inverse (a stale cancel
   //    killing B) are both structurally impossible;
@@ -648,7 +654,8 @@ class SolverThread {
   // Cooperative cancel, sequence-scoped (D-E9-12; N-2/NEW-1 discharge at β start). Every
   // submitTransient mints a monotonically increasing submit sequence (never reset, never
   // reused); requestTransientCancel records the newest sequence at call time; a march with
-  // sequence S polls `transientCancelSeq_ >= S` during setup and between steps. NO clear exists
+  // sequence S polls `transientCancelSeq_ >= S` during setup, between steps and in the solve
+  // monitor of its conduction solves (E19 P8). NO clear exists
   // anywhere, so the
   // whole clear-timing bug class (submit-time un-cancel = N-2; capture-time lost-cancel) is
   // structurally gone. Atomics: the cancel writes and the per-step polls cross threads without
