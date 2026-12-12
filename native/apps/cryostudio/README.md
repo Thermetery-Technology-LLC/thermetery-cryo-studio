@@ -167,7 +167,8 @@ for 4 seconds. Inside a conduction solve the run stops at its next iteration on 
 click on the two machines measured, most of it spent freeing memory. A plate run's preparation
 stops inside voxelization and void classification, or between its phases. A refrigeration-cycle
 solve or a property table that has started finishes first. A cancelled plate, loop or coupled run
-frees the engine memory it held; a cancelled transient march keeps its completed steps. A sweep's
+frees the engine memory it held, except the GPU memory of an Adaptive run's executor (up to
+512 MiB), which the engine keeps; a cancelled transient march keeps its completed steps. A sweep's
 cycle point cannot stop: the window closes and that point finishes in the background. Escape does
 not cancel, and the window has no close button. Run cycle opens no window.
 

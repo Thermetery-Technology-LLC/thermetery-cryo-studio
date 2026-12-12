@@ -45,6 +45,11 @@ file(READ "${APP_SRC_DIR}/ui/builder/builder_canvas.cpp" canvas)
 if(NOT canvas MATCHES "void drawBuilderCanvas\\(cryo::app::AppState& app, BuilderUiState& ui, bool documentKeysBlocked\\) {")
   list(APPEND bad "builder_canvas.cpp: drawBuilderCanvas does not take bool documentKeysBlocked")
 endif()
+# The parameter is by value: an assignment to it (documentKeysBlocked = false;) would ungate the
+# check above while every pattern still matched.
+if(canvas MATCHES "documentKeysBlocked[ \t\r\n]*([-+*/|&^]?=[^=])")
+  list(APPEND bad "builder_canvas.cpp: documentKeysBlocked is assigned; it must be the shell's value as passed")
+endif()
 
 file(GLOB_RECURSE sources RELATIVE "${APP_SRC_DIR}" "${APP_SRC_DIR}/ui/*.cpp" "${APP_SRC_DIR}/ui/*.hpp")
 list(APPEND sources "window_app.cpp")

@@ -313,9 +313,12 @@ class SolverThread {
   // (loops[COLD_LOOP_INDEX].evaporator overridden per candidate); `commandedChargeKg` = compressor
   // refrigerantCharge/1000 (nullopt ⇒ no per-candidate chargeInverse). COOLPROP-off ⇒ an
   // error-shaped result (rebuild-with-CoolProp message). Coalescing: replaces any not-yet-started
-  // coupled job. The coupled module reports stage notes only on its final forward solve (probes
-  // are silent), carried through the same progress transport as the plate paths; the solve
-  // progress (SolveProgress) of every probe and forward solve is published as well.
+  // coupled job. The coupled module reports stage notes on its forward solves, and on every probe
+  // of the cycle-backed solve-for (detail::solveCycleHtcPower passes onProgress into each probe's
+  // simulatePlate, so those probes report "done" and the next probe's stage notes mid-run; the
+  // other paths' probes are silent), carried through the same progress transport as the plate
+  // paths; the solve progress (SolveProgress) of every probe and forward solve is published as
+  // well, and a cancelled job's onProgress throws on any of them.
   void submitPlateCoupled(cryo::PlateSimInput input, cryo::SystemSpec cycleSpec,
                           std::optional<double> commandedChargeKg,
                           std::optional<cryo::app::EngineJobToken> token = std::nullopt);
