@@ -5,7 +5,9 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <exception>
 #include <filesystem>
@@ -160,6 +162,194 @@ bool solveCycleForPlate(cryo::app::AppState& app) {
   return true;
 }
 #endif
+
+// ---- E19 run window, lead ruling 30: --plate-cancel-probe -----------------------------------
+// The headless twin of the run window's Cancel: the prepared run goes to a SolverThread as a
+// TOKENED plate-auto job on the worker's OWN backend (chosen like the window's
+// applyConductionEnginePreference; nothing is injected), the probe polls progressSnapshot()
+// about once per millisecond and stops the job at the trigger, by requestPlateCancel or, with
+// ",destroy", by destroying the SolverThread (the app-close case). The stop is the first poll
+// at which plateJobLive(token) is false. Times are milliseconds from the submit by a steady
+// clock; the clock is read only here, never by the engine, the worker or the window. Every line
+// is flushed, so a caller reading a long run sees it as it happens.
+using ProbeClock = std::chrono::steady_clock;
+
+double probeMsSince(ProbeClock::time_point from) {
+  return std::chrono::duration<double, std::milli>(ProbeClock::now() - from).count();
+}
+
+bool probeTriggered(const PlateCancelProbe& probe, const SolverThread::ProgressSnapshot& snapshot,
+                    bool mine, double t) {
+  switch (probe.trigger) {
+    case PlateCancelProbe::Trigger::Fraction:
+      return mine && snapshot.solve.has_value() && snapshot.solve->fraction >= probe.fraction;
+    case PlateCancelProbe::Trigger::Note:
+      return mine && snapshot.note.find(probe.note) != std::string::npos;
+    case PlateCancelProbe::Trigger::Ms:
+      return t >= static_cast<double>(probe.ms);
+  }
+  return false;
+}
+
+/// Prints what changed in the job's snapshot: a line when the note changes, a line at the first
+/// report of each solve and then at most one every 250 ms while the solve reports.
+class ProbeReporter {
+ public:
+  ProbeReporter(const cryo::app::EngineJobToken& token, ProbeClock::time_point submitted)
+      : token_(token), submitted_(submitted) {}
+
+  /// Reads one snapshot; returns it and whether it is the job's.
+  SolverThread::ProgressSnapshot poll(const SolverThread& solver, bool& mine) {
+    SolverThread::ProgressSnapshot snapshot = solver.progressSnapshot();
+    mine = snapshot.token == token_;
+    if (!mine) return snapshot;
+    const double t = probeMsSince(submitted_);
+    if (!printedNote_ || *printedNote_ != snapshot.note) {
+      std::printf("plate-probe: t=%.1f ms note=\"%s\"\n", t, snapshot.note.c_str());
+      std::fflush(stdout);
+      printedNote_ = snapshot.note;
+    }
+    if (snapshot.solve.has_value()) {
+      const SolveProgress& solve = *snapshot.solve;
+      const bool newSolve = solve.solveIndex != printedSolve_;
+      if (newSolve || (solve.iteration != printedIteration_ && t - solveLineT_ >= 250.0)) {
+        std::printf("plate-probe: t=%.1f ms solve=%lld iteration=%lld fraction=%.4f "
+                    "residual=%.3e\n",
+                    t, static_cast<long long>(solve.solveIndex),
+                    static_cast<long long>(solve.iteration), solve.fraction, solve.residual);
+        std::fflush(stdout);
+        printedSolve_ = solve.solveIndex;
+        printedIteration_ = solve.iteration;
+        solveLineT_ = t;
+      }
+    }
+    return snapshot;
+  }
+
+  /// Prints the worker's engine line when it changed; true when a GPU run is not on the GPU
+  /// (the worker built a CPU engine because no device is usable, or the solve fell back).
+  bool engineOffGpu(const SolverThread& solver, bool gpu) {
+    const std::string engine = solver.engineDescription();
+    if (!engine.empty() && engine != printedEngine_) {
+      std::printf("plate-probe: t=%.1f ms engine=\"%s\"\n", probeMsSince(submitted_),
+                  engine.c_str());
+      std::fflush(stdout);
+      printedEngine_ = engine;
+    }
+    return gpu && engine.starts_with("cpu");
+  }
+  const std::string& engine() const { return printedEngine_; }
+
+ private:
+  cryo::app::EngineJobToken token_;
+  ProbeClock::time_point submitted_;
+  std::optional<std::string> printedNote_;
+  std::string printedEngine_;
+  std::int64_t printedSolve_{0};
+  std::int64_t printedIteration_{-1};
+  double solveLineT_{0.0};
+};
+
+int runPlateCancelProbe(const Options& opts, cryo::PlateSimInput input,
+                        const cryo::app::EngineJobToken& token,
+                        std::optional<cryo::CoolantFluidSpec> fluid) {
+  const PlateCancelProbe& probe = *opts.plateCancelProbe;
+  const bool gpu = opts.plateBackend == "gpu";
+  auto solver = std::make_unique<SolverThread>();
+  solver->setBackendPreference(gpu ? cryo::conduction::BackendPreference::Gpu
+                                   : cryo::conduction::BackendPreference::Cpu,
+                               opts.plateDevice);
+  solver->setCpuThreadCount(opts.cpuThreads);
+  const ProbeClock::time_point submitted = ProbeClock::now();
+  solver->submitPlateAuto(std::move(input), token, std::move(fluid));
+  ProbeReporter reporter(token, submitted);
+
+  // Until the trigger. A GPU run whose worker built a CPU engine (no usable device) skips at
+  // once; the destructor cancels the job.
+  SolverThread::ProgressSnapshot snapshot;
+  double triggerT = 0.0;
+  for (;;) {
+    bool mine = false;
+    snapshot = reporter.poll(*solver, mine);
+    if (reporter.engineOffGpu(*solver, gpu)) {
+      std::fprintf(stderr, "plate-probe: SKIP — %s\n", reporter.engine().c_str());
+      solver.reset();
+      return 125;
+    }
+    triggerT = probeMsSince(submitted);
+    if (probeTriggered(probe, snapshot, mine, triggerT)) break;
+    if (!solver->plateJobLive(token)) {
+      const bool published = solver->takePlateAutoResult().has_value();
+      std::printf("plate-probe: the job finished before the trigger, t=%.1f ms; published=%d\n",
+                  probeMsSince(submitted), published ? 1 : 0);
+      std::fflush(stdout);
+      return 1;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  char at[128] = {0};
+  if (snapshot.token == token && snapshot.solve.has_value()) {
+    std::snprintf(at, sizeof(at), " solve=%lld iteration=%lld fraction=%.4f",
+                  static_cast<long long>(snapshot.solve->solveIndex),
+                  static_cast<long long>(snapshot.solve->iteration), snapshot.solve->fraction);
+  }
+
+  if (probe.destroy) {
+    std::printf("plate-probe: destroy requested t=%.1f ms trigger=%s%s\n", triggerT,
+                probe.text.c_str(), at);
+    std::fflush(stdout);
+    const ProbeClock::time_point before = ProbeClock::now();
+    solver.reset();
+    std::printf("plate-probe: destructor returned after %.1f ms\n", probeMsSince(before));
+    std::fflush(stdout);
+    return 0;
+  }
+
+  const bool accepted = solver->requestPlateCancel(token);
+  const ProbeClock::time_point requested = ProbeClock::now();
+  std::printf("plate-probe: cancel requested t=%.1f ms trigger=%s%s\n", triggerT,
+              probe.text.c_str(), at);
+  std::fflush(stdout);
+  if (!accepted) {
+    std::printf("plate-probe: the job finished before the cancel reached it\n");
+    std::fflush(stdout);
+    return 1;
+  }
+  // The stop: the first poll at which the worker has dropped the job (after its release).
+  while (solver->plateJobLive(token)) {
+    if (probeMsSince(requested) > 120000.0) {
+      std::printf("plate-probe: FAIL — the job did not stop within 120 s of the cancel\n");
+      std::fflush(stdout);
+      std::_Exit(1);  // the worker still runs; a join here would wait for it
+    }
+    bool mine = false;
+    (void)reporter.poll(*solver, mine);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  const double stoppedMs = probeMsSince(requested);
+  // A dropped job stays dropped and publishes nothing: held for 100 ms after the stop.
+  bool published = solver->takePlateAutoResult().has_value();
+  bool liveAgain = false;
+  const ProbeClock::time_point hold = ProbeClock::now();
+  while (!published && !liveAgain && probeMsSince(hold) < 100.0) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    liveAgain = solver->plateJobLive(token);
+    published = solver->takePlateAutoResult().has_value();
+  }
+  if (liveAgain) {
+    std::printf("plate-probe: FAIL — the job was live after the stop\n");
+    std::fflush(stdout);
+    return 1;
+  }
+  std::printf("plate-probe: stopped after %.1f ms; published=%d\n", stoppedMs, published ? 1 : 0);
+  std::fflush(stdout);
+  if (published) return 1;
+  if (reporter.engineOffGpu(*solver, gpu)) {
+    std::fprintf(stderr, "plate-probe: SKIP — %s\n", reporter.engine().c_str());
+    return 125;
+  }
+  return 0;
+}
 
 }  // namespace
 
@@ -591,6 +781,18 @@ int runPlateE2eCommand(const Options& opts) {
                  "--plate-use-sample)\n");
     return 1;
   }
+  // E19 run window (lead ruling 30): the cancel probe replaces the synchronous solve. The run is
+  // admitted and refused exactly as above; the worker prepares it (CoolProp tables included) as
+  // it does for the window.
+  if (opts.plateCancelProbe.has_value()) {
+    if (plateRun->coupledCycleSpec.has_value()) {
+      std::fprintf(stderr, "plate-probe: this design runs as a coupled job; the probe stops "
+                           "plate-auto jobs only\n");
+      return 1;
+    }
+    return runPlateCancelProbe(opts, *input, token, plateRun->coolantFluid);
+  }
+
   cryo::PlateSimInput solvedInput = *input;
   const bool needsFloodedPrep =
       input->wettedMode == cryo::WettedMode::FloodedPool && input->flooded.has_value();

@@ -24,6 +24,23 @@ struct SweepOption {
   int points{0};      ///< N, a non-negative integer.
 };
 
+/// E19 run window (lead ruling 30): the operand of --plate-cancel-probe, a headless measure of
+/// how long the worker takes to stop a plate-auto job. One trigger, optionally followed by
+/// ",destroy" (destroy the SolverThread at the trigger instead of calling requestPlateCancel).
+struct PlateCancelProbe {
+  enum class Trigger {
+    Fraction,  ///< fraction:<f>: the first poll whose solve fraction is at least f (f >= 0).
+    Note,      ///< note:<text>: the first poll whose progress note contains the text.
+    Ms,        ///< ms:<n>: n milliseconds after the submit (n >= 0).
+  };
+  Trigger trigger{Trigger::Fraction};
+  double fraction{0};
+  std::string note;
+  int ms{0};
+  bool destroy{false};
+  std::string text;  ///< the operand as given, printed on the trigger line.
+};
+
 struct PlatePowerTarget {
   std::string label;
   double junctionC;
@@ -59,6 +76,10 @@ struct Options {
   std::string dumpPlateJson;    ///< --dump-plate-json <path>
   bool checkInputVsLower{false};  ///< --check-input-vs-lower
   bool plateAsync{false};         ///< --plate-async
+  /// --plate-cancel-probe <trigger>[,destroy] (E19, ruling 30): with --run-plate, skip the
+  /// synchronous solve, submit the run to a SolverThread as a tokened plate-auto job and stop it
+  /// at the trigger. Absent when the flag is absent.
+  std::optional<PlateCancelProbe> plateCancelProbe;
   bool plateCoupled{false};       ///< --plate-coupled (v0.5 coupled solve-for-power, D-V5-6)
   std::optional<PlatePowerTarget> plateSolveFor;  ///< --plate-solve-for LABEL:TJC (TJ in °C).
   bool runPlateLoop{false};       ///< --run-plate-loop (E13/P2 loop of plates, D-E13-17)
@@ -131,6 +152,11 @@ struct Options {
 /// --plate-backend, --cpu-threads) and --export-time; any flag that selects or extends another
 /// run (--run-plate, --run-cycle, --export-dir, ...) is refused with a parseError that names it.
 /// With --sweep, --export-time no longer needs --export-dir.
+///
+/// E19 (ruling 30): --plate-cancel-probe is strict: its operand is fraction:<f> (a finite f >= 0),
+/// note:<text> (non-empty) or ms:<n> (an integer >= 0), optionally followed by ",destroy"; it
+/// needs --run-plate and refuses --plate-async, --dump-plate-json, --plate-coupled,
+/// --run-plate-loop, --dump-plate-loop-json, --export-dir and --run-transient (parseError).
 Options parseArgs(int argc, char** argv);
 #ifdef _WIN32
 /// Read only --state-dir's operand from the wide argv supplied by the process entry point.

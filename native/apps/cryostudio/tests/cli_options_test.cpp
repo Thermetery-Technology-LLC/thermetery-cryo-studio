@@ -500,5 +500,74 @@ int main() {
     check(surface.surfaceSmoke && !surface.previewBenchmark, "surface smoke flag parses independently");
     check(benchmark.previewBenchmark && !benchmark.surfaceSmoke, "preview benchmark flag parses independently");
   }
+  // E19 run window (ruling 30): --plate-cancel-probe.
+  {
+    using Trigger = cryostudio::PlateCancelProbe::Trigger;
+    check(!parse({"cryostudio", "--run-plate"}).plateCancelProbe.has_value(),
+          "--plate-cancel-probe is absent by default");
+    const cryostudio::Options f =
+        parse({"cryostudio", "--open", "d.json", "--run-plate", "--plate-cancel-probe",
+               "fraction:0.3"});
+    check(f.parseError.empty() && f.plateCancelProbe &&
+              f.plateCancelProbe->trigger == Trigger::Fraction &&
+              f.plateCancelProbe->fraction == 0.3 && !f.plateCancelProbe->destroy &&
+              f.plateCancelProbe->text == "fraction:0.3",
+          "--plate-cancel-probe fraction:0.3 parsed");
+    const cryostudio::Options n =
+        parse({"cryostudio", "--run-plate", "--plate-cancel-probe", "note:voxelizing mesh"});
+    check(n.parseError.empty() && n.plateCancelProbe &&
+              n.plateCancelProbe->trigger == Trigger::Note &&
+              n.plateCancelProbe->note == "voxelizing mesh",
+          "--plate-cancel-probe note:<text> parsed");
+    const cryostudio::Options m =
+        parse({"cryostudio", "--run-plate", "--plate-cancel-probe", "ms:250,destroy"});
+    check(m.parseError.empty() && m.plateCancelProbe &&
+              m.plateCancelProbe->trigger == Trigger::Ms && m.plateCancelProbe->ms == 250 &&
+              m.plateCancelProbe->destroy && m.plateCancelProbe->text == "ms:250,destroy",
+          "--plate-cancel-probe ms:<n>,destroy parsed");
+    const cryostudio::Options two =
+        parse({"cryostudio", "--run-plate", "--plate-cancel-probe", "fraction:2"});
+    check(two.parseError.empty() && two.plateCancelProbe && two.plateCancelProbe->fraction == 2.0,
+          "--plate-cancel-probe accepts a fraction that can never be reached");
+    for (const char* bad : {"fraction:", "fraction:x", "fraction:-0.1", "fraction:nan",
+                            "note:", "note:,destroy", "ms:", "ms:-3", "ms:1.5", "seconds:2",
+                            "destroy", ",destroy"}) {
+      const cryostudio::Options o = parse({"cryostudio", "--run-plate", "--plate-cancel-probe", bad});
+      if (o.parseError.find("--plate-cancel-probe: expected") == std::string::npos) {
+        std::fprintf(stderr, "FAIL: --plate-cancel-probe accepted '%s' (parseError '%s')\n", bad,
+                     o.parseError.c_str());
+        ++failures;
+      }
+    }
+    check(parse({"cryostudio", "--run-plate", "--plate-cancel-probe"})
+                  .parseError.find("--plate-cancel-probe: expected") != std::string::npos,
+          "--plate-cancel-probe needs an operand");
+    check(parse({"cryostudio", "--run-plate", "--plate-cancel-probe", "--plate-async"})
+                  .parseError.find("--plate-cancel-probe: expected") != std::string::npos,
+          "--plate-cancel-probe rejects an operand that starts with --");
+    check(parse({"cryostudio", "--open", "d.json", "--plate-cancel-probe", "fraction:0.3"})
+                  .parseError == "--plate-cancel-probe requires --run-plate",
+          "--plate-cancel-probe without --run-plate is a usage error");
+    const std::vector<std::vector<std::string>> probeConflicts = {
+        {"--plate-async"}, {"--dump-plate-json", "p.json"}, {"--plate-coupled"},
+        {"--run-plate-loop"}, {"--dump-plate-loop-json", "l.json"}, {"--export-dir", "out"},
+        {"--run-transient"}};
+    for (const std::vector<std::string>& extra : probeConflicts) {
+      std::vector<std::string> args = {"cryostudio", "--open", "d.json", "--run-plate",
+                                       "--plate-cancel-probe", "fraction:0.3"};
+      args.insert(args.end(), extra.begin(), extra.end());
+      std::vector<char*> argv;
+      for (std::string& a : args) argv.push_back(a.data());
+      const cryostudio::Options o =
+          cryostudio::parseArgs(static_cast<int>(argv.size()), argv.data());
+      const std::string want = "--plate-cancel-probe cannot be combined with " + extra.front();
+      if (o.parseError != want) {
+        std::fprintf(stderr, "FAIL: %s beside --plate-cancel-probe: got '%s'\n",
+                     extra.front().c_str(), o.parseError.c_str());
+        ++failures;
+      }
+    }
+  }
+
   return failures == 0 ? 0 : 1;
 }

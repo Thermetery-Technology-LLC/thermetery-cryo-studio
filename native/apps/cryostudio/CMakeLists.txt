@@ -1669,6 +1669,51 @@ if(CRYO_BUILD_TESTS)
     SKIP_REGULAR_EXPRESSION "plate_gpu_fallback_skip: SKIPPED-NO-GPU"
     ENVIRONMENT "CRYO_HOST_MEMORY_BYTES=268435456")
 
+  # E19 run window (lead ruling 30): the headless cancel probe of --run-plate. The die-region
+  # fixture at 0.25 mm (written by plate_cancel_probe.cmake) goes to the worker's own backend as a
+  # tokened plate-auto job; at 30 % of its solve the probe cancels it and requires the stop
+  # (plateJobLive false) with nothing published. No time is asserted. The no-trigger case asks
+  # for a fraction that can never be reached: the job finishes and the probe exits 1. The GPU
+  # case runs the same on the GPU (six chunk boundaries at this size) and SKIPs without a usable
+  # device or after a CPU fallback (exit 125, mapped to the skip regex by the script). The
+  # fallback case forces that fallback with a 768 MiB budget (it admits the CPU run and leaves
+  # less than the GPU path needs, as in gpu::plate_gpu_fallback_skip) and requires the stop and
+  # then exit 125. E0 (manual coolant temperature, channels off), so registered outside
+  # CRYO_BUILD_COOLPROP.
+  foreach(_probe "cpu;cryostudio::plate_cancel_probe;fraction:0.3;stopped"
+                 "cpu;cryostudio::plate_cancel_probe_no_trigger;fraction:2;finished"
+                 "gpu;gpu::plate_cancel_probe;fraction:0.3;stopped"
+                 "gpu;gpu::plate_cancel_probe_fallback;fraction:0.3;fallback")
+    list(GET _probe 0 _probe_backend)
+    list(GET _probe 1 _probe_name)
+    list(GET _probe 2 _probe_trigger)
+    list(GET _probe 3 _probe_expect)
+    string(REPLACE "::" "_" _probe_dir "${_probe_name}")
+    add_test(NAME "${_probe_name}"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-die-region.design.json"
+                     "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/${_probe_dir}"
+                     "-DVOXEL=0.00025"
+                     "-DTRIGGER=${_probe_trigger}"
+                     "-DEXPECT=${_probe_expect}"
+                     "-DBACKEND=${_probe_backend}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_cancel_probe.cmake")
+    if(_probe_expect STREQUAL "fallback")
+      set_tests_properties("${_probe_name}" PROPERTIES
+        LABELS "gpu;app"
+        SKIP_REGULAR_EXPRESSION "plate_cancel_probe: SKIPPED-NO-GPU"
+        ENVIRONMENT "CRYO_HOST_MEMORY_BYTES=805306368")
+    elseif(_probe_backend STREQUAL "gpu")
+      set_tests_properties("${_probe_name}" PROPERTIES
+        LABELS "gpu;app"
+        SKIP_RETURN_CODE 125
+        SKIP_REGULAR_EXPRESSION "plate_cancel_probe: SKIPPED-NO-GPU")
+    else()
+      set_tests_properties("${_probe_name}" PROPERTIES LABELS "cpu;app;plate")
+    endif()
+  endforeach()
+
   # E19 no-cap (ruling 18): the same for --run-transient. 768 MiB admits the march of this design
   # (on the GB10 the smallest admitted budget measured 611992576 bytes: the grid, its 48 B per cell
   # and the default 512 MiB keyframe budget) and leaves less than the GPU path's need (the GPU ran

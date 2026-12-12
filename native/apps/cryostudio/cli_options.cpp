@@ -110,6 +110,39 @@ bool parseSweepOperand(std::string_view operand, SweepOption& sweep) {
   return true;
 }
 
+// E19 run window (ruling 30): fraction:<f> | note:<text> | ms:<n>, optionally ",destroy".
+bool parseCancelProbeOperand(std::string_view operand, PlateCancelProbe& probe) {
+  PlateCancelProbe parsed;
+  parsed.text = std::string(operand);
+  constexpr std::string_view kDestroy = ",destroy";
+  if (operand.ends_with(kDestroy)) {
+    parsed.destroy = true;
+    operand.remove_suffix(kDestroy.size());
+  }
+  constexpr std::string_view kFraction = "fraction:";
+  constexpr std::string_view kNote = "note:";
+  constexpr std::string_view kMs = "ms:";
+  if (operand.starts_with(kFraction)) {
+    parsed.trigger = PlateCancelProbe::Trigger::Fraction;
+    if (!parseFiniteReal(operand.substr(kFraction.size()), parsed.fraction) ||
+        parsed.fraction < 0.0) {
+      return false;
+    }
+  } else if (operand.starts_with(kNote)) {
+    parsed.trigger = PlateCancelProbe::Trigger::Note;
+    parsed.note = std::string(operand.substr(kNote.size()));
+    if (parsed.note.empty()) return false;
+  } else if (operand.starts_with(kMs)) {
+    parsed.trigger = PlateCancelProbe::Trigger::Ms;
+    const std::string digits(operand.substr(kMs.size()));
+    if (!parseNonNegativeInt(digits.c_str(), parsed.ms)) return false;
+  } else {
+    return false;
+  }
+  probe = std::move(parsed);
+  return true;
+}
+
 // E18 2E.7: a strict path operand (present, non-empty, not the next flag).
 bool takePathOperand(int argc, char** argv, int& i, std::string& out) {
   if (i + 1 >= argc || argv[i + 1][0] == '\0' ||
@@ -314,6 +347,21 @@ Options parseArgs(int argc, char** argv) {
       o.checkInputVsLower = true;
     } else if (std::strcmp(argv[i], "--plate-async") == 0) {
       o.plateAsync = true;
+    } else if (std::strcmp(argv[i], "--plate-cancel-probe") == 0) {
+      // E19 run window (ruling 30): strict like --sweep; the operand's shape is checked here.
+      std::string operand;
+      if (!takePathOperand(argc, argv, i, operand)) {
+        o.parseError = "--plate-cancel-probe: expected fraction:<f>, note:<text> or ms:<n>, "
+                       "optionally followed by ,destroy";
+        return o;
+      }
+      PlateCancelProbe probe;
+      if (!parseCancelProbeOperand(operand, probe)) {
+        o.parseError = "--plate-cancel-probe: expected fraction:<f>, note:<text> or ms:<n>, "
+                       "optionally followed by ,destroy, got '" + operand + "'";
+        return o;
+      }
+      o.plateCancelProbe = std::move(probe);
     } else if (std::strcmp(argv[i], "--plate-coupled") == 0) {
       o.plateCoupled = true;
     } else if (std::strcmp(argv[i], "--plate-solve-for") == 0) {
@@ -485,6 +533,30 @@ Options parseArgs(int argc, char** argv) {
       return o;
     }
     o.plateBackend = "gpu";
+  }
+  // E19 run window (ruling 30): the cancel probe is a mode of --run-plate that publishes and
+  // writes nothing, so it refuses the flags that compare, dump or export a result and the other
+  // run paths.
+  if (o.plateCancelProbe.has_value()) {
+    if (!o.runPlateHeadless) {
+      o.parseError = "--plate-cancel-probe requires --run-plate";
+      return o;
+    }
+    const std::pair<bool, const char*> probeConflicts[] = {
+        {o.plateAsync, "--plate-async"},
+        {!o.dumpPlateJson.empty(), "--dump-plate-json"},
+        {o.plateCoupled, "--plate-coupled"},
+        {o.runPlateLoop, "--run-plate-loop"},
+        {!o.dumpPlateLoopJson.empty(), "--dump-plate-loop-json"},
+        {!o.exportDir.empty(), "--export-dir"},
+        {o.runTransient, "--run-transient"},
+    };
+    for (const auto& [set, flag] : probeConflicts) {
+      if (set) {
+        o.parseError = std::string("--plate-cancel-probe cannot be combined with ") + flag;
+        return o;
+      }
+    }
   }
   if (o.simulateCloseAt.has_value() && !o.frameLimited) {
     o.parseError = "--simulate-close-at requires --frames";
