@@ -536,7 +536,8 @@ Options parseArgs(int argc, char** argv) {
   }
   // E19 run window (ruling 30): the cancel probe is a mode of --run-plate that publishes and
   // writes nothing, so it refuses the flags that compare, dump or export a result and the other
-  // run paths.
+  // run paths, among them every command selectHeadlessCommand picks before the plate run (it
+  // would run instead and drop the probe silently).
   if (o.plateCancelProbe.has_value()) {
     if (!o.runPlateHeadless) {
       o.parseError = "--plate-cancel-probe requires --run-plate";
@@ -550,6 +551,18 @@ Options parseArgs(int argc, char** argv) {
         {!o.dumpPlateLoopJson.empty(), "--dump-plate-loop-json"},
         {!o.exportDir.empty(), "--export-dir"},
         {o.runTransient, "--run-transient"},
+        {!o.dumpTransientJson.empty(), "--dump-transient-json"},
+        {o.listPlateDevices, "--list-plate-devices"},
+        {o.wsSmoke, "--ws-smoke"},
+        {o.surfaceSmoke, "--surface-smoke"},
+        {o.previewBenchmark, "--plate-preview-benchmark"},
+        {!o.dumpFieldPath.empty(), "--dump-field"},
+        {!o.dump3dPath.empty(), "--dump-3d"},
+        {o.solveAsync, "--solve-async"},
+        {!o.saveRtIn.empty(), "--save-roundtrip"},
+        {o.checkTransientGoldens, "--check-transient-goldens"},
+        {o.checkSlhxValidation, "--check-slhx-validation"},
+        {!o.checkCoolantTableIn.empty(), "--check-coolant-table"},
     };
     for (const auto& [set, flag] : probeConflicts) {
       if (set) {

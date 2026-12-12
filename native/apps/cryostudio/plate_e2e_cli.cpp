@@ -47,6 +47,13 @@
 #include "cryo/props.hpp"
 #endif
 
+#ifdef _WIN32
+// E19 --plate-cancel-probe: winmm's timer resolution (declared here, not through <windows.h>,
+// whose min/max macros this file does not want). MMRESULT is UINT; 0 is TIMERR_NOERROR.
+extern "C" __declspec(dllimport) unsigned int __stdcall timeBeginPeriod(unsigned int uPeriod);
+extern "C" __declspec(dllimport) unsigned int __stdcall timeEndPeriod(unsigned int uPeriod);
+#endif
+
 namespace cryostudio {
 
 namespace {
@@ -174,6 +181,48 @@ bool solveCycleForPlate(cryo::app::AppState& app) {
 // is flushed, so a caller reading a long run sees it as it happens.
 using ProbeClock = std::chrono::steady_clock;
 
+/// The probe polls about once per millisecond with sleep_for(1 ms). On Windows that sleep rounds
+/// up to the system timer step, 15.625 ms by default, which would add up to one step to every
+/// time the probe prints; the probe asks for a 1 ms timer for its own lifetime. A no-op elsewhere.
+class ProbeTimerResolution {
+ public:
+  ProbeTimerResolution() {
+#ifdef _WIN32
+    active_ = timeBeginPeriod(1) == 0;
+#endif
+  }
+  ~ProbeTimerResolution() {
+#ifdef _WIN32
+    if (active_) (void)timeEndPeriod(1);
+#endif
+  }
+  ProbeTimerResolution(const ProbeTimerResolution&) = delete;
+  ProbeTimerResolution& operator=(const ProbeTimerResolution&) = delete;
+
+ private:
+  bool active_{false};
+};
+
+/// What the probe compares to see whether the job moved: the note and the last solve report.
+struct ProbeMark {
+  std::string note;
+  bool hasSolve{false};
+  std::int64_t solveIndex{0};
+  std::int64_t iteration{0};
+  bool operator==(const ProbeMark&) const = default;
+};
+
+ProbeMark probeMark(const SolverThread::ProgressSnapshot& snapshot) {
+  ProbeMark mark;
+  mark.note = snapshot.note;
+  if (snapshot.solve.has_value()) {
+    mark.hasSolve = true;
+    mark.solveIndex = snapshot.solve->solveIndex;
+    mark.iteration = snapshot.solve->iteration;
+  }
+  return mark;
+}
+
 double probeMsSince(ProbeClock::time_point from) {
   return std::chrono::duration<double, std::milli>(ProbeClock::now() - from).count();
 }
@@ -255,6 +304,7 @@ int runPlateCancelProbe(const Options& opts, cryo::PlateSimInput input,
                         std::optional<cryo::CoolantFluidSpec> fluid) {
   const PlateCancelProbe& probe = *opts.plateCancelProbe;
   const bool gpu = opts.plateBackend == "gpu";
+  const ProbeTimerResolution timerResolution;
   auto solver = std::make_unique<SolverThread>();
   solver->setBackendPreference(gpu ? cryo::conduction::BackendPreference::Gpu
                                    : cryo::conduction::BackendPreference::Cpu,
@@ -295,6 +345,14 @@ int runPlateCancelProbe(const Options& opts, cryo::PlateSimInput input,
   }
 
   if (probe.destroy) {
+    // The trigger can fire on the snapshot of a job the worker has already dropped.
+    if (!solver->plateJobLive(token)) {
+      const bool published = solver->takePlateAutoResult().has_value();
+      std::printf("plate-probe: the job finished before the trigger, t=%.1f ms; published=%d\n",
+                  probeMsSince(submitted), published ? 1 : 0);
+      std::fflush(stdout);
+      return 1;
+    }
     std::printf("plate-probe: destroy requested t=%.1f ms trigger=%s%s\n", triggerT,
                 probe.text.c_str(), at);
     std::fflush(stdout);
@@ -315,6 +373,24 @@ int runPlateCancelProbe(const Options& opts, cryo::PlateSimInput input,
     std::fflush(stdout);
     return 1;
   }
+  // The cancel must interrupt the job, not merely discard it at the end: the worker's monitor
+  // and onProgress check the cancel before they publish, so after the request the job's note
+  // and solve report may move at most once (one publish whose check ran just before the
+  // request). A job that went on solving moves on every report. Counted from the first of the
+  // job's own snapshots read after the request.
+  std::optional<ProbeMark> lastMark;
+  int movesAfterRequest = 0;
+  const auto watchMoves = [&](const SolverThread::ProgressSnapshot& seen, bool mine) {
+    if (!mine) return;
+    const ProbeMark mark = probeMark(seen);
+    if (lastMark.has_value() && !(mark == *lastMark)) ++movesAfterRequest;
+    lastMark = mark;
+  };
+  {
+    bool mine = false;
+    const SolverThread::ProgressSnapshot first = reporter.poll(*solver, mine);
+    watchMoves(first, mine);
+  }
   // The stop: the first poll at which the worker has dropped the job (after its release).
   while (solver->plateJobLive(token)) {
     if (probeMsSince(requested) > 120000.0) {
@@ -323,8 +399,14 @@ int runPlateCancelProbe(const Options& opts, cryo::PlateSimInput input,
       std::_Exit(1);  // the worker still runs; a join here would wait for it
     }
     bool mine = false;
-    (void)reporter.poll(*solver, mine);
+    const SolverThread::ProgressSnapshot seen = reporter.poll(*solver, mine);
+    watchMoves(seen, mine);
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  {
+    bool mine = false;
+    const SolverThread::ProgressSnapshot seen = reporter.poll(*solver, mine);
+    watchMoves(seen, mine);
   }
   const double stoppedMs = probeMsSince(requested);
   // A dropped job stays dropped and publishes nothing: held for 100 ms after the stop.
@@ -338,6 +420,12 @@ int runPlateCancelProbe(const Options& opts, cryo::PlateSimInput input,
   }
   if (liveAgain) {
     std::printf("plate-probe: FAIL — the job was live after the stop\n");
+    std::fflush(stdout);
+    return 1;
+  }
+  if (movesAfterRequest > 1) {
+    std::printf("plate-probe: FAIL — the job went on after the cancel (%d progress updates)\n",
+                movesAfterRequest);
     std::fflush(stdout);
     return 1;
   }

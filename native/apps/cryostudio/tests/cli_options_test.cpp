@@ -551,7 +551,13 @@ int main() {
     const std::vector<std::vector<std::string>> probeConflicts = {
         {"--plate-async"}, {"--dump-plate-json", "p.json"}, {"--plate-coupled"},
         {"--run-plate-loop"}, {"--dump-plate-loop-json", "l.json"}, {"--export-dir", "out"},
-        {"--run-transient"}};
+        {"--run-transient"},
+        // Every command selectHeadlessCommand picks before the plate run (it would run instead).
+        {"--dump-transient-json", "t.json"}, {"--list-plate-devices"}, {"--ws-smoke"},
+        {"--surface-smoke"}, {"--plate-preview-benchmark"}, {"--dump-field", "f.json"},
+        {"--dump-3d", "s.json"}, {"--solve-async"}, {"--save-roundtrip", "a.json", "b.json"},
+        {"--check-transient-goldens"}, {"--gen-transient-goldens"}, {"--check-slhx-validation"},
+        {"--check-coolant-table", "in.json", "out.json"}};
     for (const std::vector<std::string>& extra : probeConflicts) {
       std::vector<std::string> args = {"cryostudio", "--open", "d.json", "--run-plate",
                                        "--plate-cancel-probe", "fraction:0.3"};
@@ -560,7 +566,9 @@ int main() {
       for (std::string& a : args) argv.push_back(a.data());
       const cryostudio::Options o =
           cryostudio::parseArgs(static_cast<int>(argv.size()), argv.data());
-      const std::string want = "--plate-cancel-probe cannot be combined with " + extra.front();
+      const std::string flag =
+          extra.front() == "--gen-transient-goldens" ? "--check-transient-goldens" : extra.front();
+      const std::string want = "--plate-cancel-probe cannot be combined with " + flag;
       if (o.parseError != want) {
         std::fprintf(stderr, "FAIL: %s beside --plate-cancel-probe: got '%s'\n",
                      extra.front().c_str(), o.parseError.c_str());

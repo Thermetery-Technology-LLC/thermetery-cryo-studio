@@ -166,7 +166,7 @@ set_source_files_properties(build_info.cpp PROPERTIES COMPILE_DEFINITIONS
 
 # Win32 native file dialogs (IFileOpenDialog / IFileSaveDialog) need the COM + shell libraries.
 if(WIN32)
-  target_link_libraries(cryostudio PRIVATE ole32 uuid shell32)
+  target_link_libraries(cryostudio PRIVATE ole32 uuid shell32 winmm)  # winmm: --plate-cancel-probe's 1 ms timer
 endif()
 target_include_directories(cryostudio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 # The generated font_data.cpp lives in the binary dir but includes the source-dir font_data.hpp.
@@ -1672,7 +1672,10 @@ if(CRYO_BUILD_TESTS)
   # E19 run window (lead ruling 30): the headless cancel probe of --run-plate. The die-region
   # fixture at 0.25 mm (written by plate_cancel_probe.cmake) goes to the worker's own backend as a
   # tokened plate-auto job; at 30 % of its solve the probe cancels it and requires the stop
-  # (plateJobLive false) with nothing published. No time is asserted. The no-trigger case asks
+  # (plateJobLive false) with nothing published, and requires that the job did not go on solving
+  # after the cancel (at most one progress update after the request). No time is asserted. The
+  # GPU case cancels at 1 % (after the first fine chunks), so chunks are left for a job that
+  # ignored the cancel to report. The no-trigger case asks
   # for a fraction that can never be reached: the job finishes and the probe exits 1. The GPU
   # case runs the same on the GPU (six chunk boundaries at this size) and SKIPs without a usable
   # device or after a CPU fallback (exit 125, mapped to the skip regex by the script). The
@@ -1682,7 +1685,7 @@ if(CRYO_BUILD_TESTS)
   # CRYO_BUILD_COOLPROP.
   foreach(_probe "cpu;cryostudio::plate_cancel_probe;fraction:0.3;stopped"
                  "cpu;cryostudio::plate_cancel_probe_no_trigger;fraction:2;finished"
-                 "gpu;gpu::plate_cancel_probe;fraction:0.3;stopped"
+                 "gpu;gpu::plate_cancel_probe;fraction:0.01;stopped"
                  "gpu;gpu::plate_cancel_probe_fallback;fraction:0.3;fallback")
     list(GET _probe 0 _probe_backend)
     list(GET _probe 1 _probe_name)
