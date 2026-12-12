@@ -141,7 +141,9 @@ inline constexpr double kMgAlphaC = 200.0;
 struct GpuSolveStats {
   int64_t chunks{0};             ///< chunks submitted (excludes init/final passes).
   int64_t iterations{0};         ///< chunk-quantized iteration count (== Σ chunkIters).
-  std::vector<double> chunkMs;   ///< GPU milliseconds per chunk, submission order.
+  /// GPU milliseconds per chunk, submission order; a coarse chunk split for a solve monitor
+  /// (setSolveMonitor) has one entry, the sum of its sub-submissions.
+  std::vector<double> chunkMs;
   /// Iterations per submitted chunk, submission order — ALWAYS filled, size() == chunks.
   /// Under the default two-tier schedule the entries are kFineChunkIterations for the fine
   /// prefix and kChunkIterations after it; under CRYO_GPU_CHUNK=uniform every entry is
@@ -234,7 +236,18 @@ class GpuBackend final : public ConductionBackend {
   /// iteration 0 after the initial residual and then each chunk boundary, every report right
   /// after residualHistory grows and before the exit tests; the internal-failure CPU fallback
   /// passes it on. Never called while a command buffer is pending or being recorded.
+  /// While a monitor is installed and the fine chunk CB exists (two-tier latch, non-zero
+  /// prefix), each COARSE chunk is submitted as kChunkIterations / fineK_ fine sub-chunks and
+  /// the monitor also gets a report after each of them but the last (iterations 60, 70, 80, 90
+  /// under the defaults): no exit test runs there and residualHistory does not grow, so such a
+  /// report can show a residual at or below the tolerance before the solve ends. T, the
+  /// iteration count, residualHistory and lastStats() (one chunkIters entry and one chunkMs
+  /// entry, the sum of its sub-submissions, per coarse chunk) are those of an unmonitored solve.
   void setSolveMonitor(SolveMonitor monitor) override { monitor_ = std::move(monitor); }
+  /// Diagnostic only: chunk command buffers submitted over this backend's life (a split coarse
+  /// chunk counts each of its sub-submissions). The tests read it to see that a solve without a
+  /// monitor is never split and that a cancel submits nothing more.
+  int64_t chunkSubmitCount() const { return chunkSubmits_; }
   /// The limits the guard reads: the device's own, unless lowered for a test.
   const memory::DeviceLimits& deviceLimits() const { return limits_; }
   /// Test seam: the guard reads the element-wise minimum of `limits` and the device's real
@@ -449,6 +462,7 @@ class GpuBackend final : public ConductionBackend {
   bool guardMissed_{false};
   int64_t arenaBufferCreates_{0};
   SolveMonitor monitor_;  ///< E19 run window (setSolveMonitor); empty: no reports.
+  int64_t chunkSubmits_{0};  ///< chunkSubmitCount(); diagnostic, never read by the solve.
   memory::DeviceLimits realDeviceLimits() const;
   std::mutex adaptiveExecutionMutex_;
   std::shared_ptr<adaptive::DiffusionExecutionBackend> adaptiveExecution_;

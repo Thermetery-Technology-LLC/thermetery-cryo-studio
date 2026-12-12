@@ -240,7 +240,10 @@ struct SolveIteration {
 /// pass; it must not alter solver state. It may stop the solve by throwing SolveCancelled,
 /// which solve() propagates: a cancel never causes a CPU fallback and no field is published;
 /// fallbackReason() stays as that solve left it (empty, unless the solve had already fallen
-/// back to the CPU). Absent => never called and nothing changes.
+/// back to the CPU). Absent => never called and nothing changes. On the GPU a monitored solve
+/// also reports between chunk boundaries, where no exit test runs and residualHistory does not
+/// grow, so a report can show a residual at or below the tolerance (or an iteration at or past
+/// maxIterations) before the solve ends.
 using SolveMonitor = std::function<void(const SolveIteration&)>;
 /// Thrown to stop a run (by a SolveMonitor or a progress callback; from round 2 also by an
 /// engine pass whose cancel predicate is true). Deliberately NOT a std::exception.

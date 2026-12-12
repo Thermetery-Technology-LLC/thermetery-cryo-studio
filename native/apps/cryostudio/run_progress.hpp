@@ -28,7 +28,10 @@ struct SolveProgress {
   std::int64_t iteration{0};
   double residual{std::numeric_limits<double>::quiet_NaN()};
   double tolerance{0.0};
-  double fraction{0.0};     ///< monotone within solveIndex; 1 only on that solve's last report
+  /// Monotone within solveIndex; 1 on that solve's last report, and earlier only on a GPU
+  /// report between chunk boundaries whose residual is already at the tolerance or whose
+  /// iteration already reaches maxIterations (the engine tests both at the chunk's end).
+  double fraction{0.0};
   bool singleSolve{false};  ///< solve 1 started right after cryo::plate::kSingleSolveProgressNote
 };
 
