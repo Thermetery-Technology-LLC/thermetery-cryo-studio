@@ -29,6 +29,8 @@ namespace cryo::coupled {
 using PlateLoopProgressFn = std::function<void(std::optional<double>, const std::string&)>;
 /// Polled BEFORE every plate solve (a running simulatePlate is atomic). true ⇒ ok=false,
 /// cancelled=true, error="cancelled"; stations already solved are returned.
+/// A cryo::conduction::SolveCancelled thrown by onProgress or by the backend's solve monitor is
+/// not caught: it propagates out of runPlateLoop / runSecondaryLoop and nothing is returned.
 using PlateLoopCancelFn = std::function<bool()>;
 /// Station evaluator seam. Production = simulatePlate(input, tables.sat, backend, {}, tables.liquid).
 using PlateLoopStationEvaluator =

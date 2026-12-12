@@ -1250,14 +1250,16 @@ if(CRYO_BUILD_TESTS)
     solver_thread.cpp
     run_progress.cpp              # E19 run window: the worker's SolveTracker
     crash_handler.cpp             # solver_thread.cpp publishes crash-report breadcrumbs
-    transient_pool_context.cpp)  # E9/β: the worker's dynamic-pool run-context builder
+    transient_pool_context.cpp   # E9/β: the worker's dynamic-pool run-context builder
+    plate_cli_json.cpp)          # E19 run window (P7): the canonical dumps the lanes are compared by
   # TEMPORARY WP-B link stub — deleted at the WP-A merge (solver_thread.cpp's loop mailbox
   # references cryo::coupled::runPlateLoop, which has no definition until WP-A lands).
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_loop_stub.cpp")
     target_sources(cryostudio_solver_thread_test PRIVATE plate_loop_stub.cpp)
   endif()
   target_include_directories(cryostudio_solver_thread_test PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")  # bath_fluids.hpp (prepareBathRun)
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src"  # bath_fluids.hpp (prepareBathRun)
+    "${CMAKE_SOURCE_DIR}/libs/core/src")  # json_adapters.hpp and the loop writers (plate_cli_json.cpp)
   # E18 2F.5: cryo_coolant for the CoolProp-free preview route (previewCoolantWithoutProps).
   target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_plate cryo_app cryo_coolant)
   if(CRYO_BUILD_COOLPROP)

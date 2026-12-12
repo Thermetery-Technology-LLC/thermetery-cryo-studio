@@ -33,13 +33,13 @@
 // beside the plate solve; later ownership work added token metadata and atomic progress
 // attribution without changing either solver's arithmetic.
 //
-// MID-SOLVE CANCEL (E19 run window): a cancelled plate-auto job (the window's Run) stops at its
+// MID-SOLVE CANCEL (E19 run window): a cancelled plate-auto, coupled or loop job stops at its
 // next stage mark, CG iteration (CPU) or chunk boundary (GPU). The lane installs a SolveMonitor
 // on the conduction backend and both it and the progress callback throw
-// cryo::conduction::SolveCancelled once the job's token is cancelled; the lane catches it, frees
-// what the backend retained, and publishes nothing. The same monitor feeds the measured
-// SolveProgress of the snapshot. The legacy, coupled, loop, transient, scrub, cycle and boot lanes
-// keep their own checkpoints (a running simulatePlate there finishes).
+// cryo::conduction::SolveCancelled once the job is cancelled; the lane catches it, frees what the
+// backend retained, and publishes nothing. The same monitor feeds the measured SolveProgress of
+// the snapshot. The legacy, transient, scrub, cycle and boot lanes keep their own checkpoints (a
+// running simulatePlate there finishes).
 //
 // COOLPROP: the cycle/boot paths need the props backend, guarded on CRYO_HAVE_COOLPROP. Built
 // WITHOUT CoolProp, submitCycle still publishes an error-shaped SystemResult ("rebuild with
@@ -291,8 +291,9 @@ class SolverThread {
   // the Done shape (result + ownership token).
   std::optional<Done> takePlateAutoResult();
   // Cancels exactly a known queued/captured plate generation: its result is never published,
-  // and a plate-auto job stops at its next stage mark, CG iteration or GPU chunk (the other
-  // plate-family lanes stop at their own checkpoints; a running simulatePlate there finishes).
+  // and a plate-auto, coupled or loop job stops at its next stage mark, CG iteration or GPU
+  // chunk (the legacy plate lane stops at its own checkpoints; a running simulatePlate there
+  // finishes).
   // An old/unknown token cannot cancel a later job. UI also releases its claim with
   // AppState::cancelRunPlate. Untokened legacy jobs are unaffected.
   bool requestPlateCancel(const cryo::app::EngineJobToken& token);
@@ -308,8 +309,9 @@ class SolverThread {
   // (loops[COLD_LOOP_INDEX].evaporator overridden per candidate); `commandedChargeKg` = compressor
   // refrigerantCharge/1000 (nullopt ⇒ no per-candidate chargeInverse). COOLPROP-off ⇒ an
   // error-shaped result (rebuild-with-CoolProp message). Coalescing: replaces any not-yet-started
-  // coupled job. The coupled module reports progress only on its final forward solve (probes are
-  // silent), carried through the same progress transport as the plate paths.
+  // coupled job. The coupled module reports stage notes only on its final forward solve (probes
+  // are silent), carried through the same progress transport as the plate paths; the solve
+  // progress (SolveProgress) of every probe and forward solve is published as well.
   void submitPlateCoupled(cryo::PlateSimInput input, cryo::SystemSpec cycleSpec,
                           std::optional<double> commandedChargeKg,
                           std::optional<cryo::app::EngineJobToken> token = std::nullopt);
@@ -335,8 +337,10 @@ class SolverThread {
   // Poll (UI thread): the most recently finished loop run since the last call, or nullopt.
   std::optional<LoopDone> takePlateLoopResult();
   // Cooperative cancel (UI thread), SEQUENCE-SCOPED exactly like requestTransientCancel: cancels
-  // every loop submitted AT OR BEFORE this call. The lane polls between station solves only (a
-  // running simulatePlate is atomic), so a cancel never changes a completed station's bytes.
+  // every loop submitted AT OR BEFORE this call. Between stations the loop driver returns its
+  // cancelled result (published unless the token is cancelled too); inside a Uniform station's
+  // solve the job stops at the next CG iteration or GPU chunk and publishes nothing. A cancel
+  // never changes a completed station's bytes.
   void requestPlateLoopCancel();
 
   // -- transient run mailbox (E9/α, D-E9-12) — added BESIDE the coupled mailbox ----------------
@@ -520,10 +524,10 @@ class SolverThread {
     backendFactory_ = std::move(factory);
   }
 
-  /// Test seam (E19 run window): `hook` runs on the worker at the end of every plate-auto job,
-  /// after the lane's unlocked cancel check and before it takes m_ to drop or publish the job, so
-  /// a test can land a cancel in that gap (requestPlateCancel from inside the hook). Call BEFORE
-  /// the first plate submit.
+  /// Test seam (E19 run window): `hook` runs on the worker at the end of every plate-auto,
+  /// coupled and loop job (retirePlateJob), after the lane's unlocked cancel check and before it
+  /// takes m_ to drop or publish the job, so a test can land a cancel in that gap
+  /// (requestPlateCancel from inside the hook). Call BEFORE the first plate submit.
   void setPlateAutoDropHookForTesting(std::function<void()> hook) { plateAutoDropHook_ = std::move(hook); }
  private:
   struct EngineSettings {
@@ -559,9 +563,15 @@ class SolverThread {
   // E19 run window: publish the solve in progress under progressM_ (no breadcrumb). A snapshot
   // of another token is first reset to this token with no pct, note or phase.
   void publishSolve(std::optional<cryo::app::EngineJobToken> token, const SolveProgress& solve);
-  // E19 run window: after a cancelled plate-auto job, free what the backend retained (worker
-  // and injected); the backend object, and so the Vulkan context, is kept.
+  // E19 run window: after a cancelled plate-auto, coupled or loop job, free what the backend
+  // retained (worker and injected); the backend object, and so the Vulkan context, is kept.
   void releaseAfterCancel();
+  // E19 run window: the end of a plate-auto, coupled or loop job. Releases the retained memory
+  // of a job whose token is cancelled (unless `solveCancelled`: its catch released), takes m_
+  // into `lock` and retires the token; true when the job's result may be published (its token
+  // was not cancelled and no SolveCancelled stopped it).
+  bool retirePlateJob(std::optional<cryo::app::EngineJobToken> token, bool solveCancelled,
+                      std::unique_lock<std::mutex>& lock);
   void trackPlateTokenLocked(std::optional<cryo::app::EngineJobToken> oldPending,
                              std::optional<cryo::app::EngineJobToken> next);
   bool finishPlateTokenLocked(std::optional<cryo::app::EngineJobToken> token);
