@@ -1216,7 +1216,7 @@ static cryo::PlateSimResult runCoupledPlateImpl(const CoupledPlateArgs& args, cr
       // NOT plateSolves++ — `solves` reports plate forwards actually run (the golden gates'
       // "plate-forward count"), and the cached return runs none. The probe itself ran without a
       // progress channel, so emit the terminal event the replay used to produce (report-only).
-      if (onProgress) onProgress(std::optional<double>(100.0), "done");
+      if (onProgress) onProgress(std::optional<double>(100.0), cryo::plate::kDoneProgressNote);
     } else {
       ForwardOut fo = forwardAt(input, run, commandedChargeKg, props, backend, power + sumOthers,
                                 Qref, seedCache, loField, onProgress, index, power);

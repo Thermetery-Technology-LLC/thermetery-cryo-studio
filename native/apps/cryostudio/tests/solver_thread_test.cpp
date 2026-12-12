@@ -2009,7 +2009,7 @@ NoteChanges noteChanges(const std::vector<Snapshot>& log) {
   NoteChanges c;
   for (std::size_t i = 0; i < log.size(); ++i) {
     if (log[i].solve) c.maxSolveIndex = std::max(c.maxSolveIndex, log[i].solve->solveIndex);
-    if (log[i].note == "done") ++c.doneNotes;
+    if (log[i].note == cryo::plate::kDoneProgressNote) ++c.doneNotes;
     if (i == 0 || !log[i - 1].solve || log[i].note == log[i - 1].note) continue;
     if (log[i - 1].solve->singleSolve) {
       if (log[i].solve) ++c.singleKept; else ++c.singleDropped;
@@ -2227,7 +2227,7 @@ void checkPlateMidSolveCancel() {
             after.solve->iteration == direct.iterations && after.solve->fraction == 1.0,
         "P4 (e): after a completed single solve the snapshot holds its last report (fraction 1)");
   // Lead ruling 49: a single solve keeps its bar through post-processing and "done".
-  checkS(after.note == "done", "ruling 49: the completed single solve's last note is done (note '" +
+  checkS(after.note == cryo::plate::kDoneProgressNote, "ruling 49: the completed single solve's last note is done (note '" +
                                    after.note + "')");
   {
     const std::vector<Snapshot> mine = log.of(next);
@@ -2359,7 +2359,7 @@ void checkSolveDroppedOnNoteChange() {
   checkS(c.multiKept == 0 && c.multiDropped >= 2 && c.maxSolveIndex > 2 && c.singleKept == 0,
          "ruling 49: every note change of the bath job dropped the solve shown (" + noteChangesText(c) + ")");
   const Snapshot last = worker.progressSnapshot();
-  check(last.note == "done" && !last.solve.has_value(),
+  check(last.note == cryo::plate::kDoneProgressNote && !last.solve.has_value(),
         "ruling 49: after the closure's post-processing and done no solve is shown");
   // A second Run (a new token): parked at its set-up poll, before any measured report.
   {
@@ -2445,7 +2445,7 @@ void checkAutoMatchesSync() {
       // Lead ruling 49: the plain E0 run keeps its single solve to the end; the bath's last
       // notes (post-processing, done) dropped its last solve.
       const cryostudio::SolverThread::ProgressSnapshot last = worker.progressSnapshot();
-      checkS(last.token == std::optional(token) && last.note == "done" &&
+      checkS(last.token == std::optional(token) && last.note == cryo::plate::kDoneProgressNote &&
                  (bath ? !last.solve.has_value() : last.solve.has_value() && last.solve->singleSolve),
              "P4 (c): " + tag + ": the finished job shows its single solve (E0) or no solve (bath)");
     }
@@ -3270,6 +3270,7 @@ void checkLoopMatchesDirect() {
       const NoteChanges c = noteChanges(log.of(*token));
       checkS(c.multiDropped >= 1 && c.multiKept == 0 && c.singleKept == 0 && c.maxSolveIndex == 2,
              tag + ": the station note dropped the previous station's solve (" + noteChangesText(c) + ")");
+      checkS(c.doneNotes == 0, tag + ": ruling 50: no snapshot of the live loop says done");
     }
   }
 }
@@ -3318,20 +3319,66 @@ void checkCoupledMidSolveCancel() {
         "P7 coupled: a later coupled job on the same backend publishes its search");
   check(done && done->result && canonicalPlate(*done->result) == expected,
         "P7 (c) coupled: the monitored worker result equals the direct runCoupledPlate, canonical dump");
-  // Lead ruling 49: every probe and forward solve is counted, and each note change dropped the
-  // solve shown; the forward solve's post-processing note leaves none at the end.
+  // Every probe solve is counted. This flooded search's probes report no stage notes (the run
+  // cache gives them no callback) and its replayed finish reports only done, which the lane does
+  // not publish (lead ruling 50): no note follows the last solve, so it stays shown until the job
+  // ends, which closes the window (the cycle-backed case below has notes between its probes).
   const NoteChanges c = noteChanges(log.of(next));
-  checkS(c.maxSolveIndex > 1 && c.multiDropped >= 1 && c.multiKept == 0 && c.singleKept == 0,
-         "P7 coupled: every probe solve of the job is counted; note changes drop the solve shown (" +
-             noteChangesText(c) + ")");
+  checkS(c.maxSolveIndex > 1 && c.multiKept == 0 && c.singleKept == 0,
+         "P7 coupled: every probe solve of the job is counted (" + noteChangesText(c) + ")");
+  checkS(c.doneNotes == 0, "ruling 50: the coupled job's final done note is not published (" +
+                               noteChangesText(c) + ")");
   const cryostudio::SolverThread::ProgressSnapshot last = worker.progressSnapshot();
-  check(last.token == std::optional(next) && !last.solve.has_value(),
-        "ruling 49: the finished coupled job shows no solve under its last notes");
+  check(last.token == std::optional(next) && last.solve.has_value() &&
+            last.solve->solveIndex == c.maxSolveIndex && !last.solve->singleSolve &&
+            last.note != cryo::plate::kDoneProgressNote,
+        "P7 coupled: the finished job's snapshot holds its last solve, under a note that is not done");
   std::lock_guard<std::mutex> lock(gate.mutex);
   checkS(gate.solveThreads.size() == 1 && gate.offThreadReports == 0,
          "ruling 12, coupled: every solve and every report ran on one thread, the worker (threads=" +
              std::to_string(gate.solveThreads.size()) + ")");
   check(gate.releases == 1, "P7 coupled: a coupled job that is not cancelled releases nothing");
+}
+
+// Lead ruling 50: the cycle-backed solve-for (channels, no flooded seed) passes the coupled lane's
+// callback into every probe's simulatePlate, so each probe reports its stage notes and the engine's
+// done note. The coupled lane does not publish that note: while the job is live the snapshot's
+// note is never done (the job's end closes the window), each probe's notes still arrive, and the
+// result, not cancelled, equals the direct runCoupledPlate.
+cryo::PlateSimInput coupledCycleBackedInput() {
+  cryo::PlateSimInput input = coupledSampleInput();
+  input.wettedMode = cryo::WettedMode::InternalChannels;
+  input.flooded.reset();
+  input.hCoolant = 6000;
+  for (cryo::HeatSourceRect& r : input.load.sources) r.contactResistance = 20;
+  input.solveFor = cryo::SolveForSpec{"die", 253.15};
+  return input;
+}
+
+void checkCoupledNeverSaysDone() {
+  const cryo::PlateSimInput input = coupledCycleBackedInput();
+  const cryo::PlateSimResult direct = directCoupled(input);
+  check(direct.ok && direct.solveForResult.has_value(), "ruling 50: the direct cycle-backed search is ok");
+  cryostudio::SolverThread worker;
+  worker.setCpuThreadCount(1);
+  ProgressLog log;
+  log.attach(worker);
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 631};
+  worker.submitPlateCoupled(input, cascadeSpec(), std::nullopt, token);
+  const auto done = takeCoupledWithin(worker, 300);
+  check(done && done->token == std::optional(token) && done->result && done->result->solveForResult,
+        "ruling 50: the coupled job publishes its search");
+  check(done && done->result && canonicalPlate(*done->result) == canonicalPlate(direct),
+        "ruling 50: the result, not cancelled, equals the direct runCoupledPlate (canonical dump)");
+  const std::vector<Snapshot> mine = log.of(token);
+  const NoteChanges c = noteChanges(mine);
+  const auto probeNotes = std::count_if(mine.begin(), mine.end(), [](const Snapshot& s) {
+    return s.note == "post-processing";
+  });
+  checkS(c.doneNotes == 0, "ruling 50: no snapshot of the live coupled job says done (" + noteChangesText(c) + ")");
+  checkS(c.maxSolveIndex >= 3 && probeNotes >= 3,
+         "ruling 50: several probes ran and each reported its notes (" + noteChangesText(c) + ")");
+  checkS(c.multiKept == 0, "ruling 49: each note change of the coupled job dropped the solve shown");
 }
 
 // P7, coupled forward: the flooded closure is parked right after its first solve returned, then
@@ -3650,6 +3697,7 @@ int main(int argc, char** argv) {
   checkLoopMidSolveCancel(true);        // (b), sequence
   checkLoopMatchesDirect();             // (c), loop
   checkCoupledMidSolveCancel();         // (a), (c) coupled
+  checkCoupledNeverSaysDone();          // lead ruling 50
   checkCoupledCancelBetweenStages();
   checkDestructorStopsLane(true);
   checkDestructorStopsLane(false);

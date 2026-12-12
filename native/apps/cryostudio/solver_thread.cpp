@@ -2090,8 +2090,11 @@ void SolverThread::run() {
       // so none is declared a single solve. Declared before the try: the MonitorScope dies first.
       SolveTracker tracker;
       bool solveCancelled = false;
+      // Lead ruling 50: a probe's (or the forward solve's) "done" is not the job's end, which is
+      // what closes the window, so it is not published; it is still a cancel point.
       auto onProgress = [this, coupledToken](std::optional<double> pct, const std::string& msg) {
         if (plateCancellationRequested(coupledToken)) throw cryo::conduction::SolveCancelled{};
+        if (msg == cryo::plate::kDoneProgressNote) return;
         publishProgress(pct, msg, coupledToken);
       };
       const auto monitor = [this, coupledToken, &tracker](const cryo::conduction::SolveIteration& report) {
@@ -2185,8 +2188,11 @@ void SolverThread::run() {
         return loopCancelSeq_.load(std::memory_order_acquire) >= loopSeq || plateCancellationRequested(loopToken);
       };
       SolveTracker tracker;
+      // Lead ruling 50: an engine "done" is never published by the loop lane (the loop drivers
+      // report station marks only today); the job's end is what closes the window.
       auto onProgress = [this, loopToken, &shouldCancel](std::optional<double> pct, const std::string& msg) {
         if (shouldCancel()) throw cryo::conduction::SolveCancelled{};
+        if (msg == cryo::plate::kDoneProgressNote) return;
         publishProgress(pct, msg, loopToken);
       };
       const auto monitor = [this, loopToken, &shouldCancel, &tracker](const cryo::conduction::SolveIteration& report) {

@@ -55,6 +55,13 @@ std::optional<cryo::PlateSimResult> hostMemoryStageARefusal(const cryo::PlateSim
 /// a job whose first solve starts right after this note.
 inline constexpr const char* kSingleSolveProgressNote = "solving conduction (CG)";
 
+/// E19 run window: the progress note a plate forward solve reports last, once its result is
+/// built ("done"); the coupled module reports it too when it ends on a replayed probe. A caller
+/// that runs simulatePlate as a probe (the cycle-backed solve-for) reports it once per probe, so
+/// it does not mean that the caller's job has ended: the app's coupled and loop lanes do not
+/// publish it (lead ruling 50).
+inline constexpr const char* kDoneProgressNote = "done";
+
 /// `liquidTable` (E7β) is present-IFF the input carries `channels.phase == 'singlePhase'`; the
 /// single-phase branch consumes it (mirror of runPlateSim's 4th arg). `scTable` (E7ζ) is
 /// present-IFF `channels.phase == 'supercritical'` AND the caller's prep validated P > Pcrit and
