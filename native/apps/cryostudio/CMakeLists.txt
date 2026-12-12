@@ -1216,8 +1216,9 @@ if(CRYO_BUILD_TESTS)
            COMMAND "${CMAKE_COMMAND}" -DAPP_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}
                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/progress_bar_guard.cmake")
   set_tests_properties("cryostudio::progress_bar_guard" PROPERTIES LABELS "app")
-  # E19 run window, ruling 26: the Workshop's Delete/Backspace are gated by the same value as
-  # Ctrl+N/O/Z/Y while a run is tracked (a text pin: tests/workshop_delete_gate.cmake).
+  # E19 run window, rulings 26 and 42(a): the Workshop's and the Builder canvas's Delete/Backspace
+  # are gated by the same value as Ctrl+N/O/Z/Y while a run is tracked (a text pin:
+  # tests/workshop_delete_gate.cmake).
   add_test(NAME "cryostudio::workshop_delete_gate"
            COMMAND "${CMAKE_COMMAND}" -DAPP_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}
                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/workshop_delete_gate.cmake")

@@ -2818,7 +2818,8 @@ void drawWorkshopWindow(ShellState& st, bool documentKeysBlocked) {
 // Builder view (N6): the shell owns the dockable "Builder" window; the three panes mirror the
 // web's fixed grid (builder.css: 216px palette | 1fr canvas | 264px inspector). Pane CONTENT
 // is owned by ui/builder/{builder_palette,builder_canvas,inspector}.cpp per their contracts.
-void drawBuilderWindow(ShellState& st) {
+// documentKeysBlocked is buildUi's runTracked, the value that gates Ctrl+N/O/Z/Y (E19).
+void drawBuilderWindow(ShellState& st, bool documentKeysBlocked) {
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
   const bool open = ImGui::Begin(
       cryostudio::ui::viewDescriptor(cryo::app::AppView::Builder).windowTitle);
@@ -2854,7 +2855,7 @@ void drawBuilderWindow(ShellState& st) {
     ImGui::SameLine();
     const float canvasW = std::max(1.0f, ImGui::GetContentRegionAvail().x - kInspectorW);
     if (ImGui::BeginChild("builder-canvas", ImVec2(canvasW, 0))) {
-      cryostudio::ui::drawBuilderCanvas(st.app, st.builder);
+      cryostudio::ui::drawBuilderCanvas(st.app, st.builder, documentKeysBlocked);
     }
     ImGui::EndChild();
 
@@ -2893,7 +2894,8 @@ void buildUi(ShellState& st) {
     requestDocumentAction(st, cryostudio::PendingAction::Close);
   }
   // E19: while a run is live, or a cancelled one is still stopping, Ctrl+N, Ctrl+O, Ctrl+Z and
-  // Ctrl+Y do nothing, nor do the Workshop's Delete and Backspace; Ctrl+S still saves.
+  // Ctrl+Y do nothing, nor do Delete and Backspace in the Workshop and the Builder canvas; Ctrl+S
+  // still saves.
   const bool runTracked = st.runWindow.blocksDocumentKeys(currentRunKind(st));
   // Ctrl+S saves and Ctrl+Shift+S is Save As (the old check ignored Shift); Ctrl+N and Ctrl+O
   // queue New and Open. None of them act while a request or the prompt is pending.
@@ -3165,7 +3167,7 @@ void buildUi(ShellState& st) {
   drawViewDockspace(view);
   switch (view) {
     case cryo::app::AppView::Platelab: drawPlateLabView(st); break;
-    case cryo::app::AppView::Builder:  drawBuilderWindow(st); break;
+    case cryo::app::AppView::Builder:  drawBuilderWindow(st, runTracked); break;
     case cryo::app::AppView::Workshop: drawWorkshopWindow(st, runTracked); break;
     case cryo::app::AppView::Results:  drawResultsWindow(st); break;
   }
