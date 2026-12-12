@@ -16,7 +16,8 @@
 //   (e) a throw at the post-ensureArena poll leaves fallbackReason() empty and no chunk ran;
 //   (f) with setHostHeadroom(0) the solve falls back to the CPU and still reports (the CPU
 //       sequence after the solve() poll); a cancel during that fallback leaves the reason set
-//       (lead ruling 18) and no field.
+//       (lead ruling 18) and no field; the next solve clears it before its set-up poll;
+//   (e2) a solve that converges at its initial guess still reports iteration 0.
 // ============================================================================================
 #include <cmath>
 #include <cstddef>
@@ -294,6 +295,28 @@ int main() {
       checkSame(plain, solveOn(*cold, p), "(d) cold, after a throw" + at + ", no release");
     }
 
+    // ---- (e2) a solve that converges at its initial guess still reports iteration 0 ------
+    // The report comes BEFORE the initial-guess exit (a solve-for probe of zero power takes it).
+    {
+      const ConductionProblem loose = rig(50, 40, 6, 1e3);
+      Recorder rec;
+      const std::unique_ptr<vk::GpuBackend> gpu = fresh();
+      gpu->setSolveMonitor(rec.monitor());
+      const Run run = solveOn(*gpu, loose);
+      gpu->setSolveMonitor({});
+      const std::vector<SolveIteration>& r = rec.reports;
+      check(run.sol.ok && run.sol.iterations == 0, "(e2) the rig converges at its initial guess",
+            std::to_string(run.sol.iterations));
+      check(r.size() == 3, "(e2) two set-up polls, then the iteration-0 report",
+            "reports=" + std::to_string(r.size()));
+      if (r.size() == 3 && !run.sol.residualHistory.empty()) {
+        check(std::isnan(r[0].residual) && std::isnan(r[1].residual) && r[2].iteration == 0 &&
+                  std::isfinite(r[2].residual) && r[2].residual <= loose.tolerance &&
+                  sameBits(r[2].residual, run.sol.residualHistory[0]),
+              "(e2) the iteration-0 report carries residualHistory[0], within tolerance");
+      }
+    }
+
     // ---- (f) the CPU fallback reports, and a cancel during it keeps the reason ---------------
     {
       const ConductionSolution cpuRef = makeConductionBackend(BackendPreference::Cpu)->solve(p);
@@ -316,11 +339,19 @@ int main() {
                    sameBits(r[k + 1].residual, s.residualHistory[k]);
       check(sequence, "(f) the fallback reports carry iteration k and residualHistory[k]");
 
-      cancelAt(*gpu, p, 3, "(f) a cancel at CPU iteration 1 of the fallback");
+      // Report 3 on the fallback: 0 the solve() poll (no post-ensureArena poll on a guard
+      // miss), 1 iteration 0, 2 iteration 1, 3 iteration 2.
+      cancelAt(*gpu, p, 3, "(f) a cancel at CPU iteration 2 of the fallback");
       check(!gpu->fallbackReason().empty(),
             "(f) fallbackReason() stays set after a cancel during the fallback (ruling 18)");
       check(gpu->lastField() == nullptr, "(f) no field after a cancel during the fallback");
       gpu->setHostHeadroom(std::nullopt);
+      // The next solve clears the previous solve's reason BEFORE its set-up poll: a cancel at
+      // that poll leaves the reason empty, as that solve left it (it never fell back).
+      cancelAt(*gpu, p, atSolvePoll, "(f) a cancel at the solve() poll after a fallback");
+      check(gpu->fallbackReason().empty(),
+            "(f) a cancel at the next solve()'s poll leaves no stale fallback reason",
+            gpu->fallbackReason());
       checkSame(plain, solveOn(*gpu, p), "(f) the same backend on the GPU again");
     }
   } catch (const std::exception& error) {

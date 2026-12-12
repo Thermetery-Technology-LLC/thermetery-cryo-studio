@@ -370,6 +370,34 @@ void cpuCancelAndReuse() {
   }
 }
 
+// (e2) A solve that converges at its initial guess (a probe of zero power does in a solve-for)
+// still makes its iteration-0 report: the report comes BEFORE the initial-guess early exit, so
+// the app's tracker starts a solve for it. Then a throw at that report, and the same backend
+// with no release solves byte-identically to a fresh one.
+void cpuInitialGuessConverged() {
+  ConductionProblem p = slab(12, 12, 6, false);
+  p.tolerance = 1e3;
+  Recorder recorder;
+  const std::unique_ptr<ConductionBackend> backend = cpu();
+  backend->setSolveMonitor(recorder.monitor());
+  const ConductionSolution s = backend->solve(p, 4);
+  backend->setSolveMonitor({});
+  check(s.ok && s.iterations == 0, "(e2) the fixture converges at its initial guess",
+        "iterations=" + std::to_string(s.iterations));
+  check(recorder.reports.size() == 2, "(e2) one set-up poll and the iteration-0 report",
+        "reports=" + std::to_string(recorder.reports.size()));
+  if (recorder.reports.size() == 2 && !s.residualHistory.empty()) {
+    const SolveIteration& r = recorder.reports[1];
+    check(r.iteration == 0 && std::isfinite(r.residual) && r.residual <= p.tolerance &&
+              sameBits(r.residual, s.residualHistory[0]) &&
+              sameBits(r.initialResidual, s.residualHistory[0]),
+          "(e2) the iteration-0 report carries residualHistory[0], finite and within tolerance");
+  }
+  const ConductionSolution fresh = freshSolve(p, 4);
+  cancelAt(*backend, p, 4, 1, "(e2) a throw at the iteration-0 report of a converged guess");
+  checkSame(fresh, backend->solve(p, 4), "(e2) the same backend after that throw, no release");
+}
+
 // (i) Clearing with {} stops the reports; the default-width wrapper delivers them too.
 void cpuClearStopsReports() {
   const ConductionProblem p = slab(12, 12, 6, false);
@@ -425,6 +453,7 @@ int main() {
     cpuCallingThread();
     cpuByteNeutrality();
     cpuReportSequence();
+    cpuInitialGuessConverged();
     cpuCancelAndReuse();
     cpuClearStopsReports();
   } catch (const std::exception& error) {
