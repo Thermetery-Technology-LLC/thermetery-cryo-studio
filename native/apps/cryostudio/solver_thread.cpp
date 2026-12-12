@@ -2008,14 +2008,33 @@ void SolverThread::run() {
         result = std::make_shared<cryo::PlateSimResult>(std::move(res));
       }
 
-      std::lock_guard<std::mutex> lk(m_);
-      // A SolveCancelled is thrown only for a cancelled token, which finishPlateTokenLocked drops;
-      // solveCancelled keeps the placeholder unpublished even if that token was retired meanwhile.
-      if (finishPlateTokenLocked(autoToken) && !solveCancelled) {
-        doneAutoResult_ = std::move(result);
-        doneAutoBackend_ = std::move(actualBackend);
-        doneAutoToken_ = autoToken;
-        hasAutoResult_ = true;
+      // A cancelled job can also end without a throw: the Adaptive pass loop and the channel
+      // closures check `cancelled` themselves and return a refusal, and a cancel can land after
+      // the last stage mark. Such a job is dropped below like a thrown one, so it releases the
+      // retained memory first, outside m_. A token stays cancelled until finishPlateTokenLocked
+      // erases it, so a cancel that lands after the check is seen under the lock and the loop
+      // releases before dropping: plateJobLive turns false only after the release.
+      bool released = solveCancelled;  // the SolveCancelled catch released already
+      for (;;) {
+        if (!released && plateCancellationRequested(autoToken)) {
+          releaseAfterCancel();
+          released = true;
+        }
+        std::lock_guard<std::mutex> lk(m_);
+        if (!released && autoToken &&
+            std::find(cancelledPlateTokens_.begin(), cancelledPlateTokens_.end(), *autoToken) !=
+                cancelledPlateTokens_.end())
+          continue;
+        // A SolveCancelled is thrown only for a cancelled token, which finishPlateTokenLocked
+        // drops; solveCancelled keeps the placeholder unpublished even if that token was retired
+        // meanwhile.
+        if (finishPlateTokenLocked(autoToken) && !solveCancelled) {
+          doneAutoResult_ = std::move(result);
+          doneAutoBackend_ = std::move(actualBackend);
+          doneAutoToken_ = autoToken;
+          hasAutoResult_ = true;
+        }
+        break;
       }
     }
 

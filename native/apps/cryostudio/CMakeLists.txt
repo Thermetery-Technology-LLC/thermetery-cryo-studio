@@ -1255,6 +1255,11 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_solver_thread_test)
   add_test(NAME "cryostudio::solver_thread" COMMAND cryostudio_solver_thread_test)
   set_tests_properties("cryostudio::solver_thread" PROPERTIES LABELS "cpu;app")
+  # E19 run window: the worker's own GPU backend (makeConductionBackend(Gpu), no injection)
+  # cancelled mid-solve stops at a chunk boundary with no CPU fallback, releases, and the next
+  # job equals a fresh backend's bytes. Exit 125 = no Vulkan device (SKIPPED).
+  add_test(NAME "gpu::solver_thread_cancel" COMMAND cryostudio_solver_thread_test --gpu-cancel)
+  set_tests_properties("gpu::solver_thread_cancel" PROPERTIES LABELS "gpu;app" SKIP_RETURN_CODE 125)
 
   add_test(NAME "cryostudio::credits" COMMAND cryostudio --credits)
 

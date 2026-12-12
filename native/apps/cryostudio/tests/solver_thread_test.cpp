@@ -1779,7 +1779,10 @@ class MonitorGateBackend final : public cryo::conduction::ConductionBackend {
  public:
   explicit MonitorGateBackend(int threads = 1)
       : cpu(cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Cpu, threads)) {}
-  std::unique_ptr<cryo::conduction::ConductionBackend> cpu;
+  // Any engine behind the gate (the GPU case wraps makeConductionBackend(Gpu)).
+  explicit MonitorGateBackend(std::unique_ptr<cryo::conduction::ConductionBackend> inner)
+      : cpu(std::move(inner)) {}
+  std::unique_ptr<cryo::conduction::ConductionBackend> cpu;  // the wrapped engine
   std::mutex mutex;
   std::condition_variable cv;
   int gateSolve{0};
@@ -1841,8 +1844,10 @@ class MonitorGateBackend final : public cryo::conduction::ConductionBackend {
     }
     return solution;
   }
-  const char* kind() const override { return "cpu"; }
+  const char* kind() const override { return cpu->kind(); }
+  std::string describe() const override { return cpu->describe(); }
   const std::string& fallbackReason() const override { return cpu->fallbackReason(); }
+  std::shared_ptr<cryo::conduction::GpuFieldHandle> lastField() const override { return cpu->lastField(); }
   std::uint64_t retainedHostBytes() const override { return cpu->retainedHostBytes(); }
   void releaseRetained() override {
     {
@@ -2386,6 +2391,13 @@ void checkAdaptiveCancelPublishesNothing() {
   check(within(60, [&] { return !worker.busy(); }), "ruling 19: the worker goes idle after the cancel");
   check(!worker.takePlateAutoResult().has_value(), "ruling 19: a cancelled Adaptive job publishes nothing");
   check(!worker.plateJobLive(token), "ruling 19: plateJobLive is false once the Adaptive job is dropped");
+  {
+    // The engine returned its own cancelled result (no throw); the lane still frees what the run
+    // held before it drops the job (R3).
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    checkS(gate.releases == 1, "ruling 19: the Adaptive cancel released the retained memory once (releases=" +
+                                   std::to_string(gate.releases) + ")");
+  }
   const cryo::app::EngineJobToken next{cryo::app::EngineJobKind::Plate, 562};
   worker.submitPlateAuto(adaptiveBoxInput(), next);
   const auto done = takeAutoWithin(worker, 120);
@@ -2394,6 +2406,82 @@ void checkAdaptiveCancelPublishesNothing() {
         "ruling 19: the next Adaptive job publishes its result");
   const cryostudio::SolverThread::ProgressSnapshot last = worker.progressSnapshot();
   check(!last.solve.has_value(), "ruling 19: an Adaptive job publishes no Uniform solve progress");
+  std::lock_guard<std::mutex> lock(gate.mutex);
+  check(gate.releases == 1, "ruling 19: the Adaptive run that is not cancelled releases nothing");
+}
+
+// The app's own setup: the worker builds and owns its backend (backend_, through the factory
+// seam), nothing is injected. A job parked at CG iteration 4 and cancelled frees the owned
+// backend's retained memory, with the monitor installed and cleared on it, and the backend
+// object survives for the next job. `gpu` wraps makeConductionBackend(Gpu) instead of the CPU:
+// the cancel stops at a chunk boundary with no CPU fallback. Returns false when the GPU case has
+// no device.
+bool checkOwnedBackendMidSolveCancel(bool gpu) {
+  using cryo::conduction::BackendPreference;
+  const std::string tag = gpu ? "owned GPU backend" : "owned CPU backend";
+  const auto engine = [gpu] {
+    return gpu ? cryo::conduction::makeConductionBackend(BackendPreference::Gpu)
+               : cryo::conduction::makeConductionBackend(BackendPreference::Cpu, 1);
+  };
+  const std::unique_ptr<cryo::conduction::ConductionBackend> directBackend = engine();
+  if (gpu && !directBackend->fallbackReason().empty()) {
+    std::printf("[gpu] SKIP: %s\n", directBackend->fallbackReason().c_str());
+    return false;
+  }
+  const cryo::PlateSimResult direct = cryo::plate::simulatePlate(sampleInput(), std::nullopt, directBackend.get());
+  // GPU reports: 0 solve() poll, 1 post-ensureArena poll, 2 iteration 0, 3 the first chunk (10).
+  const int gateReport = gpu ? 3 : 5;
+  checkS(direct.ok && direct.iterations > 20,
+         "P4 " + tag + ": the E0 sample runs past the gate (iterations=" + std::to_string(direct.iterations) + ")");
+  std::atomic<MonitorGateBackend*> gatePtr{nullptr};
+  std::atomic<int> built{0};
+  cryostudio::SolverThread worker;
+  worker.setBackendFactoryForTesting([&]() -> std::unique_ptr<cryo::conduction::ConductionBackend> {
+    auto gate = std::make_unique<MonitorGateBackend>(engine());
+    gate->gateSolve = 1;
+    gate->gateReport = gateReport;
+    gatePtr.store(gate.get());
+    ++built;
+    return gate;
+  });
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, gpu ? 593u : 591u};
+  worker.submitPlateAuto(sampleInput(), token);
+  checkS(within(60, [&] { return gatePtr.load() != nullptr; }), "P4 " + tag + ": the worker builds its backend");
+  MonitorGateBackend* gate = gatePtr.load();
+  if (gate == nullptr) return true;
+  checkS(gate->waitGated(), "P4 " + tag + ": the job reaches its gate report");
+  checkS(worker.requestPlateCancel(token), "P4 " + tag + ": the running job accepts the cancel");
+  gate->release();
+  checkS(within(60, [&] { return !worker.busy(); }), "P4 " + tag + ": the worker goes idle after the cancel");
+  checkS(!worker.takePlateAutoResult().has_value(), "P4 " + tag + ": a cancelled job publishes nothing");
+  checkS(!worker.plateJobLive(token), "P4 " + tag + ": plateJobLive is false once the job is dropped");
+  {
+    std::lock_guard<std::mutex> lock(gate->mutex);
+    checkS(gate->monitorCalls - gate->monitorCallsAtGate == 1 && gate->cancelThrows == 1 && gate->solves == 1,
+           "P4 " + tag + ": one more monitor call, which threw, and no other solve");
+    checkS(gate->releases == 1 && !gate->monitorAtRelease,
+           "P4 " + tag + ": the cancel released the owned backend's retained memory once, monitor cleared (releases=" +
+               std::to_string(gate->releases) + ")");
+    checkS(gate->installs == 1 && gate->clears == 1,
+           "P4 " + tag + ": the monitor was installed once and cleared once on the owned backend");
+    checkS(gate->cpu->retainedHostBytes() == 0, "P4 " + tag + ": nothing is retained after the cancel");
+    checkS(gate->cpu->fallbackReason().empty(),
+           "P4 " + tag + ": the cancel caused no CPU fallback (" + gate->cpu->fallbackReason() + ")");
+    checkS(gate->cpu->lastField() == nullptr, "P4 " + tag + ": the cancelled solve published no field");
+    gate->gateSolve = 0;
+  }
+  const cryo::app::EngineJobToken next{cryo::app::EngineJobKind::Plate, gpu ? 594u : 592u};
+  worker.submitPlateAuto(sampleInput(), next);
+  const auto done = takeAutoWithin(worker, 120);
+  checkS(done && done->token == std::optional(next) && done->result && done->result->ok,
+         "P4 " + tag + ": the next token publishes ok");
+  checkS(done && done->result && sameField(*done->result, direct),
+         "P4 " + tag + ": its field equals a direct simulatePlate on a fresh backend, bytewise");
+  checkS(built.load() == 1, "P4 " + tag + ": the backend object survives the cancel (built=" +
+                                std::to_string(built.load()) + ")");
+  std::lock_guard<std::mutex> lock(gate->mutex);
+  checkS(gate->releases == 1, "P4 " + tag + ": the run that is not cancelled releases nothing");
+  return true;
 }
 
 // Ruling 12: every progress callback and every monitor report of a run reaches the thread that
@@ -2508,7 +2596,12 @@ void checkWorkerDeviceSelection() {
         "selecting CPU clears the previous GPU fallback for the next solve");
 }
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc > 1 && std::string(argv[1]) == "--gpu-cancel") {
+    // gpu::solver_thread_cancel: the worker's owned GPU backend cancelled mid-solve.
+    if (!checkOwnedBackendMidSolveCancel(true)) return 125;
+    return failures == 0 ? 0 : 1;
+  }
   checkWorkerDeviceSelection();
   {
     auto input=sampleInput();
@@ -2593,6 +2686,7 @@ int main() {
   checkDestructorStopsSolve();          // (d)
   checkUntokenedIgnoresOtherCancels();  // (f)
   checkAdaptiveCancelPublishesNothing();  // ruling 19
+  (void)checkOwnedBackendMidSolveCancel(false);  // the worker's own backend (no injection)
 #ifdef CRYO_HAVE_COOLPROP
   checkPrepBranchMidSolveCancel();      // the second try block of the lane
 #endif
