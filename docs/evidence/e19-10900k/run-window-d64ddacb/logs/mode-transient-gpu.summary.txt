@@ -1,0 +1,28 @@
+﻿tag mode-transient-gpu
+command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe --open D:\thermetery-wt-e19-scratch\rw2\designs\cryostudio_plate_cancel_probe_transient.design.json --plate-use-sample --run-transient --transient-duration 5 --transient-dtmax 1 --plate-backend gpu --plate-cancel-probe fraction:0.3
+env: CRYO_HOST_THREADS, CRYO_SOLVER_THREADS, CRYO_HOST_MEMORY_BYTES, CRYO_REPEAT_RUNS removed
+start 2026-12-12 08:00:07Z
+query session before:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+mode-transient-gpu exit 0 wall 0.26 s peakWorkingSet 37609472 bytes maxPrivateSampled 32542720 bytes
+query session after:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+stdout:
+Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+plate-probe: t=0.0 ms note=""
+plate-probe: t=1.7 ms note="marching transient..."
+plate-probe: t=166.7 ms engine="gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]"
+plate-probe: t=178.7 ms solve=1 iteration=20 fraction=0.0817 residual=2.261e-02
+plate-probe: cancel requested t=180.7 ms trigger=fraction:0.3 solve=1 iteration=40 fraction=0.4053
+plate-probe: stopped after 2.0 ms; published=1 cancelled=1 steps=0
+plate-probe: t=182.7 ms engine="gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000 (degenerate c=0 -> cheb k=3 a=30)] [chunk=twotier f=10 p=50]"
+stderr:
+[solver] plate conduction engine: gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]

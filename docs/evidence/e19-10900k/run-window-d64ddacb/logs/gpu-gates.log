@@ -1,0 +1,552 @@
+﻿[gpu-gates] running: ctest -L gpu  (build=native\build\dev-w64devkit-full)
+UpdateCTestConfiguration  from :D:/thermetery-wt-e19/native/build/dev-w64devkit-full/DartConfiguration.tcl
+Test project D:/thermetery-wt-e19/native/build/dev-w64devkit-full
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 61
+      Start  61: gpu::adaptive_csr
+
+61: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\conduction\gpu_adaptive_csr_test.exe
+61: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/conduction
+61: Environment variables: 
+61:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+61: Test timeout computed to be: 10000000
+61: device=NVIDIA TITAN RTX iterations=80 residual=5.03979e-11 maxError=4.55653e-11
+ 1/34 Test  #61: gpu::adaptive_csr .......................   Passed    0.52 sec
+test 62
+      Start  62: gpu::cg_parity
+
+62: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_parity_test.exe
+62: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/conduction
+62: Environment variables: 
+62:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+62: Test timeout computed to be: 10000000
+62: [gpu] device=NVIDIA TITAN RTX (vendorID 0x10de, deviceID 0x1e02, timestamps yes)
+62: [gpu] column1D: worst |dT| = 5.571e-12 K (worst ulp 49); iterations cpu=20 gpu=20 (chunk-quantized, report-only)
+62: [gpu] slab: worst |dT| = 5.291e-08 K (worst ulp 930877); iterations cpu=99 gpu=40 (chunk-quantized, report-only)
+62: [gpu] isolatedIsland: worst |dT| = 0.000e+00 K (worst ulp 0); iterations cpu=1 gpu=10 (chunk-quantized, report-only)
+62: [gpu] plate-e0: GPU worst |dT| vs fixture = 3.312e-05 K, vs CPU = 2.832e-05 K (ulp 996272965)
+62: [gpu] plate-e0: Rjc gpu=0.0502174331 cpu=0.0502174331 fixture=0.0502174331
+62: [gpu] plate-e0: iterations cpu=220 gpu=100 (chunk-quantized, report-only); residual gpu(true)=1.410208e-09 cpu(recursive)=9.722040e-07
+ 2/34 Test  #62: gpu::cg_parity ..........................   Passed    0.35 sec
+test 63
+      Start  63: gpu::cg_perface
+
+63: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_perface_test.exe
+63: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/conduction
+63: Environment variables: 
+63:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+63: Test timeout computed to be: 10000000
+63: [gpu] device=NVIDIA TITAN RTX (vendorID 0x10de, deviceID 0x1e02, timestamps yes)
+63: [gpu] per-face: gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000 (degenerate c=0 -> cheb k=3 a=30)] [chunk=twotier f=10 p=50]
+ 3/34 Test  #63: gpu::cg_perface .........................   Passed    0.19 sec
+test 64
+      Start  64: gpu::cg_determinism
+
+64: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_determinism_test.exe
+64: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/conduction
+64: Environment variables: 
+64:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+64: Test timeout computed to be: 10000000
+64: [gpu] device=NVIDIA TITAN RTX (vendorID 0x10de, deviceID 0x1e02, timestamps yes)
+64: [gpu] device=NVIDIA TITAN RTX (vendorID 0x10de, deviceID 0x1e02, timestamps yes)
+64: [gpu] determinism: iterations=150 (chunk-quantized), rerun + cross-process bit-compare done
+ 4/34 Test  #64: gpu::cg_determinism .....................   Passed    0.36 sec
+test 65
+      Start  65: gpu::cg_cheb
+
+65: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_cheb_test.exe
+65: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/conduction
+65: Environment variables: 
+65:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+65: Test timeout computed to be: 10000000
+65: [gpu] device=NVIDIA TITAN RTX (vendorID 0x10de, deviceID 0x1e02, timestamps yes)
+65: [gpu] cheb |dT|inf vs cpu = 1.381e-07 K
+65: [gpu] iterations: jacobi=300 cheb=150
+ 5/34 Test  #65: gpu::cg_cheb ............................   Passed    0.29 sec
+test 66
+      Start  66: gpu::cg_mg
+
+66: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_mg_test.exe
+66: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/conduction
+66: Environment variables: 
+66:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+66: Test timeout computed to be: 10000000
+66: [gpu] device=NVIDIA TITAN RTX (vendorID 0x10de, deviceID 0x1e02, timestamps yes)
+66: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+66: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:nu=2,nu=3' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+66: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:bogus=1' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+66: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:l=0' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+66: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:nmin=63' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+66: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:nu=1.5' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+66: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:nu=2,' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+66: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='mg:alphac=9999' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+66: [cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='MG' (accepted: jacobi | cheb | cheb:k=2..4,alpha=4..64 | mg | mg:l=1..4,nu=1..3,nuc=2..16,alphas=2..64,alphac=4..4096,nmin=64..1000000000) — using the compiled default (mg)
+66: [gpu] mg describe: gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]
+66: [gpu] mg levels: c=2  n per level: 500000 -> 62500 -> 8125  precondDispatches/iter=23
+66: [gpu] mg |dT|inf vs cpu = 1.773e-07 K
+66: [gpu] child describe (mg:nmin=64 inherited): gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=64] [chunk=twotier f=10 p=50]
+66: [gpu] latch fuzz: 9 malformed CRYO_GPU_PRECOND strings all rejected loudly
+66: [gpu] iterations: cheb=150 mg=30 (chunk=50)
+66: [gpu] degenerate describe: gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000 (degenerate c=0 -> cheb k=3 a=30)] [chunk=twotier f=10 p=50]
+66: [gpu] degenerate |dT|inf vs cpu = 6.777e-09 K (iterations=30)
+66: [gpu] mg hierarchy cache: builds=3 over 4 solves (fresh, post-teardown hit, different topology, evicted re-solve)
+ 6/34 Test  #66: gpu::cg_mg ..............................   Passed    2.33 sec
+test 67
+      Start  67: gpu::cg_buffer_guard
+
+67: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_buffer_guard_test.exe
+67: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/conduction
+67: Environment variables: 
+67:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+67: Test timeout computed to be: 10000000
+67: [gpu] device=NVIDIA TITAN RTX (vendorID 0x10de, deviceID 0x1e02, timestamps yes)
+67: [gpu] limits: maxStorageBufferRange 4294967295, maxMemoryAllocationSize 18446744073709551615, largest device-local heap 25433210880, unified 0
+67: [gpu] buffer guard: cpu (degraded from gpu — NVIDIA TITAN RTX): gpu solve fell back to cpu: the GPU arena needs 24797568 bytes of device memory; 90% of the largest device-local heap is 943718 bytes [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]
+ 7/34 Test  #67: gpu::cg_buffer_guard ....................   Passed    1.20 sec
+test 68
+      Start  68: gpu::cg_chunk
+
+68: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_chunk_test.exe
+68: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/conduction
+68: Environment variables: 
+68:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+68: Test timeout computed to be: 10000000
+68: [gpu] device=NVIDIA TITAN RTX (vendorID 0x10de, deviceID 0x1e02, timestamps yes)
+68: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+68: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:fine=1' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+68: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:fine=60' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+68: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:prefix=1001' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+68: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:fine=10,fine=10' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+68: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:bogus=1' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+68: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:fine=10,' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+68: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='TWOTIER' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+68: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='uniform ' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+68: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:fine=3' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+68: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:fine=20,prefix=100' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+68: [cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='twotier:prefix=20' (accepted: uniform | twotier | twotier:fine=F,prefix=P with F a divisor of 50 in [2,50] and P a multiple of 50 in [0,1000]) — using the compiled default (twotier)
+68: [gpu] chunk: cold iterations twotier=150 (chunks 10,10,10,10,10,50,50) uniform=150 (chunks 50,50,50)
+68: [gpu] chunk: warm resume iterations twotier=0 (chunks ) uniform=0; rr0 warm=9.259e-13 vs cold=4.243e-01
+68: [gpu] chunk: perturbed resume twotier=10 iters (chunks 10, rr0=3.092e-07) uniform=50 iters
+68: [gpu] chunk: cap rig (tol 0, max 30) twotier=30 (chunks 10,10,10) uniform=50
+68: [gpu] chunk: 1e-10 cold=150 iters, warm-from-1e-8=0 iters (chunks )
+68: [gpu] chunk latch fuzz: 12 malformed CRYO_GPU_CHUNK strings all rejected loudly
+68: [gpu] child describe (uniform inherited): gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=uniform]
+ 8/34 Test  #68: gpu::cg_chunk ...........................   Passed    1.05 sec
+test 69
+      Start  69: gpu::cg_monitor
+
+69: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_monitor_test.exe
+69: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/conduction
+69: Environment variables: 
+69:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+69: Test timeout computed to be: 10000000
+69: [gpu] device=NVIDIA TITAN RTX (vendorID 0x10de, deviceID 0x1e02, timestamps yes)
+69: [gpu] report iterations: 0 10 20 30 40 50 60 70 80 90 100 110 120 130 140 150 
+69: [gpu] (g) tolerance 0.00052075794305135375 reached at the sub-boundary 60; stops at 100
+69: [gpu] (i) CRYO_GPU_CHUNK=uniform report iterations: 0 50 100 150 
+69: [gpu] (i) CRYO_GPU_CHUNK=twotier:prefix=0 report iterations: 0 50 100 150 
+69: [gpu] (i) CRYO_GPU_CHUNK=twotier:fine=25 report iterations: 0 25 50 75 100 125 150 
+ 9/34 Test  #69: gpu::cg_monitor .........................   Passed    2.05 sec
+test 70
+      Start  70: gpu::cg_perf
+
+70: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\conduction\gpu_cg_perf_test.exe
+70: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/conduction
+70: Environment variables: 
+70:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+70: Test timeout computed to be: 10000000
+70: [gpu] device=NVIDIA TITAN RTX (vendorID 0x10de, deviceID 0x1e02, timestamps yes)
+70: [gpu] perf: chunks ms: 4.818 (fine, excluded) 4.824 (fine, excluded) 4.814 (fine, excluded) 4.818 (fine, excluded) 4.821 (fine, excluded) 24.039 24.056 24.030 24.034 24.022
+70: [gpu] perf ms/iter=0.4807 (gate <= 2.0) @ 500000 cells; est. effective bandwidth 266.3 GB/s (256 B/cell/iter model) mgLevels=2
+10/34 Test  #70: gpu::cg_perf ............................   Passed    0.37 sec
+test 71
+      Start  71: gpu::context_coexist
+
+71: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\conduction\gpu_context_coexist_test.exe
+71: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/conduction
+71: Environment variables: 
+71:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+71: Test timeout computed to be: 10000000
+71: ok:   Auto uses first ranked compute device
+71: ok:   UUID selects the second same-name device
+71: ok:   UUID follows hardware across enumeration reorder
+71: ok:   missing requested device never substitutes Auto
+71: [gpu] device=NVIDIA TITAN RTX (vendorID 0x10de, deviceID 0x1e02, timestamps yes)
+71: ok:   Auto uses the first enumerated device
+71: ok:   device has a name and canonical physical UUID
+71: ok:   device IDs are unique
+71: ok:   unavailable requested device falls back to CPU with the requested ID
+71: ok:   Uniform opened the requested physical device
+71: ok:   enumeration and explicit selection preserve window dispatch
+71: ok:   CPU reference solve converged
+71: ok:   GPU solve (context creation) converged
+71: ok:   GPU solve did not silently fall back to CPU
+71: [gpu] coexist pass 0: worst |dT| vs CPU = 2.213e-09 K
+71: ok:   GPU field matches the CPU engine (<= 1e-6 K)
+71: ok:   volk global dispatch is bit-identical after the GPU solve
+71: ok:   the volk window device still responds through the untouched globals
+71: ok:   GPU solve (context reuse) converged
+71: ok:   GPU solve did not silently fall back to CPU
+71: [gpu] coexist pass 1: worst |dT| vs CPU = 2.213e-09 K
+71: ok:   GPU field matches the CPU engine (<= 1e-6 K)
+71: ok:   volk global dispatch is bit-identical after the GPU solve
+71: ok:   the volk window device still responds through the untouched globals
+71: ok:   lazy Adaptive CSR reports unavailable requested hardware while another GPU is available
+71: ok:   Adaptive CSR GPU solves while volk window device remains alive
+71: ok:   Adaptive CSR reports the selected compute device
+71: ok:   CSR context creation and solve preserve every snapshotted volk dispatch
+71: ok:   volk window remains usable after CSR dispatch
+71: ok:   Adaptive CSR GPU solves while volk window device remains alive
+71: ok:   Adaptive CSR reports the selected compute device
+71: ok:   CSR context creation and solve preserve every snapshotted volk dispatch
+71: ok:   volk window remains usable after CSR dispatch
+71: ok:   volk global dispatch is bit-identical after backend destruction
+71: ok:   the volk window device still responds after backend destruction
+71: all coexistence checks passed
+11/34 Test  #71: gpu::context_coexist ....................   Passed    0.36 sec
+test 128
+      Start 128: gpu::plate_component_body_parity
+
+128: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\plate\plate_component_body_test.exe "--gpu"
+128: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/plate
+128: Environment variables: 
+128:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+128: Test timeout computed to be: 10000000
+128: component bottom GPU/CPU max field error 0 K
+128: component top GPU/CPU max field error 0 K
+128: component stepped GPU/CPU max field error 0 K
+12/34 Test #128: gpu::plate_component_body_parity ........   Passed    0.29 sec
+test 129
+      Start 129: gpu::plate_couple_parity
+
+129: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+129: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/plate
+129: Environment variables: 
+129:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+129: Test timeout computed to be: 10000000
+129: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+129:   couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+129:   couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+129:   0.5mm-synthetic                  |dT|inf=7.225e-04 K  dutyRel=6.263e-06  mdotRel=1.382e-05  dPRel=4.239e-05  outer(gpu=12,cpu=12)  headroom=1.384x
+129: perf 0.5mm (230k cells): GPU 3.50 s, CPU 3.93 s (gate: GPU <=25s, GPU not slower)
+13/34 Test #129: gpu::plate_couple_parity ................   Passed   19.19 sec
+test 130
+      Start 130: gpu::plate_couple_cheb_parity
+
+130: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\plate\plate_couple_gpu_parity_test.exe
+130: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/plate
+130: Environment variables: 
+130:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+130:  CRYO_GPU_PRECOND=cheb
+130: Test timeout computed to be: 10000000
+130: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA TITAN RTX [precond=cheb k=3 a=30] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+130:   couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+130:   couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+130:   0.5mm-synthetic                  |dT|inf=5.514e-04 K  dutyRel=1.680e-06  mdotRel=1.095e-05  dPRel=3.024e-05  outer(gpu=12,cpu=12)  headroom=1.814x
+130: perf 0.5mm (230k cells): GPU 3.58 s, CPU 3.93 s (gate: GPU <=25s, GPU not slower)
+14/34 Test #130: gpu::plate_couple_cheb_parity ...........   Passed   19.45 sec
+test 131
+      Start 131: gpu::plate_load_face_parity
+
+131: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\libs\plate\plate_load_face_gpu_parity_test.exe
+131: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/libs/plate
+131: Environment variables: 
+131:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+131: Test timeout computed to be: 10000000
+131: E14/M2 (x) +z FACE LOAD GPU-vs-CPU parity (gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50])
+131:   gates: |dT|inf <= 1e-03 K on the f32 field, Tmax/Rjc/TbaseAvg <= 1e-09 relative on the f64 scalars
+131: REALIZED 1.0mm(cheb)    |dT|inf = 0 K over 23200 finite cells — the published f32 field is BIT-IDENTICAL across backends (observed, not gated)
+131: REALIZED 1.0mm(cheb)    Tmax cpu 330.42546764327255  gpu 330.42546764326704  rel 1.668701e-14
+131: REALIZED 1.0mm(cheb)    Rjc  cpu 0.12364102516540328  gpu 0.12364102516540669  rel 2.761167e-14
+131: REALIZED 1.0mm(cheb)    TbaseAvg rel 2.100591e-15   iterations cpu=351 gpu=150   cells=28800 (mg=0)
+131: REALIZED 1.0mm(cheb)    placement row: rect/top cells=400 landedArea=0.00039999999999999996 fluxDensity=500000.00000000006 wettedArea=0.0051199999999999996
+131: REALIZED 0.5mm(mg)      |dT|inf = 0 K over 185600 finite cells — the published f32 field is BIT-IDENTICAL across backends (observed, not gated)
+131: REALIZED 0.5mm(mg)      Tmax cpu 330.43993792699462  gpu 330.43993792698865  rel 1.806246e-14
+131: REALIZED 0.5mm(mg)      Rjc  cpu 0.12417562957179996  gpu 0.12417562957180223  rel 1.821677e-14
+131: REALIZED 0.5mm(mg)      TbaseAvg rel 1.399933e-15   iterations cpu=721 gpu=50   cells=230400 (mg=1)
+131: REALIZED 0.5mm(mg)      placement row: rect/top cells=1600 landedArea=0.00039999999999999996 fluxDensity=500000.00000000006 wettedArea=0.0051199999999999996
+15/34 Test #131: gpu::plate_load_face_parity .............   Passed    0.59 sec
+test 220
+      Start 220: gpu::plate_surface_renderer
+
+220: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--surface-smoke"
+220: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+220: Test timeout computed to be: 10000000
+220: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+220: surface-smoke: PASS - camera frames=48, initial shaded=12279, submissions=61, scene uploads=5, geometry bytes=4752, UBO bytes=5856, readbacks=11, slot waits=12
+16/34 Test #220: gpu::plate_surface_renderer .............   Passed    0.19 sec
+test 221
+      Start 221: gpu::plate_preview_residency
+
+221: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--plate-preview-benchmark"
+221: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+221: Test timeout computed to be: 180
+221: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+221: sample triangles: 80; GPU geometry vertices: 240
+221: 1280 x 720: CPU raster median 18.449 ms (p95 18.558); GPU orbit mean 0.168 ms; orbit geometry uploads 0, image readbacks 0, uniform bytes/frame 96; checksum 129898
+221: 1920 x 1080: CPU raster median 41.117 ms (p95 41.762); GPU orbit mean 0.351 ms; orbit geometry uploads 0, image readbacks 0, uniform bytes/frame 96; checksum 294261
+17/34 Test #221: gpu::plate_preview_residency ............   Passed    1.30 sec
+test 281
+      Start 281: gpu::solver_thread_cancel
+
+281: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio_solver_thread_test.exe "--gpu-cancel"
+281: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+281: Test timeout computed to be: 10000000
+281: [solver] plate conduction engine: gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]
+281: [solver] plate conduction engine: gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]
+18/34 Test #281: gpu::solver_thread_cancel ...............   Passed    0.60 sec
+test 285
+      Start 285: gpu::window_lifecycle
+
+285: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DOPEN_DESIGN=D:/thermetery-wt-e19/native/../validation/designs/cpu-evap-import.design.json" "-DOPEN_MESH=D:/thermetery-wt-e19/native/../validation/meshes/cpu-evap.stl" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/window_lifecycle_e2e.cmake"
+285: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+285: Test timeout computed to be: 180
+19/34 Test #285: gpu::window_lifecycle ...................   Passed    8.34 sec
+test 286
+      Start 286: gpu::workshop_renderer
+
+286: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--ws-smoke"
+286: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+286: Test timeout computed to be: 10000000
+286: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+286: ws-smoke: 320x240, items=1, tris=12, shaded px=5393/76800, runs identical=1
+286: ws-smoke: PASS
+20/34 Test #286: gpu::workshop_renderer ..................   Passed    0.25 sec
+test 289
+      Start 289: cryostudio::transient_cli_gpu
+
+289: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--open" "D:/thermetery-wt-e19/native/../validation/designs/plate-e9-transient-gpu.design.json" "--plate-use-sample" "--run-transient" "--transient-duration" "5" "--transient-dtmax" "1" "--plate-backend" "gpu" "--dump-transient-json" "D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/transient_cli_gpu_out.json"
+289: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+289: Test timeout computed to be: 10000000
+289: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+289: transient: ok=1 cancelled=0 steps=6 peakTj=274.541 K; byte-replay(threads 1 vs 4)=MATCH
+289: transient: CPU-vs-GPU |ΔTmax|=2.79e-05 K |ΔTbase|=2.06e-06 K (tol 0.001 K) = OK
+289: transient: GPU ring-vs-re-march byte-equality over 6 keyframes = MATCH
+289: transient: wrote D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/transient_cli_gpu_out.json
+21/34 Test #289: cryostudio::transient_cli_gpu ...........   Passed    0.42 sec
+test 299
+      Start 299: gpu::workshop_bmp
+
+299: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--load-demo" "r290-chiller-1kw" "--ws-image" "D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/ws_tripwire.bmp"
+299: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+299: Test timeout computed to be: 10000000
+299: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+299: ws-image: wrote D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/ws_tripwire.bmp (1280x720, 34 items; double-run identical)
+22/34 Test #299: gpu::workshop_bmp .......................   Passed    0.26 sec
+test 311
+      Start 311: gpu::plate_gpu_fallback_skip
+
+311: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/tests/fixtures/plate-e14-six-faces.design.json" "-DOUT=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_gpu_fallback_skip.cmake"
+311: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+311: Environment variables: 
+311:  CRYO_HOST_MEMORY_BYTES=268435456
+311: Test timeout computed to be: 10000000
+311: -- plate_gpu_fallback_skip (plate): exit 125 after the solve, dump equal to the cpu dump (f6ebfce2ef85cb3eec12a3d0d6a93a56e8f63b05f3a85571a3e673753597394c)
+23/34 Test #311: gpu::plate_gpu_fallback_skip ............   Passed    0.24 sec
+test 314
+      Start 314: gpu::plate_cancel_probe
+
+314: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/tests/fixtures/plate-e14-die-region.design.json" "-DOUT_DIR=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/gpu_plate_cancel_probe" "-DVOXEL=0.00025" "-DTRIGGER=fraction:0.01" "-DEXPECT=stopped" "-DBACKEND=gpu" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_cancel_probe.cmake"
+314: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+314: Test timeout computed to be: 10000000
+314: -- plate_cancel_probe (plate, gpu, fraction:0.01): plate-probe: stopped after 41.0 ms; published=0
+314: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+314: plate-probe: t=0.0 ms note=""
+314: plate-probe: t=2.0 ms note="solving plate"
+314: plate-probe: t=128.0 ms note="voxelizing mesh"
+314: plate-probe: t=128.0 ms engine="gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]"
+314: plate-probe: t=148.0 ms note="classifying voids"
+314: plate-probe: t=162.0 ms note="detecting wetted surfaces"
+314: plate-probe: t=166.0 ms note="applying heat loads"
+314: plate-probe: t=180.0 ms note="solving conduction (CG)"
+314: plate-probe: t=381.0 ms solve=1 iteration=0 fraction=0.0000 residual=3.985e-02
+314: plate-probe: cancel requested t=412.0 ms trigger=fraction:0.01 solve=1 iteration=20 fraction=0.0849
+314: plate-probe: stopped after 41.0 ms; published=0
+314: [solver] plate conduction engine: gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]
+314: 
+24/34 Test #314: gpu::plate_cancel_probe .................   Passed    0.61 sec
+test 315
+      Start 315: gpu::plate_cancel_probe_fallback
+
+315: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/tests/fixtures/plate-e14-die-region.design.json" "-DOUT_DIR=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/gpu_plate_cancel_probe_fallback" "-DVOXEL=0.00025" "-DTRIGGER=fraction:0.3" "-DEXPECT=fallback" "-DBACKEND=gpu" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_cancel_probe.cmake"
+315: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+315: Environment variables: 
+315:  CRYO_HOST_MEMORY_BYTES=805306368
+315: Test timeout computed to be: 10000000
+315: -- plate_cancel_probe (fallback, fraction:0.3): plate-probe: stopped after 27.1 ms; published=0, exit 125
+315: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+315: plate-probe: t=0.0 ms note=""
+315: plate-probe: t=1.8 ms note="solving plate"
+315: plate-probe: t=127.8 ms note="voxelizing mesh"
+315: plate-probe: t=127.8 ms engine="gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]"
+315: plate-probe: t=147.8 ms note="classifying voids"
+315: plate-probe: t=161.8 ms note="detecting wetted surfaces"
+315: plate-probe: t=165.8 ms note="applying heat loads"
+315: plate-probe: t=177.8 ms note="solving conduction (CG)"
+315: plate-probe: t=253.9 ms solve=1 iteration=0 fraction=0.0000 residual=3.985e-02
+315: plate-probe: t=504.2 ms solve=1 iteration=30 fraction=0.0060 residual=1.187e-01
+315: plate-probe: t=756.3 ms solve=1 iteration=61 fraction=0.0122 residual=5.181e-02
+315: plate-probe: t=1007.4 ms solve=1 iteration=92 fraction=0.0184 residual=5.836e-02
+315: plate-probe: t=1258.4 ms solve=1 iteration=123 fraction=0.0246 residual=6.128e-02
+315: plate-probe: t=1509.4 ms solve=1 iteration=154 fraction=0.0308 residual=4.407e-02
+315: plate-probe: t=1760.9 ms solve=1 iteration=185 fraction=0.0370 residual=3.692e-02
+315: plate-probe: t=2011.9 ms solve=1 iteration=216 fraction=0.0432 residual=3.920e-02
+315: plate-probe: t=2263.8 ms solve=1 iteration=248 fraction=0.0496 residual=3.417e-02
+315: plate-probe: t=2516.2 ms solve=1 iteration=279 fraction=0.0558 residual=2.438e-02
+315: plate-probe: t=2767.2 ms solve=1 iteration=309 fraction=0.0713 residual=1.931e-02
+315: plate-probe: t=3018.5 ms solve=1 iteration=341 fraction=0.1192 residual=1.165e-02
+315: plate-probe: t=3269.9 ms solve=1 iteration=372 fraction=0.1655 residual=6.901e-03
+315: plate-probe: t=3521.9 ms solve=1 iteration=402 fraction=0.2072 residual=4.436e-03
+315: plate-probe: t=3773.1 ms solve=1 iteration=434 fraction=0.2833 residual=2.015e-03
+315: plate-probe: cancel requested t=3875.8 ms trigger=fraction:0.3 solve=1 iteration=447 fraction=0.3005
+315: plate-probe: stopped after 27.1 ms; published=0
+315: plate-probe: t=4003.0 ms engine="cpu (degraded from gpu — NVIDIA TITAN RTX): gpu solve fell back to cpu: the GPU path needs 742653952 bytes of host memory beyond the CPU path; 271335424 bytes are left for this run [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]"
+315: [solver] plate conduction engine: gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]
+315: plate-probe: SKIP — cpu (degraded from gpu — NVIDIA TITAN RTX): gpu solve fell back to cpu: the GPU path needs 742653952 bytes of host memory beyond the CPU path; 271335424 bytes are left for this run [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]
+315: 
+25/34 Test #315: gpu::plate_cancel_probe_fallback ........   Passed    4.05 sec
+test 317
+      Start 317: gpu::plate_cancel_probe_transient
+
+317: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/../validation/designs/plate-e9-transient-gpu.design.json" "-DOUT_DIR=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/gpu_plate_cancel_probe_transient" "-DRUN=transient" "-DNOTE=marching transient" "-DTRIGGER=fraction:0.3" "-DSTEP_PROFILE=" "-DSTEPS=" "-DEXPECT=stopped" "-DBACKEND=gpu" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_cancel_probe.cmake"
+317: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+317: Test timeout computed to be: 10000000
+317: -- plate_cancel_probe (transient, gpu, fraction:0.3): plate-probe: stopped after 2.0 ms; published=1 cancelled=1 steps=0
+317: 
+317: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+317: plate-probe: t=0.0 ms note=""
+317: plate-probe: t=1.8 ms note="marching transient..."
+317: plate-probe: t=165.8 ms engine="gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]"
+317: plate-probe: t=177.8 ms solve=1 iteration=10 fraction=0.0440 residual=3.413e-02
+317: plate-probe: cancel requested t=179.8 ms trigger=fraction:0.3 solve=1 iteration=40 fraction=0.4053
+317: plate-probe: stopped after 2.0 ms; published=1 cancelled=1 steps=0
+317: plate-probe: t=181.8 ms engine="gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000 (degenerate c=0 -> cheb k=3 a=30)] [chunk=twotier f=10 p=50]"
+317: [solver] plate conduction engine: gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]
+317: 
+26/34 Test #317: gpu::plate_cancel_probe_transient .......   Passed    0.22 sec
+test 320
+      Start 320: gpu::transient_gpu_fallback_skip
+
+320: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/../validation/designs/plate-e9-transient-gpu.design.json" "-DOUT=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio" "-DCONTROL_BUDGET=2147483648" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/transient_gpu_fallback_skip.cmake"
+320: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+320: Environment variables: 
+320:  CRYO_HOST_MEMORY_BYTES=805306368
+320: Test timeout computed to be: 10000000
+320: -- transient_gpu_fallback_skip (skip): exit 125 after the march, dump equal to the cpu dump (23f1e93958f256d1b72cedebe43dcabce1eaa37c0958c6f3a0acff90f0012402); control exit 0
+27/34 Test #320: gpu::transient_gpu_fallback_skip ........   Passed    1.10 sec
+test 321
+      Start 321: gpu::transient_gpu_fallback_dumpfail
+
+321: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/../validation/designs/plate-e9-transient-gpu.design.json" "-DOUT=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/transient_gpu_fallback_dumpfail" "-DMODE=dumpfail" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/transient_gpu_fallback_skip.cmake"
+321: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+321: Environment variables: 
+321:  CRYO_HOST_MEMORY_BYTES=805306368
+321: Test timeout computed to be: 10000000
+321: -- transient_gpu_fallback_skip (dumpfail): exit 1, FAIL before the SKIP
+28/34 Test #321: gpu::transient_gpu_fallback_dumpfail ....   Passed    0.55 sec
+test 335
+      Start 335: gpu::plate_gpu_fallback_degraded
+
+335: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/../validation/designs/plate-flooded.design.json" "-DOUT=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio" "-DMODE=degraded" "-DPOWER=20000" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_gpu_fallback_skip.cmake"
+335: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+335: Environment variables: 
+335:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+335:  CRYO_HOST_MEMORY_BYTES=268435456
+335: Test timeout computed to be: 10000000
+335: -- plate_gpu_fallback_skip (degraded): exit 1, FAIL before the SKIP
+29/34 Test #335: gpu::plate_gpu_fallback_degraded ........   Passed    0.32 sec
+test 336
+      Start 336: gpu::plate_loop_gpu_fallback_degraded
+
+336: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/tests/fixtures/plate-e13-loop-2x1.design.json" "-DOUT=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio" "-DMODE=degraded-loop" "-DPOWER=20000" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_gpu_fallback_skip.cmake"
+336: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+336: Environment variables: 
+336:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+336:  CRYO_HOST_MEMORY_BYTES=268435456
+336: Test timeout computed to be: 10000000
+336: -- plate_gpu_fallback_skip (degraded-loop): exit 1, FAIL before the SKIP
+30/34 Test #336: gpu::plate_loop_gpu_fallback_degraded ...   Passed    0.86 sec
+test 337
+      Start 337: gpu::plate_loop_gpu_fallback_skip
+
+337: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/tests/fixtures/plate-e13-loop-2x1.design.json" "-DOUT=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio" "-DMODE=loop" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_gpu_fallback_skip.cmake"
+337: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+337: Environment variables: 
+337:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+337:  CRYO_HOST_MEMORY_BYTES=268435456
+337: Test timeout computed to be: 10000000
+337: -- plate_gpu_fallback_skip (loop): exit 125 after the solve, dump equal to the cpu dump (43c38881cc227567cff04e32006c643dab1f566cbe6f1b1941be0e3a2d40397f)
+31/34 Test #337: gpu::plate_loop_gpu_fallback_skip .......   Passed    6.02 sec
+test 339
+      Start 339: gpu::plate_cancel_probe_loop
+
+339: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/tests/fixtures/plate-e13-loop-series-e0.design.json" "-DOUT_DIR=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/gpu_plate_cancel_probe_loop" "-DVOXEL=0.0005" "-DRUN=loop" "-DNOTE=station b1s1" "-DTRIGGER=fraction:0.3" "-DEXPECT=stopped" "-DBACKEND=gpu" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_cancel_probe.cmake"
+339: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+339: Environment variables: 
+339:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+339: Test timeout computed to be: 10000000
+339: -- plate_cancel_probe (loop, gpu, fraction:0.3): plate-probe: stopped after 6.0 ms; published=0
+339: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+339: plate-probe: t=0.0 ms note=""
+339: plate-probe: t=31.8 ms note="solving plate loop"
+339: plate-probe: t=191.8 ms note="station b1s1 (1/2)"
+339: plate-probe: t=191.8 ms engine="gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]"
+339: plate-probe: t=235.8 ms solve=1 iteration=0 fraction=0.0000 residual=2.971e-02
+339: plate-probe: cancel requested t=245.8 ms trigger=fraction:0.3 solve=1 iteration=30 fraction=0.5233
+339: plate-probe: stopped after 6.0 ms; published=0
+339: [solver] plate conduction engine: gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]
+339: 
+32/34 Test #339: gpu::plate_cancel_probe_loop ............   Passed    0.40 sec
+test 341
+      Start 341: gpu::plate_cancel_probe_coupled
+
+341: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/../validation/designs/demo2-cascade.json" "-DOUT_DIR=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/gpu_plate_cancel_probe_coupled" "-DVOXEL=0.0005" "-DRUN=coupled" "-DNOTE=finding the refrigeration cycle" "-DTRIGGER=fraction:0.3" "-DEXPECT=stopped" "-DBACKEND=gpu" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_cancel_probe.cmake"
+341: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+341: Environment variables: 
+341:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+341: Test timeout computed to be: 10000000
+341: -- plate_cancel_probe (coupled, gpu, fraction:0.3): plate-probe: stopped after 10.0 ms; published=0
+341: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+341: plate-probe: t=0.0 ms note=""
+341: plate-probe: t=1.4 ms note="solving coupled plate"
+341: plate-probe: t=137.4 ms note="finding the refrigeration cycle's operating range"
+341: plate-probe: t=137.4 ms engine="gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]"
+341: plate-probe: t=2133.1 ms note="voxelizing mesh"
+341: plate-probe: t=2137.1 ms note="classifying voids"
+341: plate-probe: t=2139.1 ms note="detecting wetted surfaces"
+341: plate-probe: t=2141.1 ms note="solving conduction (CG)"
+341: plate-probe: t=2162.7 ms solve=1 iteration=0 fraction=0.0000 residual=6.672e-01
+341: plate-probe: cancel requested t=2170.7 ms trigger=fraction:0.3 solve=1 iteration=20 fraction=0.4239
+341: plate-probe: stopped after 10.0 ms; published=0
+341: [solver] plate conduction engine: gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]
+341: 
+33/34 Test #341: gpu::plate_cancel_probe_coupled .........   Passed    2.33 sec
+test 349
+      Start 349: gpu::plate_async_gpu
+
+349: Test command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe "--open" "D:/thermetery-wt-e19/native/../validation/designs/plate-e1-sample-r134a.design.json" "--plate-use-sample" "--run-plate" "--plate-async" "--plate-backend" "gpu"
+349: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+349: Environment variables: 
+349:  CRYO_VALIDATION_DIR=D:/thermetery-wt-e19/native/../validation
+349: Test timeout computed to be: 10000000
+349: [solver] plate conduction engine: gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000 (degenerate c=0 -> cheb k=3 a=30)] [chunk=twotier f=10 p=50]
+349: Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+349: plate-e2e: run-plate ok=1 Tmax 280.48 K Rjc 0.0543 K/W 20 iters
+349: plate-e2e: async ok=1; matches sync=1
+34/34 Test #349: gpu::plate_async_gpu ....................   Passed    0.77 sec
+
+100% tests passed, 0 tests failed out of 34
+
+Label Time Summary:
+app         =  28.32 sec*proc (17 tests)
+coolprop    =  10.69 sec*proc (6 tests)
+gpu         =  77.43 sec*proc (34 tests)
+plate       =  39.52 sec*proc (4 tests)
+
+Total Test time (real) =  77.45 sec
+[gpu-gates] status=pass passed=34 failed=0 skipped=0 - wrote D:\thermetery-wt-e19\validation\reports\gpu-d64ddacb.json

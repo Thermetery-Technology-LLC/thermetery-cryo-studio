@@ -1,0 +1,9 @@
+﻿Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+plate-probe: t=0.0 ms note=""
+plate-probe: t=31.6 ms note="station b1s1 (1/2)"
+plate-probe: t=31.6 ms engine="cpu (auto threads)"
+plate-probe: t=55.6 ms solve=1 iteration=0 fraction=0.0000 residual=2.971e-02
+plate-probe: cancel requested t=149.6 ms trigger=fraction:0.3 solve=1 iteration=218 fraction=0.3055
+plate-probe: stopped after 4.0 ms; published=0
+plate-probe: t=254.7 ms engine="cpu (4 threads)"
+

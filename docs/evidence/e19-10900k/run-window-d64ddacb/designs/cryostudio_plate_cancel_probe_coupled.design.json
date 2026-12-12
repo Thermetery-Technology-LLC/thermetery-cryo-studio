@@ -1,0 +1,245 @@
+{
+  "ambient" : 
+  {
+    "T" : 298.14999999999998,
+    "relHumidity" : 0.45000000000000001
+  },
+  "app" : "cryo-studio",
+  "edges" : 
+  [
+    {
+      "id" : "demo2-e-complo-cascade",
+      "source" : "demo2-comp-lo",
+      "sourceHandle" : "out",
+      "target" : "demo2-cascade",
+      "targetHandle" : "hot-in"
+    },
+    {
+      "id" : "demo2-e-cascade-txvlo",
+      "source" : "demo2-cascade",
+      "sourceHandle" : "hot-out",
+      "target" : "demo2-txv-lo",
+      "targetHandle" : "in"
+    },
+    {
+      "id" : "demo2-e-txvlo-plate",
+      "source" : "demo2-txv-lo",
+      "sourceHandle" : "out",
+      "target" : "demo2-plate",
+      "targetHandle" : "in"
+    },
+    {
+      "id" : "demo2-e-plate-complo",
+      "source" : "demo2-plate",
+      "sourceHandle" : "out",
+      "target" : "demo2-comp-lo",
+      "targetHandle" : "in"
+    },
+    {
+      "id" : "demo2-e-comphi-cond",
+      "source" : "demo2-comp-hi",
+      "sourceHandle" : "out",
+      "target" : "demo2-cond",
+      "targetHandle" : "in"
+    },
+    {
+      "id" : "demo2-e-cond-txvhi",
+      "source" : "demo2-cond",
+      "sourceHandle" : "out",
+      "target" : "demo2-txv-hi",
+      "targetHandle" : "in"
+    },
+    {
+      "id" : "demo2-e-txvhi-cascade",
+      "source" : "demo2-txv-hi",
+      "sourceHandle" : "out",
+      "target" : "demo2-cascade",
+      "targetHandle" : "cold-in"
+    },
+    {
+      "id" : "demo2-e-cascade-comphi",
+      "source" : "demo2-cascade",
+      "sourceHandle" : "cold-out",
+      "target" : "demo2-comp-hi",
+      "targetHandle" : "in"
+    }
+  ],
+  "nodes" : 
+  [
+    {
+      "data" : 
+      {
+        "displacement" : 1.4e-05,
+        "etaIsentropic" : 0.65000000000000002,
+        "etaVolSlope" : 0.02,
+        "etaVolumetric" : 0.84999999999999998,
+        "heatLossFraction" : 0.10000000000000001,
+        "kind" : "compressor",
+        "refrigerant" : "R290",
+        "speed" : 48.329999999999998
+      },
+      "id" : "demo2-comp-hi",
+      "position" : 
+      {
+        "x" : 160,
+        "y" : 40
+      },
+      "type" : "compressor"
+    },
+    {
+      "data" : 
+      {
+        "UA" : 250,
+        "airflow" : 0,
+        "kind" : "condenser",
+        "medium" : "air",
+        "mediumFlowCapacity" : 800,
+        "mediumInletT" : 298.14999999999998,
+        "subcooling" : 3
+      },
+      "id" : "demo2-cond",
+      "position" : 
+      {
+        "x" : 560,
+        "y" : 40
+      },
+      "type" : "condenser"
+    },
+    {
+      "data" : 
+      {
+        "kind" : "txv",
+        "superheat" : 5
+      },
+      "id" : "demo2-txv-hi",
+      "position" : 
+      {
+        "x" : 800,
+        "y" : 200
+      },
+      "type" : "txv"
+    },
+    {
+      "data" : 
+      {
+        "UA" : 120,
+        "kind" : "cascadehx"
+      },
+      "id" : "demo2-cascade",
+      "position" : 
+      {
+        "x" : 420,
+        "y" : 340
+      },
+      "type" : "cascadehx"
+    },
+    {
+      "data" : 
+      {
+        "kind" : "txv",
+        "superheat" : 6
+      },
+      "id" : "demo2-txv-lo",
+      "position" : 
+      {
+        "x" : 800,
+        "y" : 500
+      },
+      "type" : "txv"
+    },
+    {
+      "data" : 
+      {
+        "Q" : 400,
+        "evapDP" : 0,
+        "kind" : "coldplate",
+        "linkedToPlateLab" : true
+      },
+      "id" : "demo2-plate",
+      "position" : 
+      {
+        "x" : 560,
+        "y" : 640
+      },
+      "type" : "coldplate"
+    },
+    {
+      "data" : 
+      {
+        "displacement" : 9.0000000000000002e-06,
+        "etaIsentropic" : 0.59999999999999998,
+        "etaVolSlope" : 0.02,
+        "etaVolumetric" : 0.80000000000000004,
+        "heatLossFraction" : 0.10000000000000001,
+        "kind" : "compressor",
+        "refrigerant" : "R507A",
+        "speed" : 48.329999999999998
+      },
+      "id" : "demo2-comp-lo",
+      "position" : 
+      {
+        "x" : 160,
+        "y" : 640
+      },
+      "type" : "compressor"
+    }
+  ],
+  "plate" : 
+  {
+    "TcoolantManual" : 253.15000000000001,
+    "TcoolantMode" : "fromCycle",
+    "channels" : 
+    {
+      "correlation" : "gungorWinterton",
+      "enabled" : false,
+      "inlet" : null,
+      "inletPressureManual" : 200000,
+      "inletQualityManual" : 0.20000000000000001,
+      "mdotManual" : 0.0050000000000000001,
+      "outlet" : null,
+      "refrigerantManual" : null,
+      "source" : "fromCycle"
+    },
+    "discretization" : 
+    {
+      "mode" : "uniform",
+      "version" : 1
+    },
+    "floodLevel" : 0.5,
+    "hCoolant" : 6000,
+    "load" : 
+    {
+      "sources" : 
+      [
+        {
+          "d" : 0.029999999999999999,
+          "label" : "die",
+          "power" : 400,
+          "w" : 0.029999999999999999,
+          "x" : 0.014999999999999999,
+          "y" : 0.014999999999999999
+        }
+      ]
+    },
+    "material" : 
+    {
+      "k" : 390,
+      "name" : "Copper"
+    },
+    "meshImport" : 
+    {
+      "center" : false,
+      "hiddenBodies" : [],
+      "loadFace" : "-z"
+    },
+    "meshName" : null,
+    "voxelSize" : 0.00050000000000000001,
+    "wettedMode" : "internalChannels"
+  },
+  "version" : 5,
+  "workshop" : 
+  {
+    "routes" : {},
+    "transforms" : {}
+  }
+}

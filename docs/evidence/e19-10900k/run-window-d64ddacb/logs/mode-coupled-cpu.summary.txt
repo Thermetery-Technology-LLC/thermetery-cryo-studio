@@ -1,0 +1,31 @@
+﻿tag mode-coupled-cpu
+command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe --open D:\thermetery-wt-e19-scratch\rw2\designs\cryostudio_plate_cancel_probe_coupled.design.json --plate-use-sample --run-plate --plate-solve-for die:85  --plate-cancel-probe fraction:0.3
+env: CRYO_HOST_THREADS, CRYO_SOLVER_THREADS, CRYO_HOST_MEMORY_BYTES, CRYO_REPEAT_RUNS removed
+start 2026-12-12 08:00:04Z
+query session before:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+mode-coupled-cpu exit 0 wall 2.34 s peakWorkingSet 53432320 bytes maxPrivateSampled 48857088 bytes
+query session after:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+stdout:
+Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+plate-probe: t=0.0 ms note=""
+plate-probe: t=1.1 ms note="finding the refrigeration cycle's operating range"
+plate-probe: t=1.1 ms engine="cpu (auto threads)"
+plate-probe: t=2015.0 ms note="voxelizing mesh"
+plate-probe: t=2021.0 ms note="detecting wetted surfaces"
+plate-probe: t=2023.0 ms note="solving conduction (CG)"
+plate-probe: t=2033.0 ms solve=1 iteration=1 fraction=0.0002 residual=6.653e-01
+plate-probe: cancel requested t=2111.0 ms trigger=fraction:0.3 solve=1 iteration=226 fraction=0.3064
+plate-probe: stopped after 8.0 ms; published=0
+plate-probe: t=2219.0 ms engine="cpu (4 threads)"
+stderr:
+[solver] plate conduction engine: cpu (auto threads)

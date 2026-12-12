@@ -1,0 +1,33 @@
+﻿tag ab-0p25-old-2
+command: D:\thermetery-wt-e19-scratch\bin-b118f4b1\cryostudio.exe --open D:\thermetery-wt-e19-scratch\rw2\designs\repeat-0p25mm.design.json --plate-use-sample --run-plate --plate-backend gpu --plate-cancel-probe fraction:2
+env: CRYO_HOST_THREADS, CRYO_SOLVER_THREADS, CRYO_HOST_MEMORY_BYTES, CRYO_REPEAT_RUNS removed
+start 2026-12-12 07:59:38Z
+query session before:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+ab-0p25-old-2 exit 1 wall 0.69 s peakWorkingSet 655523840 bytes maxPrivateSampled 993681408 bytes
+query session after:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+stdout:
+Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+plate-probe: t=0.0 ms note=""
+plate-probe: t=1.5 ms note="solving plate"
+plate-probe: t=131.5 ms note="voxelizing mesh"
+plate-probe: t=131.5 ms engine="gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]"
+plate-probe: t=151.5 ms note="classifying voids"
+plate-probe: t=165.5 ms note="detecting wetted surfaces"
+plate-probe: t=169.5 ms note="applying heat loads"
+plate-probe: t=183.5 ms note="solving conduction (CG)"
+plate-probe: t=383.5 ms solve=1 iteration=0 fraction=0.0000 residual=3.985e-02
+plate-probe: t=546.6 ms note="post-processing"
+plate-probe: t=552.6 ms note="done"
+plate-probe: the job finished before the trigger, t=559.4 ms; published=1
+stderr:
+[solver] plate conduction engine: gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]

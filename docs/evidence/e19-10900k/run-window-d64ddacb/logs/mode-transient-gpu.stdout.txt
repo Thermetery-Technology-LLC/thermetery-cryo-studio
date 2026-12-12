@@ -1,0 +1,9 @@
+﻿Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+plate-probe: t=0.0 ms note=""
+plate-probe: t=1.7 ms note="marching transient..."
+plate-probe: t=166.7 ms engine="gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]"
+plate-probe: t=178.7 ms solve=1 iteration=20 fraction=0.0817 residual=2.261e-02
+plate-probe: cancel requested t=180.7 ms trigger=fraction:0.3 solve=1 iteration=40 fraction=0.4053
+plate-probe: stopped after 2.0 ms; published=1 cancelled=1 steps=0
+plate-probe: t=182.7 ms engine="gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000 (degenerate c=0 -> cheb k=3 a=30)] [chunk=twotier f=10 p=50]"
+

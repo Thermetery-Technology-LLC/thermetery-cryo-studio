@@ -1,0 +1,117 @@
+{
+  "ambient" : 
+  {
+    "T" : 298.14999999999998,
+    "relHumidity" : 0.45000000000000001
+  },
+  "app" : "cryo-studio",
+  "edges" : [],
+  "nodes" : [],
+  "plate" : 
+  {
+    "TcoolantManual" : 300,
+    "TcoolantMode" : "manual",
+    "channels" : 
+    {
+      "correlation" : "gungorWinterton",
+      "enabled" : false,
+      "inlet" : null,
+      "inletPressureManual" : 200000,
+      "inletQualityManual" : 0.20000000000000001,
+      "mdotManual" : 0.0050000000000000001,
+      "outlet" : null,
+      "refrigerantManual" : null,
+      "source" : "fromCycle"
+    },
+    "floodLevel" : 0.5,
+    "hCoolant" : 5000,
+    "interfaces" : 
+    [
+      {
+        "a" : "gpu-0",
+        "b" : "plate",
+        "resistance" : 5,
+        "timK" : 4,
+        "timThicknessMm" : 0.050000000000000003
+      },
+      {
+        "a" : "gpu-1",
+        "b" : "plate",
+        "resistance" : 5,
+        "timK" : 4,
+        "timThicknessMm" : 0.20000000000000001
+      }
+    ],
+    "load" : 
+    {
+      "sources" : []
+    },
+    "loop" : 
+    {
+      "branches" : 1,
+      "enabled" : true,
+      "inlet" : 
+      {
+        "fluid" : "Water",
+        "mdotTotal" : 0.02,
+        "phase" : "singlePhase",
+        "pressure" : 200000,
+        "quality" : 0.20000000000000001,
+        "source" : "manual",
+        "temperature" : 300
+      },
+      "stationsPerBranch" : 2
+    },
+    "material" : 
+    {
+      "k" : 390,
+      "name" : "copper"
+    },
+    "meshImport" : 
+    {
+      "center" : false,
+      "hiddenBodies" : [],
+      "loadFace" : "-z"
+    },
+    "meshName" : "Sample cold plate (procedural)",
+    "sourceBodies" : 
+    [
+      {
+        "d" : 0.029999999999999999,
+        "h" : 0.002,
+        "id" : "gpu-0",
+        "material" : 
+        {
+          "k" : 150,
+          "name" : "silicon"
+        },
+        "power" : 100,
+        "w" : 0.016,
+        "x" : 0.012,
+        "y" : 0.014999999999999999
+      },
+      {
+        "d" : 0.029999999999999999,
+        "h" : 0.002,
+        "id" : "gpu-1",
+        "material" : 
+        {
+          "k" : 150,
+          "name" : "silicon"
+        },
+        "power" : 100,
+        "w" : 0.016,
+        "x" : 0.032000000000000001,
+        "y" : 0.014999999999999999
+      }
+    ],
+    "voxelSize" : 0.00050000000000000001,
+    "wettedMode" : "internalChannels"
+  },
+  "version" : 5,
+  "workshop" : 
+  {
+    "routes" : {},
+    "transforms" : {}
+  }
+}

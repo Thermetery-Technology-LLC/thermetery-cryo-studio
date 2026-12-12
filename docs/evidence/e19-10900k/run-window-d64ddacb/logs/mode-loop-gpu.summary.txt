@@ -1,0 +1,28 @@
+﻿tag mode-loop-gpu
+command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe --open D:\thermetery-wt-e19-scratch\rw2\designs\cryostudio_plate_cancel_probe_loop.design.json --plate-use-sample --run-plate-loop --plate-backend gpu --plate-cancel-probe fraction:0.3
+env: CRYO_HOST_THREADS, CRYO_SOLVER_THREADS, CRYO_HOST_MEMORY_BYTES, CRYO_REPEAT_RUNS removed
+start 2026-12-12 08:00:01Z
+query session before:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+mode-loop-gpu exit 0 wall 0.46 s peakWorkingSet 206958592 bytes maxPrivateSampled 271446016 bytes
+query session after:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+stdout:
+Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+plate-probe: t=0.0 ms note=""
+plate-probe: t=31.1 ms note="solving plate loop"
+plate-probe: t=192.1 ms note="station b1s1 (1/2)"
+plate-probe: t=192.1 ms engine="gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]"
+plate-probe: t=240.1 ms solve=1 iteration=0 fraction=0.0000 residual=2.971e-02
+plate-probe: cancel requested t=250.1 ms trigger=fraction:0.3 solve=1 iteration=30 fraction=0.5233
+plate-probe: stopped after 6.0 ms; published=0
+stderr:
+[solver] plate conduction engine: gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]

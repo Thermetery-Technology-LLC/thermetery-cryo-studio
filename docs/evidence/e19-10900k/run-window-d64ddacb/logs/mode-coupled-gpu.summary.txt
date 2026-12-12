@@ -1,0 +1,31 @@
+﻿tag mode-coupled-gpu
+command: D:\thermetery-wt-e19\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe --open D:\thermetery-wt-e19-scratch\rw2\designs\cryostudio_plate_cancel_probe_coupled.design.json --plate-use-sample --run-plate --plate-solve-for die:85 --plate-backend gpu --plate-cancel-probe fraction:0.3
+env: CRYO_HOST_THREADS, CRYO_SOLVER_THREADS, CRYO_HOST_MEMORY_BYTES, CRYO_REPEAT_RUNS removed
+start 2026-12-12 08:00:02Z
+query session before:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+mode-coupled-gpu exit 0 wall 2.34 s peakWorkingSet 167845888 bytes maxPrivateSampled 172081152 bytes
+query session after:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+stdout:
+Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+plate-probe: t=0.0 ms note=""
+plate-probe: t=1.8 ms note="solving coupled plate"
+plate-probe: t=133.8 ms note="finding the refrigeration cycle's operating range"
+plate-probe: t=133.8 ms engine="gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]"
+plate-probe: t=2113.3 ms note="voxelizing mesh"
+plate-probe: t=2119.3 ms note="detecting wetted surfaces"
+plate-probe: t=2121.3 ms note="solving conduction (CG)"
+plate-probe: t=2145.3 ms solve=1 iteration=0 fraction=0.0000 residual=6.672e-01
+plate-probe: cancel requested t=2151.3 ms trigger=fraction:0.3 solve=1 iteration=20 fraction=0.4239
+plate-probe: stopped after 10.0 ms; published=0
+stderr:
+[solver] plate conduction engine: gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]
