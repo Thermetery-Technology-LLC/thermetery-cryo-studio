@@ -1,0 +1,220 @@
+{
+ "version": 5,
+ "app": "cryo-studio",
+ "nodes": [
+  {
+   "id": "demo2-comp-hi",
+   "type": "compressor",
+   "position": {
+    "x": 160,
+    "y": 40
+   },
+   "data": {
+    "kind": "compressor",
+    "refrigerant": "R290",
+    "displacement": 1.4e-05,
+    "speed": 48.33,
+    "etaVolumetric": 0.85,
+    "etaVolSlope": 0.02,
+    "etaIsentropic": 0.65,
+    "heatLossFraction": 0.1
+   }
+  },
+  {
+   "id": "demo2-cond",
+   "type": "condenser",
+   "position": {
+    "x": 560,
+    "y": 40
+   },
+   "data": {
+    "kind": "condenser",
+    "UA": 250,
+    "mediumInletT": 298.15,
+    "mediumFlowCapacity": 800,
+    "subcooling": 3,
+    "medium": "air",
+    "airflow": 0
+   }
+  },
+  {
+   "id": "demo2-txv-hi",
+   "type": "txv",
+   "position": {
+    "x": 800,
+    "y": 200
+   },
+   "data": {
+    "kind": "txv",
+    "superheat": 5
+   }
+  },
+  {
+   "id": "demo2-cascade",
+   "type": "cascadehx",
+   "position": {
+    "x": 420,
+    "y": 340
+   },
+   "data": {
+    "kind": "cascadehx",
+    "UA": 120
+   }
+  },
+  {
+   "id": "demo2-txv-lo",
+   "type": "txv",
+   "position": {
+    "x": 800,
+    "y": 500
+   },
+   "data": {
+    "kind": "txv",
+    "superheat": 6
+   }
+  },
+  {
+   "id": "demo2-plate",
+   "type": "coldplate",
+   "position": {
+    "x": 560,
+    "y": 640
+   },
+   "data": {
+    "kind": "coldplate",
+    "Q": 400,
+    "linkedToPlateLab": true,
+    "evapDP": 0
+   }
+  },
+  {
+   "id": "demo2-comp-lo",
+   "type": "compressor",
+   "position": {
+    "x": 160,
+    "y": 640
+   },
+   "data": {
+    "kind": "compressor",
+    "refrigerant": "R507A",
+    "displacement": 9e-06,
+    "speed": 48.33,
+    "etaVolumetric": 0.8,
+    "etaVolSlope": 0.02,
+    "etaIsentropic": 0.6,
+    "heatLossFraction": 0.1
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "demo2-e-complo-cascade",
+   "source": "demo2-comp-lo",
+   "sourceHandle": "out",
+   "target": "demo2-cascade",
+   "targetHandle": "hot-in"
+  },
+  {
+   "id": "demo2-e-cascade-txvlo",
+   "source": "demo2-cascade",
+   "sourceHandle": "hot-out",
+   "target": "demo2-txv-lo",
+   "targetHandle": "in"
+  },
+  {
+   "id": "demo2-e-txvlo-plate",
+   "source": "demo2-txv-lo",
+   "sourceHandle": "out",
+   "target": "demo2-plate",
+   "targetHandle": "in"
+  },
+  {
+   "id": "demo2-e-plate-complo",
+   "source": "demo2-plate",
+   "sourceHandle": "out",
+   "target": "demo2-comp-lo",
+   "targetHandle": "in"
+  },
+  {
+   "id": "demo2-e-comphi-cond",
+   "source": "demo2-comp-hi",
+   "sourceHandle": "out",
+   "target": "demo2-cond",
+   "targetHandle": "in"
+  },
+  {
+   "id": "demo2-e-cond-txvhi",
+   "source": "demo2-cond",
+   "sourceHandle": "out",
+   "target": "demo2-txv-hi",
+   "targetHandle": "in"
+  },
+  {
+   "id": "demo2-e-txvhi-cascade",
+   "source": "demo2-txv-hi",
+   "sourceHandle": "out",
+   "target": "demo2-cascade",
+   "targetHandle": "cold-in"
+  },
+  {
+   "id": "demo2-e-cascade-comphi",
+   "source": "demo2-cascade",
+   "sourceHandle": "cold-out",
+   "target": "demo2-comp-hi",
+   "targetHandle": "in"
+  }
+ ],
+ "ambient": {
+  "T": 298.15,
+  "relHumidity": 0.45
+ },
+ "workshop": {
+  "transforms": {},
+  "routes": {}
+ },
+ "plate": {
+  "material": {
+   "name": "Copper",
+   "k": 390
+  },
+  "hCoolant": 6000,
+  "TcoolantMode": "fromCycle",
+  "TcoolantManual": 253.15,
+  "wettedMode": "internalChannels",
+  "floodLevel": 0.5,
+  "voxelSize": 0.000175,
+  "load": {
+   "sources": [
+    {
+     "x": 0.015,
+     "y": 0.015,
+     "w": 0.03,
+     "d": 0.03,
+     "power": 400,
+     "label": "die"
+    }
+   ]
+  },
+  "meshName": null,
+  "meshImport": {
+   "loadFace": "-z",
+   "center": false,
+   "hiddenBodies": []
+  },
+  "channels": {
+   "enabled": false,
+   "source": "fromCycle",
+   "refrigerantManual": null,
+   "mdotManual": 0.005,
+   "inletPressureManual": 200000,
+   "inletQualityManual": 0.2,
+   "inlet": null,
+   "outlet": null,
+   "correlation": "gungorWinterton"
+  },
+  "discretization": {
+   "version": 1,
+   "mode": "uniform"
+  }
+ }
+}
