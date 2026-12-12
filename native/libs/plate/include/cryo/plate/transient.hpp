@@ -436,6 +436,9 @@ struct TransientResult {
 /// `poolDyn` (E9/β, D-E9β-6): cycle-coupling context consumed ONLY when spec.pool.posture ==
 /// Dynamic — null there means a sealed vessel (Q_pump = 0, badged). Ignored entirely for
 /// frozen marches (α behavior byte-identical).
+/// A cryo::conduction::SolveCancelled thrown by the backend's solve monitor is a cancel, never
+/// propagated: inside the seed it returns ok, cancelled and an empty series (the shape of a
+/// set-up cancel); inside a step it returns the completed steps, as a cancel between steps does.
 TransientResult runTransient(const TransientInput& input, const TransientSpec& spec,
                              const TransientStepCallback& perStep = {},
                              const std::optional<cryo::SatTable>& table = std::nullopt,
@@ -451,7 +454,8 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
 /// series for every post-step BC rebuild — the cycle hook is never invoked, and any nearest
 /// keyframe at/below k is a valid base. Byte-equality holds for the same
 /// backend kind (D-N5 covers thread counts; CPU-vs-GPU is tolerance territory). Returns empty
-/// on invalid k / no usable keyframe / a rig that no longer preps.
+/// on invalid k / no usable keyframe / a rig that no longer preps, and when `cancelled` or a
+/// cryo::conduction::SolveCancelled thrown by the backend's solve monitor stops it.
 std::vector<double> remarchFieldAtStep(const TransientInput& input, const TransientSpec& spec,
                                        const TransientResult& result, int64_t k,
                                        const std::optional<cryo::SatTable>& table = std::nullopt,

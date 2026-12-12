@@ -19,17 +19,23 @@
 // ============================================================================================
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <map>
+#include <memory>
+#include <new>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "cryo/conduction.hpp"      // SolveMonitor, SolveCancelled (E19 run window, P8)
 #include "cryo/plate/sample.hpp"    // makeBoxMesh, generateSamplePlate
 #include "cryo/plate/simulate.hpp"  // the steady oracle for the tie-back
 #include "cryo/plate/transient.hpp"
 #include "golden.hpp"
+#include "transient_step.hpp"       // solveWaterStep (E19 run window, P8: the args restorer)
 
 namespace ct = cryo::testing;
 namespace cp = cryo::plate;
@@ -795,6 +801,289 @@ void testCancel() {
   // The partial result still re-marches.
   const std::vector<double> f = cp::remarchFieldAtStep(in, spec, r, 5);
   ct::check(!f.empty(), "cancel: partial result re-marches");
+}
+
+// --------------------------------------------------------------------------------------------
+// E19 run window (P8): a SolveCancelled thrown by the backend's solve monitor inside a step or
+// inside the seed. The monitor is armed from perStep (after step `armAfterStep` completed; 0 arms
+// it before the seed) and throws at the `throwAtReport`-th finite report after that, so the
+// throw lands inside a solve (report 1 is an iteration-0 report, report 3 is CG iteration 2 when
+// that solve reaches it). Set-up polls (residual NaN) are not counted.
+// --------------------------------------------------------------------------------------------
+
+struct ArmedCancel {
+  int64_t armAfterStep{0};
+  int throwAtReport{3};
+  bool armed{false};
+  int reportsSinceArm{0};
+  bool outOfMemory{false};  // throw std::bad_alloc instead: not a cancel, it must propagate
+  int throws{0};
+  int64_t throwIteration{-1};
+  bool throwSolveStartedAfterArm{false};  // an iteration-0 report came after the arm, before it
+  void onReport(const cryo::conduction::SolveIteration& r) {
+    if (!armed || !std::isfinite(r.residual)) return;
+    if (r.iteration == 0) throwSolveStartedAfterArm = true;
+    if (++reportsSinceArm < throwAtReport) return;
+    armed = false;
+    ++throws;
+    throwIteration = r.iteration;
+    if (outOfMemory) throw std::bad_alloc();
+    throw cryo::conduction::SolveCancelled{};
+  }
+};
+
+std::unique_ptr<cryo::conduction::ConductionBackend> cpuBackend(int threads = 1) {
+  return cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Cpu, threads);
+}
+
+// The scalar fields compareResults does not cover.
+void compareSummary(const cp::TransientResult& a, const cp::TransientResult& b,
+                    const std::string& tag) {
+  ct::check(a.error == b.error, tag + ": error equal");
+  ct::check(std::memcmp(&a.peakTjK, &b.peakTjK, sizeof(double)) == 0 &&
+                a.peakTjStepIndex == b.peakTjStepIndex,
+            tag + ": peak Tj and its step equal");
+  bool codes = a.warnings.size() == b.warnings.size();
+  for (std::size_t i = 0; codes && i < a.warnings.size(); ++i)
+    codes = a.warnings[i].code == b.warnings[i].code && a.warnings[i].message == b.warnings[i].message;
+  ct::check(codes, tag + ": warnings equal");
+  ct::check(a.lastStep.ok == b.lastStep.ok &&
+                std::memcmp(&a.lastStep.Tmax, &b.lastStep.Tmax, sizeof(double)) == 0 &&
+                a.lastStep.iterations == b.lastStep.iterations,
+            tag + ": lastStep summary equal");
+}
+
+// (a): the march stops inside step `armAfterStep + 1`; the result is the completed prefix, equal
+// to a march whose perStep stops after step `armAfterStep`; then the SAME backend re-marches the
+// last completed step from the seed and runs a full march, both equal to a fresh backend's.
+void checkMidStepCancel(const cp::TransientInput& in, const cp::TransientSpec& spec,
+                        int64_t armAfterStep, const std::string& tag) {
+  const auto be = cpuBackend();
+  ArmedCancel cancel;
+  cancel.armAfterStep = armAfterStep;
+  be->setSolveMonitor([&cancel](const cryo::conduction::SolveIteration& r) { cancel.onReport(r); });
+  bool escaped = false;
+  cp::TransientResult r;
+  try {
+    r = cp::runTransient(
+        in, spec,
+        [&cancel](int64_t step, int64_t, double, const cp::TransientStepScalars&) {
+          if (step == cancel.armAfterStep) cancel.armed = true;
+          return true;
+        },
+        {}, be.get());
+  } catch (const cryo::conduction::SolveCancelled&) {
+    escaped = true;
+  }
+  be->setSolveMonitor({});
+  ct::check(!escaped, tag + ": the SolveCancelled does not escape runTransient");
+  ct::check(cancel.throws == 1 && cancel.throwSolveStartedAfterArm && cancel.throwIteration >= 1,
+            tag + ": the monitor threw once, inside a solve of the next step",
+            "throws=" + std::to_string(cancel.throws) +
+                " iteration=" + std::to_string(cancel.throwIteration));
+  const auto expectedRows = static_cast<std::size_t>(armAfterStep + 1);
+  ct::check(r.ok && r.cancelled && r.timeS.size() == expectedRows,
+            tag + ": ok, cancelled, the seed and the completed steps only",
+            "rows=" + std::to_string(r.timeS.size()));
+  for (const auto& kf : r.keyframes)
+    ct::check(kf.stepIndex <= armAfterStep, tag + ": no keyframe of the cancelled step");
+  const cp::TransientResult byPerStep = cp::runTransient(
+      in, spec,
+      [armAfterStep](int64_t step, int64_t, double, const cp::TransientStepScalars&) {
+        return step < armAfterStep;
+      },
+      {}, cpuBackend().get());
+  compareResults(r, byPerStep, tag + " vs a perStep cancel after step " +
+                                   std::to_string(armAfterStep));
+  compareSummary(r, byPerStep, tag + " vs a perStep cancel");
+  // The same backend after the cancel, with no release: a re-march of the last completed step
+  // from the seed (its solves run on this backend), then a whole uncancelled march.
+  cp::TransientResult seedOnly = r;
+  seedOnly.keyframes.resize(1);
+  const std::vector<double> again = cp::remarchFieldAtStep(in, spec, seedOnly, armAfterStep, {}, be.get());
+  const std::vector<double> fresh = cp::remarchFieldAtStep(in, spec, seedOnly, armAfterStep, {}, cpuBackend().get());
+  ct::check(!again.empty() && sameDoubles(again, fresh),
+            tag + ": the same backend re-marches the last completed step byte-equal to a fresh one");
+  if (!r.keyframes.empty() && r.keyframes.back().stepIndex == armAfterStep)
+    ct::check(sameDoubles(again, r.keyframes.back().T),
+              tag + ": the re-march equals the partial's own keyframe");
+  const cp::TransientResult full = cp::runTransient(in, spec, {}, {}, be.get());
+  const cp::TransientResult fullFresh = cp::runTransient(in, spec, {}, {}, cpuBackend().get());
+  ct::check(full.ok && !full.cancelled, tag + ": the same backend then marches to the end");
+  compareResults(full, fullFresh, tag + ": a march on the same backend vs a fresh backend");
+  compareSummary(full, fullFresh, tag + ": a march on the same backend vs a fresh backend");
+}
+
+void testMidStepCancel() {
+  // E0 lumped rig, tight tolerance so every step solve runs several CG iterations.
+  cp::TransientInput lumped = lumpedRig();
+  lumped.plate.tolerance = 1e-10;
+  cp::TransientSpec spec = lumpedSpec(2.0, 0.25);
+  spec.frames.keyframeStride = 1;
+  checkMidStepCancel(lumped, spec, 2, "mid-step cancel (E0)");
+  // Detailed water with a TEC: the throw unwinds out of runSinglePhaseChannels.
+  cp::TransientSpec waterSpec = lumpedSpec(2, .5);
+  waterSpec.frames.keyframeStride = 1;
+  checkMidStepCancel(waterRig(true), waterSpec, 1, "mid-step cancel (water + TEC)");
+}
+
+// (b): a throw inside the seed gives the set-up cancel's shape; the backend then marches.
+void testSeedCancel() {
+  for (const bool water : {false, true}) {
+    const std::string tag = water ? "seed cancel (water + TEC)" : "seed cancel (E0)";
+    const cp::TransientInput in = water ? waterRig(true) : lumpedRig();
+    const cp::TransientSpec spec = water ? lumpedSpec(2, .5) : lumpedSpec(2.0, 0.25);
+    const auto be = cpuBackend();
+    ArmedCancel cancel;
+    cancel.armed = true;
+    cancel.throwAtReport = 2;  // CG iteration 1 of the seed's first solve
+    be->setSolveMonitor([&cancel](const cryo::conduction::SolveIteration& r) { cancel.onReport(r); });
+    bool escaped = false;
+    bool perStepCalled = false;
+    cp::TransientResult r;
+    try {
+      r = cp::runTransient(in, spec,
+                           [&perStepCalled](int64_t, int64_t, double, const cp::TransientStepScalars&) {
+                             perStepCalled = true;
+                             return true;
+                           },
+                           {}, be.get());
+    } catch (const cryo::conduction::SolveCancelled&) {
+      escaped = true;
+    }
+    be->setSolveMonitor({});
+    ct::check(!escaped && cancel.throws == 1 && !perStepCalled,
+              tag + ": the throw stays inside runTransient and no step ran");
+    cp::TransientResult setup;
+    setup.ok = true;
+    setup.cancelled = true;
+    setup.peakTjK = std::numeric_limits<double>::quiet_NaN();
+    ct::check(r.ok && r.cancelled && r.timeS.empty() && r.keyframes.empty() && r.warnings.empty() &&
+                  !r.error.has_value() && r.TjBySource.empty() && r.lastStep.T.empty(),
+              tag + ": ok, cancelled, an empty series");
+    compareResults(r, setup, tag + " vs the set-up cancel shape");
+    compareSummary(r, setup, tag + " vs the set-up cancel shape");
+    const cp::TransientResult full = cp::runTransient(in, spec, {}, {}, be.get());
+    const cp::TransientResult fullFresh = cp::runTransient(in, spec, {}, {}, cpuBackend().get());
+    ct::check(full.ok && !full.cancelled && !full.timeS.empty(), tag + ": the same backend then marches");
+    compareResults(full, fullFresh, tag + ": the same backend vs a fresh backend");
+  }
+}
+
+// Only a SolveCancelled is a cancel: a std::bad_alloc thrown inside the seed or a step still
+// leaves runTransient (the worker's lane turns it into its out-of-memory result).
+void testOutOfMemoryIsNotACancel() {
+  for (const int64_t armAfterStep : {int64_t{-1}, int64_t{2}}) {
+    const std::string tag = armAfterStep < 0 ? "bad_alloc in the seed" : "bad_alloc in a step";
+    const auto be = cpuBackend();
+    ArmedCancel oom;
+    oom.outOfMemory = true;
+    oom.armed = armAfterStep < 0;
+    oom.armAfterStep = armAfterStep;
+    be->setSolveMonitor([&oom](const cryo::conduction::SolveIteration& r) { oom.onReport(r); });
+    bool propagated = false;
+    try {
+      (void)cp::runTransient(
+          lumpedRig(), lumpedSpec(2.0, 0.25),
+          [&oom](int64_t step, int64_t, double, const cp::TransientStepScalars&) {
+            if (step == oom.armAfterStep) oom.armed = true;
+            return true;
+          },
+          {}, be.get());
+    } catch (const std::bad_alloc&) {
+      propagated = true;
+    }
+    be->setSolveMonitor({});
+    ct::check(oom.throws == 1 && propagated, tag + ": propagates out of runTransient");
+  }
+  // Inside the loop only the step's solves are a cancel point: perStep is not, so a
+  // SolveCancelled it throws (a contract breach; the worker's onStep never throws) is not taken
+  // for a cancel of the step.
+  bool propagated = false;
+  try {
+    (void)cp::runTransient(lumpedRig(), lumpedSpec(2.0, 0.25),
+                           [](int64_t step, int64_t, double, const cp::TransientStepScalars&) -> bool {
+                             if (step == 2) throw cryo::conduction::SolveCancelled{};
+                             return true;
+                           });
+  } catch (const cryo::conduction::SolveCancelled&) {
+    propagated = true;
+  }
+  ct::check(propagated, "a SolveCancelled thrown by perStep is not caught as a step cancel");
+}
+
+// remarchFieldAtStep: a throw inside the re-march's steps answers with the empty shape.
+void testRemarchCancel() {
+  const cp::TransientInput in = lumpedRig();
+  const cp::TransientSpec spec = lumpedSpec(2.0, 0.25);
+  const cp::TransientResult r = cp::runTransient(in, spec);
+  cp::TransientResult seedOnly = r;
+  seedOnly.keyframes.resize(1);
+  const auto be = cpuBackend();
+  ArmedCancel cancel;
+  cancel.armed = true;
+  cancel.throwAtReport = 4;  // after the re-march's seed (its first solve)
+  be->setSolveMonitor([&cancel](const cryo::conduction::SolveIteration& rep) { cancel.onReport(rep); });
+  bool escaped = false;
+  bool returned = false;
+  std::vector<double> field{1.0};
+  try {
+    field = cp::remarchFieldAtStep(in, spec, seedOnly, 5, {}, be.get());
+    returned = true;
+  } catch (const cryo::conduction::SolveCancelled&) {
+    escaped = true;
+  }
+  be->setSolveMonitor({});
+  ct::check(returned && !escaped && cancel.throws == 1 && field.empty(),
+            "remarch cancel: a SolveCancelled inside the re-march returns the empty field");
+  const std::vector<double> after = cp::remarchFieldAtStep(in, spec, seedOnly, 5, {}, be.get());
+  const std::vector<double> fresh = cp::remarchFieldAtStep(in, spec, seedOnly, 5);
+  ct::check(!after.empty() && sameDoubles(after, fresh),
+            "remarch cancel: the same backend then re-marches byte-equal to a fresh one");
+}
+
+// solveWaterStep's args restorer: after a SolveCancelled unwinds out of the step's water solve,
+// the march-owned args no longer point at the step's TecFold or hold its Tⁿ.
+void testWaterArgsRestoredOnCancel() {
+  namespace td = cryo::plate::transient_detail;
+  const cp::TransientInput in = waterRig(true);
+  const std::function<void(double, const std::string&)> noProgress = [](double, const std::string&) {};
+  const cryo::plate::simprep::PreparedPlate prep =
+      cryo::plate::simprep::preparePlate(in.plate, std::nullopt, noProgress);
+  ct::check(!prep.refusal.has_value() && !prep.tecTracks.empty(),
+            "water args: the water + TEC rig prepares with a TEC track");
+  if (prep.refusal.has_value() || prep.tecTracks.empty()) return;
+  const auto be = cpuBackend();
+  cryo::plate::SinglePhaseCoupleArgs args;
+  args.input = in.plate;
+  args.grid = prep.grid();
+  args.table = *in.liquidTable;
+  args.backend = be.get();
+  args.threadCount = 1;
+  args.solidMask = cryo::conduction::freezeMask(std::vector<std::uint8_t>(prep.grid().solid));
+  args.requireConvergence = true;
+  const std::vector<const cp::PowerProfile*> profiles(prep.loadTracks.size(), nullptr);
+  td::StepOutcome seed = td::solveWaterStep(args, prep, profiles, 0, 0, nullptr);
+  ct::check(seed.sol.ok && args.tecFold == nullptr && !args.prevT,
+            "water args: a completed water solve leaves no TecFold pointer and no Tⁿ");
+  if (!seed.sol.ok) return;
+  args.rhoCp = 8960.0 * 385.0;
+  const auto prevT = cryo::conduction::freezeField(std::move(seed.sol.T));
+  ArmedCancel cancel;
+  cancel.armed = true;
+  be->setSolveMonitor([&cancel](const cryo::conduction::SolveIteration& r) { cancel.onReport(r); });
+  bool threw = false;
+  try {
+    (void)td::solveWaterStep(args, prep, profiles, 0.5, 0.5, prevT);
+  } catch (const cryo::conduction::SolveCancelled&) {
+    threw = true;
+  }
+  be->setSolveMonitor({});
+  ct::check(threw, "water args: the monitor's SolveCancelled leaves solveWaterStep");
+  ct::check(args.tecFold == nullptr,
+            "water args: after the cancel args.tecFold does not point at the destroyed TecFold");
+  ct::check(!args.prevT && prevT.use_count() == 1,
+            "water args: after the cancel args.prevT no longer holds the step's Tⁿ");
 }
 
 // --------------------------------------------------------------------------------------------
@@ -1777,6 +2066,12 @@ int main() {
   testByteReplay();
   testRemarch();
   testCancel();
+  // E19 run window (P8): a SolveCancelled from the backend's solve monitor.
+  testMidStepCancel();
+  testSeedCancel();
+  testOutOfMemoryIsNotACancel();
+  testRemarchCancel();
+  testWaterArgsRestoredOnCancel();
   testLimitReadouts();
   // E9/β dynamic pool (D-E9β-10 a/c/e/f + refusal/badge coverage):
   testPoolRefusals();

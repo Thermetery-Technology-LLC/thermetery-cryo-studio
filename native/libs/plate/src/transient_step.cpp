@@ -83,12 +83,27 @@ StepOutcome solveWaterStep(SinglePhaseCoupleArgs& args, const simprep::PreparedP
   std::optional<TecFold> fold;
   if (!stages.empty()) fold.emplace(std::move(stages), args.neumann, 1.0);
   args.tecFold = fold ? &*fold : nullptr;
+  // E19 run window (P8): the march-owned args point at this call's `fold` and hold Tⁿ only for
+  // the duration of the call. Declared after `fold`, this restorer clears both when the call
+  // ends, on a return or when a SolveCancelled from the backend's solve monitor unwinds out of
+  // runSinglePhaseChannels, so args.tecFold never outlives the TecFold it points at.
+  struct ArgsRestorer {
+    SinglePhaseCoupleArgs& target;
+    explicit ArgsRestorer(SinglePhaseCoupleArgs& a) : target(a) {}
+    ArgsRestorer(const ArgsRestorer&) = delete;
+    ArgsRestorer& operator=(const ArgsRestorer&) = delete;
+    ~ArgsRestorer() {
+      target.tecFold = nullptr;
+      target.prevT.reset();
+    }
+  };
   StepOutcome step;
   step.tS = tS;
   step.dtS = dtS;
-  step.water = runSinglePhaseChannels(args);
-  args.tecFold = nullptr;
-  args.prevT.reset();
+  {
+    const ArgsRestorer restore{args};
+    step.water = runSinglePhaseChannels(args);
+  }
   step.appliedW = step.water->appliedPower;
   step.sol = std::move(step.water->sol);
   if (!step.water->ok) {

@@ -54,6 +54,9 @@ struct MarchContext {
   bool refused{false};
   cryo::PlateSimResult refusal;
   std::string error;
+  /// E19 run window (P8): refused because a cryo::conduction::SolveCancelled stopped the seed
+  /// (marchContextOrStopped); nothing else in the context is meaningful, not even `refusal`.
+  bool solveCancelled{false};
 
   PreparedPlate prep;
   /// The march's ONE frozen solid mask, built once in buildMarchContext. The seed problem and
@@ -491,6 +494,26 @@ double trackTj(const LoadTrack& tr, const ContactTrack* ct, double powerW,
   const double R = *tr.rect->contactResistance;
   return maxT + (powerW / (tr.rect->w * tr.rect->d)) * R * 1e-6;
 }
+
+/// E19 run window (P8): buildMarchContext for runTransient. A cryo::conduction::SolveCancelled
+/// thrown inside the seed (by the backend's solve monitor, in any seed solve: E0, bath, flooded
+/// pool or detailed water) unwinds out of buildMarchContext, which destroys the partial context;
+/// it comes back here as a refused context flagged `solveCancelled`, which runTransient turns
+/// into the set-up cancel's shape (ok, cancelled, empty series). Uncancelled, the context is
+/// buildMarchContext's own, returned in place.
+MarchContext marchContextOrStopped(const TransientInput& input, const TransientSpec& spec,
+                                   const std::optional<cryo::SatTable>& table,
+                                   cc::ConductionBackend* be, int threadCount,
+                                   const std::function<bool()>& cancelled) {
+  try {
+    return buildMarchContext(input, spec, table, be, threadCount, cancelled);
+  } catch (const cc::SolveCancelled&) {
+    MarchContext stopped;
+    stopped.refused = true;
+    stopped.solveCancelled = true;
+    return stopped;
+  }
+}
 }  // namespace
 // --------------------------------------------------------------------------------------------
 // runTransient — the march
@@ -521,9 +544,11 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     be = owned.get();
   }
 
-  MarchContext ctx = buildMarchContext(input, spec, table, be, threadCount, cancelled);
+  MarchContext ctx = marchContextOrStopped(input, spec, table, be, threadCount, cancelled);
   if (ctx.refused) {
-    if (cancelled && cancelled()) {
+    // A set-up cancel: the predicate refused the preparation, or a SolveCancelled stopped the
+    // seed. Either way nothing is completed, so the series stays empty.
+    if (ctx.solveCancelled || (cancelled && cancelled())) {
       R.ok = true;
       R.cancelled = true;
       return R;
@@ -768,8 +793,18 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
       R.cancelled = true;
       break;
     }
-    transient_detail::StepOutcome o =
-        solver.step(ctx.schedule, ctx.prep, ctx.trackProfile, s, prevTShared, waterArgs);
+    // E19 run window (P8): a SolveCancelled thrown inside the step's solves (the backend's solve
+    // monitor) is a cancel of this step: it LEAVES the loop, exactly like the cancel checks
+    // around it, so R, the keyframes, prevTShared and lastWater stay the coherent prefix of the
+    // completed steps and the restore below finalizes step s-1. Only solver.step is inside the
+    // try: nothing the step loop writes after it can be half done.
+    transient_detail::StepOutcome o;
+    try {
+      o = solver.step(ctx.schedule, ctx.prep, ctx.trackProfile, s, prevTShared, waterArgs);
+    } catch (const cc::SolveCancelled&) {
+      R.cancelled = true;
+      break;
+    }
     if (cancelled && cancelled()) {
       R.cancelled = true;
       break;
@@ -1099,11 +1134,14 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
 // remarchFieldAtStep — deterministic scrub re-march (byte-equal by shared solveStep)
 // --------------------------------------------------------------------------------------------
 
-std::vector<double> remarchFieldAtStep(const TransientInput& input, const TransientSpec& spec,
-                                       const TransientResult& result, int64_t k,
-                                       const std::optional<cryo::SatTable>& table,
-                                       cryo::conduction::ConductionBackend* backend,
-                                       int threadCount, const std::function<bool()>& cancelled) {
+namespace {
+std::vector<double> remarchFieldAtStepUncaught(const TransientInput& input,
+                                               const TransientSpec& spec,
+                                               const TransientResult& result, int64_t k,
+                                               const std::optional<cryo::SatTable>& table,
+                                               cryo::conduction::ConductionBackend* backend,
+                                               int threadCount,
+                                               const std::function<bool()>& cancelled) {
   if (cancelled && cancelled()) return {};
   if (result.adaptiveRun) return {}; // use replayAdaptivePlateTransient: no uniform-grid surrogate
   if (k < 0 || result.timeS.empty() ||
@@ -1204,6 +1242,23 @@ std::vector<double> remarchFieldAtStep(const TransientInput& input, const Transi
     }
   }
   return *prevTShared;
+}
+}  // namespace
+
+std::vector<double> remarchFieldAtStep(const TransientInput& input, const TransientSpec& spec,
+                                       const TransientResult& result, int64_t k,
+                                       const std::optional<cryo::SatTable>& table,
+                                       cryo::conduction::ConductionBackend* backend,
+                                       int threadCount, const std::function<bool()>& cancelled) {
+  // E19 run window (P8): a SolveCancelled thrown inside the re-march's seed or step solves (a
+  // solve monitor installed on `backend`) answers with the empty shape a cancel already gives.
+  // The rebuilt context and step solver are locals; the retained result is only read.
+  try {
+    return remarchFieldAtStepUncaught(input, spec, result, k, table, backend, threadCount,
+                                      cancelled);
+  } catch (const cryo::conduction::SolveCancelled&) {
+    return {};
+  }
 }
 
 }  // namespace cryo::plate
