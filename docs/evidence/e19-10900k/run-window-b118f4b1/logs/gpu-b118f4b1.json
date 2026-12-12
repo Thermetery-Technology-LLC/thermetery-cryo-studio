@@ -1,0 +1,176 @@
+﻿{
+    "schema":  "cryo-gpu-gate-v1",
+    "sha":  "b118f4b1",
+    "commitDate":  "2026-12-11T18:11:56-08:00",
+    "status":  "pass",
+    "device":  "NVIDIA TITAN RTX",
+    "testCount":  31,
+    "passed":  31,
+    "failed":  0,
+    "skipped":  0,
+    "ctestExit":  0,
+    "tests":  [
+                  {
+                      "name":  "gpu::adaptive_csr",
+                      "result":  "passed",
+                      "seconds":  0.52
+                  },
+                  {
+                      "name":  "gpu::cg_parity",
+                      "result":  "passed",
+                      "seconds":  0.34
+                  },
+                  {
+                      "name":  "gpu::cg_perface",
+                      "result":  "passed",
+                      "seconds":  0.19
+                  },
+                  {
+                      "name":  "gpu::cg_determinism",
+                      "result":  "passed",
+                      "seconds":  0.36
+                  },
+                  {
+                      "name":  "gpu::cg_cheb",
+                      "result":  "passed",
+                      "seconds":  0.28
+                  },
+                  {
+                      "name":  "gpu::cg_mg",
+                      "result":  "passed",
+                      "seconds":  2.3
+                  },
+                  {
+                      "name":  "gpu::cg_buffer_guard",
+                      "result":  "passed",
+                      "seconds":  1.22
+                  },
+                  {
+                      "name":  "gpu::cg_chunk",
+                      "result":  "passed",
+                      "seconds":  1.04
+                  },
+                  {
+                      "name":  "gpu::cg_monitor",
+                      "result":  "passed",
+                      "seconds":  1.09
+                  },
+                  {
+                      "name":  "gpu::cg_perf",
+                      "result":  "passed",
+                      "seconds":  0.37
+                  },
+                  {
+                      "name":  "gpu::context_coexist",
+                      "result":  "passed",
+                      "seconds":  0.37
+                  },
+                  {
+                      "name":  "gpu::plate_component_body_parity",
+                      "result":  "passed",
+                      "seconds":  0.29
+                  },
+                  {
+                      "name":  "gpu::plate_couple_parity",
+                      "result":  "passed",
+                      "seconds":  19.28
+                  },
+                  {
+                      "name":  "gpu::plate_couple_cheb_parity",
+                      "result":  "passed",
+                      "seconds":  19.32
+                  },
+                  {
+                      "name":  "gpu::plate_load_face_parity",
+                      "result":  "passed",
+                      "seconds":  0.59
+                  },
+                  {
+                      "name":  "gpu::plate_surface_renderer",
+                      "result":  "passed",
+                      "seconds":  0.19
+                  },
+                  {
+                      "name":  "gpu::plate_preview_residency",
+                      "result":  "passed",
+                      "seconds":  1.3
+                  },
+                  {
+                      "name":  "gpu::solver_thread_cancel",
+                      "result":  "passed",
+                      "seconds":  0.25
+                  },
+                  {
+                      "name":  "gpu::window_lifecycle",
+                      "result":  "passed",
+                      "seconds":  8.41
+                  },
+                  {
+                      "name":  "gpu::workshop_renderer",
+                      "result":  "passed",
+                      "seconds":  0.25
+                  },
+                  {
+                      "name":  "cryostudio::transient_cli_gpu",
+                      "result":  "passed",
+                      "seconds":  0.42
+                  },
+                  {
+                      "name":  "gpu::workshop_bmp",
+                      "result":  "passed",
+                      "seconds":  0.26
+                  },
+                  {
+                      "name":  "gpu::plate_gpu_fallback_skip",
+                      "result":  "passed",
+                      "seconds":  0.24
+                  },
+                  {
+                      "name":  "gpu::plate_cancel_probe",
+                      "result":  "passed",
+                      "seconds":  0.61
+                  },
+                  {
+                      "name":  "gpu::plate_cancel_probe_fallback",
+                      "result":  "passed",
+                      "seconds":  4.1
+                  },
+                  {
+                      "name":  "gpu::transient_gpu_fallback_skip",
+                      "result":  "passed",
+                      "seconds":  1.12
+                  },
+                  {
+                      "name":  "gpu::transient_gpu_fallback_dumpfail",
+                      "result":  "passed",
+                      "seconds":  0.54
+                  },
+                  {
+                      "name":  "gpu::plate_gpu_fallback_degraded",
+                      "result":  "passed",
+                      "seconds":  0.31
+                  },
+                  {
+                      "name":  "gpu::plate_loop_gpu_fallback_degraded",
+                      "result":  "passed",
+                      "seconds":  0.86
+                  },
+                  {
+                      "name":  "gpu::plate_loop_gpu_fallback_skip",
+                      "result":  "passed",
+                      "seconds":  6.02
+                  },
+                  {
+                      "name":  "gpu::plate_async_gpu",
+                      "result":  "passed",
+                      "seconds":  0.78
+                  }
+              ],
+    "perf":  {
+                 "msPerIter":  0.4851,
+                 "gateMsPerIter":  2,
+                 "cells":  500000,
+                 "estBandwidthGBs":  263.9,
+                 "bandwidthModel":  "256 B/cell/iter nominal"
+             }
+}

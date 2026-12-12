@@ -1,0 +1,32 @@
+﻿tag gpu-ms2300
+command: cryostudio.exe --open D:\thermetery-wt-e19-scratch\rw1\e14-vs0p0001224.design.json --plate-use-sample --run-plate --plate-backend gpu --plate-cancel-probe ms:2300
+env: CRYO_HOST_THREADS, CRYO_SOLVER_THREADS, CRYO_HOST_MEMORY_BYTES, CRYO_REPEAT_RUNS removed
+start 2026-12-12 03:29:37Z
+query session before:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+gpu-ms2300 exit 0 wall 2.81 s peakWorkingSet 4501716992 bytes maxPrivateSampled 7004770304 bytes
+query session after:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+stdout:
+Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+plate-probe: t=0.0 ms note=""
+plate-probe: t=1.2 ms note="solving plate"
+plate-probe: t=135.2 ms note="voxelizing mesh"
+plate-probe: t=135.2 ms engine="gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]"
+plate-probe: t=237.2 ms note="classifying voids"
+plate-probe: t=359.2 ms note="detecting wetted surfaces"
+plate-probe: t=379.2 ms note="applying heat loads"
+plate-probe: t=507.2 ms note="solving conduction (CG)"
+plate-probe: t=2184.6 ms solve=1 iteration=0 fraction=0.0000 residual=2.802e-02
+plate-probe: cancel requested t=2301.7 ms trigger=ms:2300 solve=1 iteration=0 fraction=0.0000
+plate-probe: stopped after 290.0 ms; published=0
+stderr:
+[solver] plate conduction engine: gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]

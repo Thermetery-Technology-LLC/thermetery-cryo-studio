@@ -1,0 +1,19 @@
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+ctest exit 0 230.31 s
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+302: -- plate_e2e_repeat: design D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/plate_repeat_large/repeat-0p25mm.design.json sha256 33196ea65b962ebce7fece93d1437e3b0009566801867d342818b1726dc76b44, 10 runs per width
+302: -- plate_e2e_repeat: PASSED, 20 dumps (10 at 1 thread, 10 at the machine's width), one hash 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3
+1/1 Test #302: cryostudio::plate_repeat_large ...   Passed  230.28 sec
+The following tests passed:
+100% tests passed, 0 tests failed out of 1
+Total Test time (real) = 230.29 sec
+
+[exited with code 1]

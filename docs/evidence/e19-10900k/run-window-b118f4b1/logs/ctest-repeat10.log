@@ -1,0 +1,51 @@
+﻿UpdateCTestConfiguration  from :D:/thermetery-wt-e19/native/build/dev-w64devkit-full/DartConfiguration.tcl
+Test project D:/thermetery-wt-e19/native/build/dev-w64devkit-full
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 302
+    Start 302: cryostudio::plate_repeat_large
+
+302: Test command: D:\cryo-toolchain\w64devkit\bin\cmake.exe "-DEXE=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe" "-DFIXTURE=D:/thermetery-wt-e19/native/tests/fixtures/plate-e14-die-region.design.json" "-DOUT_DIR=D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/plate_repeat_large" "-P" "D:/thermetery-wt-e19/native/apps/cryostudio/plate_e2e_repeat.cmake"
+302: Working Directory: D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio
+302: Test timeout computed to be: 900
+302: -- plate_e2e_repeat: CRYO_REPEAT_RUNS=10 from the environment
+302: -- plate_e2e_repeat: design D:/thermetery-wt-e19/native/build/dev-w64devkit-full/apps/cryostudio/plate_repeat_large/repeat-0p25mm.design.json sha256 33196ea65b962ebce7fece93d1437e3b0009566801867d342818b1726dc76b44, 10 runs per width
+302: -- plate_e2e_repeat: proof run under maxSolidCells 600000: exit 1, 0 s
+302: -- plate_e2e_repeat: t1-1.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (13 s)
+302: -- plate_e2e_repeat: t1-2.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (14 s)
+302: -- plate_e2e_repeat: t1-3.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (13 s)
+302: -- plate_e2e_repeat: t1-4.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (13 s)
+302: -- plate_e2e_repeat: t1-5.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (13 s)
+302: -- plate_e2e_repeat: t1-6.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (14 s)
+302: -- plate_e2e_repeat: t1-7.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (13 s)
+302: -- plate_e2e_repeat: t1-8.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (13 s)
+302: -- plate_e2e_repeat: t1-9.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (13 s)
+302: -- plate_e2e_repeat: t1-10.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (15 s)
+302: -- plate_e2e_repeat: tA-1.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (9 s)
+302: -- plate_e2e_repeat: tA-2.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (10 s)
+302: -- plate_e2e_repeat: tA-3.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (10 s)
+302: -- plate_e2e_repeat: tA-4.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (9 s)
+302: -- plate_e2e_repeat: tA-5.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (10 s)
+302: -- plate_e2e_repeat: tA-6.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (9 s)
+302: -- plate_e2e_repeat: tA-7.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (9 s)
+302: -- plate_e2e_repeat: tA-8.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (10 s)
+302: -- plate_e2e_repeat: tA-9.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (9 s)
+302: -- plate_e2e_repeat: tA-10.json 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3 (10 s)
+302: -- plate_e2e_repeat: PASSED, 20 dumps (10 at 1 thread, 10 at the machine's width), one hash 5e6468ee919f5c9863cd59ad5644f56c211804b67d73839bf9ac1c208c9306d3
+1/1 Test #302: cryostudio::plate_repeat_large ...   Passed  230.28 sec
+
+The following tests passed:
+	cryostudio::plate_repeat_large
+
+100% tests passed, 0 tests failed out of 1
+
+Label Time Summary:
+app      = 230.28 sec*proc (1 test)
+cpu      = 230.28 sec*proc (1 test)
+plate    = 230.28 sec*proc (1 test)
+
+Total Test time (real) = 230.29 sec

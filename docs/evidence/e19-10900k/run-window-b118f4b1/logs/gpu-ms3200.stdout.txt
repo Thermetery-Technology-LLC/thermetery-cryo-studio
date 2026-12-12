@@ -1,0 +1,16 @@
+﻿Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+plate-probe: t=0.0 ms note=""
+plate-probe: t=1.3 ms note="solving plate"
+plate-probe: t=135.3 ms note="voxelizing mesh"
+plate-probe: t=135.3 ms engine="gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]"
+plate-probe: t=237.3 ms note="classifying voids"
+plate-probe: t=358.4 ms note="detecting wetted surfaces"
+plate-probe: t=374.3 ms note="applying heat loads"
+plate-probe: t=502.3 ms note="solving conduction (CG)"
+plate-probe: t=2195.3 ms solve=1 iteration=0 fraction=0.0000 residual=2.802e-02
+plate-probe: t=2446.5 ms solve=1 iteration=20 fraction=0.0040 residual=7.321e-02
+plate-probe: t=2696.7 ms solve=1 iteration=40 fraction=0.0298 residual=2.066e-02
+plate-probe: t=2946.9 ms solve=1 iteration=50 fraction=0.1489 residual=6.102e-03
+plate-probe: cancel requested t=3201.0 ms trigger=ms:3200 solve=1 iteration=50 fraction=0.1489
+plate-probe: stopped after 473.7 ms; published=0
+

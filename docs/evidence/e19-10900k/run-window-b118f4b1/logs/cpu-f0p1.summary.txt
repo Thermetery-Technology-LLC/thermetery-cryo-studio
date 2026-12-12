@@ -1,0 +1,184 @@
+﻿tag cpu-f0p1
+command: cryostudio.exe --open D:\thermetery-wt-e19-scratch\rw1\e14-vs0p0001224.design.json --plate-use-sample --run-plate --plate-cancel-probe fraction:0.1
+env: CRYO_HOST_THREADS, CRYO_SOLVER_THREADS, CRYO_HOST_MEMORY_BYTES, CRYO_REPEAT_RUNS removed
+start 2026-12-12 03:22:03Z
+query session before:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+cpu-f0p1 exit 0 wall 39.95 s peakWorkingSet 2579050496 bytes maxPrivateSampled 2615517184 bytes
+query session after:
+ SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE 
+ services                                    0  Disc                        
+>console           Administrator             1  Active                      
+ 31c5ce94259d4...                        65536  Listen                      
+ rdp-tcp                                 65537  Listen                      
+stdout:
+Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)
+plate-probe: t=0.0 ms note=""
+plate-probe: t=1.1 ms note="voxelizing mesh"
+plate-probe: t=1.1 ms engine="cpu (auto threads)"
+plate-probe: t=103.1 ms note="classifying voids"
+plate-probe: t=226.0 ms note="detecting wetted surfaces"
+plate-probe: t=239.1 ms note="applying heat loads"
+plate-probe: t=373.1 ms note="solving conduction (CG)"
+plate-probe: t=948.1 ms solve=1 iteration=0 fraction=0.0000 residual=2.802e-02
+plate-probe: t=1199.1 ms solve=1 iteration=3 fraction=0.0006 residual=2.146e-01
+plate-probe: t=1449.8 ms solve=1 iteration=6 fraction=0.0012 residual=1.982e-01
+plate-probe: t=1700.1 ms solve=1 iteration=9 fraction=0.0018 residual=1.803e-01
+plate-probe: t=1951.1 ms solve=1 iteration=12 fraction=0.0024 residual=1.683e-01
+plate-probe: t=2202.1 ms solve=1 iteration=15 fraction=0.0030 residual=1.728e-01
+plate-probe: t=2461.4 ms solve=1 iteration=19 fraction=0.0038 residual=1.508e-01
+plate-probe: t=2713.0 ms solve=1 iteration=22 fraction=0.0044 residual=1.383e-01
+plate-probe: t=2965.0 ms solve=1 iteration=25 fraction=0.0050 residual=1.311e-01
+plate-probe: t=3217.9 ms solve=1 iteration=29 fraction=0.0058 residual=1.190e-01
+plate-probe: t=3469.0 ms solve=1 iteration=32 fraction=0.0064 residual=9.057e-02
+plate-probe: t=3719.5 ms solve=1 iteration=35 fraction=0.0070 residual=9.191e-02
+plate-probe: t=3970.5 ms solve=1 iteration=38 fraction=0.0076 residual=9.524e-02
+plate-probe: t=4221.5 ms solve=1 iteration=42 fraction=0.0084 residual=8.375e-02
+plate-probe: t=4472.9 ms solve=1 iteration=45 fraction=0.0090 residual=8.452e-02
+plate-probe: t=4723.9 ms solve=1 iteration=48 fraction=0.0096 residual=8.020e-02
+plate-probe: t=4974.8 ms solve=1 iteration=51 fraction=0.0102 residual=7.626e-02
+plate-probe: t=5225.9 ms solve=1 iteration=54 fraction=0.0108 residual=7.701e-02
+plate-probe: t=5478.3 ms solve=1 iteration=58 fraction=0.0116 residual=1.154e-01
+plate-probe: t=5728.9 ms solve=1 iteration=61 fraction=0.0122 residual=9.885e-02
+plate-probe: t=5980.6 ms solve=1 iteration=64 fraction=0.0128 residual=1.135e-01
+plate-probe: t=6231.6 ms solve=1 iteration=67 fraction=0.0134 residual=9.203e-02
+plate-probe: t=6491.4 ms solve=1 iteration=71 fraction=0.0142 residual=8.955e-02
+plate-probe: t=6742.1 ms solve=1 iteration=74 fraction=0.0148 residual=9.043e-02
+plate-probe: t=6993.1 ms solve=1 iteration=77 fraction=0.0154 residual=8.810e-02
+plate-probe: t=7243.1 ms solve=1 iteration=81 fraction=0.0162 residual=8.182e-02
+plate-probe: t=7495.1 ms solve=1 iteration=84 fraction=0.0168 residual=7.670e-02
+plate-probe: t=7746.1 ms solve=1 iteration=87 fraction=0.0174 residual=6.038e-02
+plate-probe: t=7996.1 ms solve=1 iteration=90 fraction=0.0180 residual=5.900e-02
+plate-probe: t=8249.2 ms solve=1 iteration=94 fraction=0.0188 residual=6.360e-02
+plate-probe: t=8499.7 ms solve=1 iteration=97 fraction=0.0194 residual=6.359e-02
+plate-probe: t=8758.7 ms solve=1 iteration=100 fraction=0.0200 residual=6.273e-02
+plate-probe: t=9010.3 ms solve=1 iteration=103 fraction=0.0206 residual=6.676e-02
+plate-probe: t=9261.3 ms solve=1 iteration=106 fraction=0.0212 residual=7.544e-02
+plate-probe: t=9525.4 ms solve=1 iteration=110 fraction=0.0220 residual=7.350e-02
+plate-probe: t=9778.4 ms solve=1 iteration=113 fraction=0.0226 residual=5.450e-02
+plate-probe: t=10035.0 ms solve=1 iteration=117 fraction=0.0234 residual=3.740e-02
+plate-probe: t=10286.7 ms solve=1 iteration=120 fraction=0.0240 residual=4.640e-02
+plate-probe: t=10548.7 ms solve=1 iteration=123 fraction=0.0246 residual=5.095e-02
+plate-probe: t=10802.2 ms solve=1 iteration=127 fraction=0.0254 residual=4.945e-02
+plate-probe: t=11059.7 ms solve=1 iteration=130 fraction=0.0260 residual=4.981e-02
+plate-probe: t=11310.8 ms solve=1 iteration=133 fraction=0.0266 residual=5.094e-02
+plate-probe: t=11562.0 ms solve=1 iteration=137 fraction=0.0274 residual=4.725e-02
+plate-probe: t=11812.7 ms solve=1 iteration=140 fraction=0.0280 residual=5.135e-02
+plate-probe: t=12071.7 ms solve=1 iteration=143 fraction=0.0286 residual=6.028e-02
+plate-probe: t=12323.8 ms solve=1 iteration=147 fraction=0.0294 residual=5.971e-02
+plate-probe: t=12578.7 ms solve=1 iteration=149 fraction=0.0298 residual=5.317e-02
+plate-probe: t=12830.7 ms solve=1 iteration=153 fraction=0.0306 residual=6.336e-02
+plate-probe: t=13082.7 ms solve=1 iteration=156 fraction=0.0312 residual=6.026e-02
+plate-probe: t=13335.3 ms solve=1 iteration=159 fraction=0.0318 residual=5.794e-02
+plate-probe: t=13593.7 ms solve=1 iteration=163 fraction=0.0326 residual=6.409e-02
+plate-probe: t=13844.3 ms solve=1 iteration=166 fraction=0.0332 residual=6.230e-02
+plate-probe: t=14100.3 ms solve=1 iteration=169 fraction=0.0338 residual=5.538e-02
+plate-probe: t=14367.4 ms solve=1 iteration=173 fraction=0.0346 residual=6.317e-02
+plate-probe: t=14624.8 ms solve=1 iteration=176 fraction=0.0352 residual=5.101e-02
+plate-probe: t=14875.2 ms solve=1 iteration=180 fraction=0.0360 residual=5.104e-02
+plate-probe: t=15126.6 ms solve=1 iteration=183 fraction=0.0366 residual=5.225e-02
+plate-probe: t=15377.6 ms solve=1 iteration=186 fraction=0.0372 residual=5.256e-02
+plate-probe: t=15632.6 ms solve=1 iteration=190 fraction=0.0380 residual=5.191e-02
+plate-probe: t=15888.6 ms solve=1 iteration=193 fraction=0.0386 residual=5.307e-02
+plate-probe: t=16141.6 ms solve=1 iteration=196 fraction=0.0392 residual=5.500e-02
+plate-probe: t=16392.2 ms solve=1 iteration=199 fraction=0.0398 residual=5.963e-02
+plate-probe: t=16644.5 ms solve=1 iteration=202 fraction=0.0404 residual=6.119e-02
+plate-probe: t=16895.2 ms solve=1 iteration=206 fraction=0.0412 residual=6.281e-02
+plate-probe: t=17146.8 ms solve=1 iteration=209 fraction=0.0418 residual=5.841e-02
+plate-probe: t=17409.2 ms solve=1 iteration=212 fraction=0.0424 residual=5.615e-02
+plate-probe: t=17660.3 ms solve=1 iteration=216 fraction=0.0432 residual=4.914e-02
+plate-probe: t=17915.8 ms solve=1 iteration=219 fraction=0.0438 residual=5.296e-02
+plate-probe: t=18168.2 ms solve=1 iteration=222 fraction=0.0444 residual=4.562e-02
+plate-probe: t=18426.2 ms solve=1 iteration=226 fraction=0.0452 residual=4.998e-02
+plate-probe: t=18676.8 ms solve=1 iteration=229 fraction=0.0458 residual=4.956e-02
+plate-probe: t=18928.1 ms solve=1 iteration=232 fraction=0.0464 residual=5.135e-02
+plate-probe: t=19188.1 ms solve=1 iteration=236 fraction=0.0472 residual=5.339e-02
+plate-probe: t=19438.2 ms solve=1 iteration=239 fraction=0.0478 residual=5.451e-02
+plate-probe: t=19694.6 ms solve=1 iteration=242 fraction=0.0484 residual=5.876e-02
+plate-probe: t=19945.6 ms solve=1 iteration=246 fraction=0.0492 residual=5.705e-02
+plate-probe: t=20196.6 ms solve=1 iteration=249 fraction=0.0498 residual=6.019e-02
+plate-probe: t=20448.1 ms solve=1 iteration=252 fraction=0.0504 residual=5.649e-02
+plate-probe: t=20704.1 ms solve=1 iteration=255 fraction=0.0510 residual=5.259e-02
+plate-probe: t=20960.6 ms solve=1 iteration=259 fraction=0.0518 residual=5.348e-02
+plate-probe: t=21212.1 ms solve=1 iteration=262 fraction=0.0524 residual=4.521e-02
+plate-probe: t=21475.1 ms solve=1 iteration=265 fraction=0.0530 residual=4.294e-02
+plate-probe: t=21738.1 ms solve=1 iteration=269 fraction=0.0538 residual=4.251e-02
+plate-probe: t=21989.1 ms solve=1 iteration=272 fraction=0.0544 residual=4.457e-02
+plate-probe: t=22240.1 ms solve=1 iteration=275 fraction=0.0550 residual=4.567e-02
+plate-probe: t=22498.1 ms solve=1 iteration=279 fraction=0.0558 residual=4.690e-02
+plate-probe: t=22749.1 ms solve=1 iteration=282 fraction=0.0564 residual=4.634e-02
+plate-probe: t=23000.2 ms solve=1 iteration=285 fraction=0.0570 residual=4.980e-02
+plate-probe: t=23271.4 ms solve=1 iteration=289 fraction=0.0578 residual=5.341e-02
+plate-probe: t=23530.9 ms solve=1 iteration=292 fraction=0.0584 residual=4.829e-02
+plate-probe: t=23793.8 ms solve=1 iteration=296 fraction=0.0592 residual=5.104e-02
+plate-probe: t=24068.8 ms solve=1 iteration=299 fraction=0.0598 residual=5.227e-02
+plate-probe: t=24325.3 ms solve=1 iteration=302 fraction=0.0604 residual=5.092e-02
+plate-probe: t=24577.3 ms solve=1 iteration=306 fraction=0.0612 residual=4.728e-02
+plate-probe: t=24830.3 ms solve=1 iteration=309 fraction=0.0618 residual=4.808e-02
+plate-probe: t=25089.8 ms solve=1 iteration=312 fraction=0.0624 residual=4.774e-02
+plate-probe: t=25346.8 ms solve=1 iteration=316 fraction=0.0632 residual=4.500e-02
+plate-probe: t=25597.3 ms solve=1 iteration=319 fraction=0.0638 residual=4.690e-02
+plate-probe: t=25850.2 ms solve=1 iteration=322 fraction=0.0644 residual=4.291e-02
+plate-probe: t=26118.3 ms solve=1 iteration=326 fraction=0.0652 residual=4.203e-02
+plate-probe: t=26379.1 ms solve=1 iteration=329 fraction=0.0658 residual=4.129e-02
+plate-probe: t=26631.1 ms solve=1 iteration=333 fraction=0.0666 residual=3.366e-02
+plate-probe: t=26885.1 ms solve=1 iteration=336 fraction=0.0672 residual=3.402e-02
+plate-probe: t=27136.1 ms solve=1 iteration=339 fraction=0.0678 residual=3.388e-02
+plate-probe: t=27392.8 ms solve=1 iteration=343 fraction=0.0686 residual=3.366e-02
+plate-probe: t=27651.0 ms solve=1 iteration=346 fraction=0.0692 residual=3.239e-02
+plate-probe: t=27915.4 ms solve=1 iteration=349 fraction=0.0698 residual=3.549e-02
+plate-probe: t=28178.3 ms solve=1 iteration=352 fraction=0.0704 residual=3.379e-02
+plate-probe: t=28428.5 ms solve=1 iteration=356 fraction=0.0712 residual=3.117e-02
+plate-probe: t=28679.1 ms solve=1 iteration=359 fraction=0.0718 residual=2.957e-02
+plate-probe: t=28931.2 ms solve=1 iteration=362 fraction=0.0724 residual=3.230e-02
+plate-probe: t=29194.8 ms solve=1 iteration=366 fraction=0.0732 residual=3.240e-02
+plate-probe: t=29445.8 ms solve=1 iteration=369 fraction=0.0738 residual=3.822e-02
+plate-probe: t=29697.2 ms solve=1 iteration=372 fraction=0.0744 residual=3.701e-02
+plate-probe: t=29950.8 ms solve=1 iteration=376 fraction=0.0752 residual=3.572e-02
+plate-probe: t=30202.8 ms solve=1 iteration=379 fraction=0.0758 residual=3.567e-02
+plate-probe: t=30462.0 ms solve=1 iteration=382 fraction=0.0764 residual=3.672e-02
+plate-probe: t=30728.7 ms solve=1 iteration=386 fraction=0.0772 residual=3.733e-02
+plate-probe: t=30985.6 ms solve=1 iteration=389 fraction=0.0778 residual=3.644e-02
+plate-probe: t=31235.9 ms solve=1 iteration=393 fraction=0.0786 residual=3.149e-02
+plate-probe: t=31486.7 ms solve=1 iteration=396 fraction=0.0792 residual=2.830e-02
+plate-probe: t=31757.5 ms solve=1 iteration=399 fraction=0.0798 residual=2.930e-02
+plate-probe: t=32017.0 ms solve=1 iteration=402 fraction=0.0804 residual=2.808e-02
+plate-probe: t=32272.7 ms solve=1 iteration=406 fraction=0.0812 residual=2.802e-02
+plate-probe: t=32528.3 ms solve=1 iteration=409 fraction=0.0818 residual=3.237e-02
+plate-probe: t=32779.1 ms solve=1 iteration=412 fraction=0.0824 residual=3.693e-02
+plate-probe: t=33040.6 ms solve=1 iteration=416 fraction=0.0832 residual=4.043e-02
+plate-probe: t=33292.9 ms solve=1 iteration=419 fraction=0.0838 residual=3.902e-02
+plate-probe: t=33544.7 ms solve=1 iteration=422 fraction=0.0844 residual=3.805e-02
+plate-probe: t=33799.9 ms solve=1 iteration=426 fraction=0.0852 residual=3.705e-02
+plate-probe: t=34050.9 ms solve=1 iteration=429 fraction=0.0858 residual=3.561e-02
+plate-probe: t=34301.0 ms solve=1 iteration=432 fraction=0.0864 residual=3.535e-02
+plate-probe: t=34558.5 ms solve=1 iteration=436 fraction=0.0872 residual=3.561e-02
+plate-probe: t=34811.5 ms solve=1 iteration=439 fraction=0.0878 residual=3.752e-02
+plate-probe: t=35062.1 ms solve=1 iteration=442 fraction=0.0884 residual=3.762e-02
+plate-probe: t=35315.5 ms solve=1 iteration=446 fraction=0.0892 residual=3.722e-02
+plate-probe: t=35567.5 ms solve=1 iteration=449 fraction=0.0898 residual=3.804e-02
+plate-probe: t=35829.0 ms solve=1 iteration=452 fraction=0.0904 residual=3.746e-02
+plate-probe: t=36080.7 ms solve=1 iteration=455 fraction=0.0910 residual=3.826e-02
+plate-probe: t=36331.7 ms solve=1 iteration=459 fraction=0.0918 residual=3.548e-02
+plate-probe: t=36585.9 ms solve=1 iteration=462 fraction=0.0924 residual=3.412e-02
+plate-probe: t=36846.5 ms solve=1 iteration=465 fraction=0.0930 residual=3.539e-02
+plate-probe: t=37098.1 ms solve=1 iteration=469 fraction=0.0938 residual=3.365e-02
+plate-probe: t=37350.1 ms solve=1 iteration=472 fraction=0.0944 residual=3.677e-02
+plate-probe: t=37600.1 ms solve=1 iteration=475 fraction=0.0950 residual=4.061e-02
+plate-probe: t=37855.2 ms solve=1 iteration=479 fraction=0.0958 residual=3.930e-02
+plate-probe: t=38108.1 ms solve=1 iteration=482 fraction=0.0964 residual=3.808e-02
+plate-probe: t=38368.0 ms solve=1 iteration=485 fraction=0.0970 residual=4.019e-02
+plate-probe: t=38637.1 ms solve=1 iteration=489 fraction=0.0978 residual=3.919e-02
+plate-probe: t=38891.5 ms solve=1 iteration=492 fraction=0.0984 residual=3.831e-02
+plate-probe: t=39147.8 ms solve=1 iteration=496 fraction=0.0992 residual=3.617e-02
+plate-probe: t=39398.5 ms solve=1 iteration=499 fraction=0.0998 residual=3.574e-02
+plate-probe: cancel requested t=39488.9 ms trigger=fraction:0.1 solve=1 iteration=500 fraction=0.1000
+plate-probe: t=39649.5 ms solve=1 iteration=500 fraction=0.1000 residual=3.547e-02
+plate-probe: stopped after 240.6 ms; published=0
+plate-probe: t=39831.5 ms engine="cpu (20 threads)"
+stderr:
+[solver] plate conduction engine: cpu (auto threads)
