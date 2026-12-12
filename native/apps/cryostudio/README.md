@@ -149,6 +149,28 @@ the corresponding solve after engine boot. `--mesh` is the transform-aware STL i
 for `--open`; `--import-stl` is the equivalent modifier for `--plate-demo`. `--ws-demo` may be
 added to land on Workshop after staging.
 
+**Run window.** A run that is still going after half a second opens a window over the app. Its
+title names the run: Solving plate, Preparing plate, Solving loop, Transient march or Sweep. It
+shows the engine's current stage, and during a conduction solve the iteration, the residual and
+the target. Every value in it is measured; nothing is estimated from the time passed. A bar is
+drawn only where a measured fraction exists: the solve in progress for a plate, loop or coupled
+run (with `Solve 3 · 40%` when the run has more than one solve), the step for a transient march,
+and the settled points for a sweep. Within one solve the bar never goes back, and it is full only
+when the run ends. Preparing plate, an Adaptive run and the stages before the first solve show no
+bar.
+
+**Cancel** stops the run and leaves the design and the previous result as they were. The button
+then reads `Cancelling…`, and so does the engine segment of the status bar, until the engine has
+stopped. Then the window closes and the status bar shows `Run cancelled.` (or `Sweep cancelled.`)
+for 4 seconds. Inside a conduction solve the run stops at its next iteration on the CPU and within
+10 iterations on the GPU. At 20 million cells on the CPU the stop took 0.24 to 0.42 s from the
+click on the two machines measured, most of it spent freeing memory. A plate run's preparation
+stops inside voxelization and void classification, or between its phases. A refrigeration-cycle
+solve or a property table that has started finishes first. A cancelled plate, loop or coupled run
+frees the engine memory it held; a cancelled transient march keeps its completed steps. A sweep's
+cycle point cannot stop: the window closes and that point finishes in the background. Escape does
+not cancel, and the window has no close button. Run cycle opens no window.
+
 The Plate Lab's **CPU solver threads** setting applies to the next solve for the current
 session, including CPU fallback from the GPU engine. `0` selects automatic sizing; a positive
 value requests that many CPU solver threads. Start the app with `--cpu-threads 8` to seed this
@@ -201,9 +223,14 @@ writes several fields. The step's name is that of the first edit made in it.
 | Undo | `Ctrl+Z` |
 | Redo | `Ctrl+Y` or `Ctrl+Shift+Z` |
 
-The shortcuts work in every view. **Edit** sits between **File** and **Simulate** and shows the
-step each item would act on: **Undo Delete condenser**, **Redo Move compressor**. With nothing to
-act on the item reads plain **Undo** or **Redo** and is disabled. The names come from the edit:
+The shortcuts work in every view, except while a run is going (see the run window above): from
+the start of the run until it has finished or a cancelled run has stopped, `Ctrl+N`, `Ctrl+O`,
+`Ctrl+Z`, `Ctrl+Shift+Z` and `Ctrl+Y` are ignored, and so are `Delete` and `Backspace` in the
+Builder canvas and in Workshop. `Ctrl+S` still saves.
+
+**Edit** sits between **File** and **Simulate** and shows the step each item would act on:
+**Undo Delete condenser**, **Redo Move compressor**. With nothing to act on the item reads plain
+**Undo** or **Redo** and is disabled. The names come from the edit:
 `Move <part>`, `Delete <part>`, `Add <part>`, `Edit <part>` (an Inspector edit), `Delete wire`,
 `Connect <part> to <part>`, `Edit ambient`, `Insert waypoint`, `Move tube route`,
 `Delete waypoint`, `Delete tube`, `Change tube gauge`, `Place inlet`, `Place outlet`,
@@ -315,6 +342,7 @@ Vulkan/ImGui window, renders the requested number of frames, and then exits clea
 | `--plate-backend cpu\|gpu` | Request a GPU backend for supported headless plate commands; unavailable GPU returns 125 (skip). |
 | `--list-plate-devices` | Print each eligible compute GPU's stable ID and name. |
 | `--plate-device ID` | Use the listed GPU for the plate solve. This selects the GPU backend. Supported headless plate runs report an unavailable device and return 125. |
+| `--plate-cancel-probe <trigger>` | Measure how fast a run stops. With `--run-plate` (a plate run, or a coupled run when the design is one or `--plate-coupled` is given), `--run-plate-loop` or `--run-transient`: the run is not solved in place but sent to the solver worker as the window sends it, and cancelled at the trigger. Triggers: `fraction:<f>` (the solve in progress reaches f), `note:<text>` (the stage note contains the text), `ms:<n>` (n ms after the submit); add `,destroy` to close the worker instead, as closing the app does. It prints `plate-probe:` lines (stages, solve reports, the trigger) and ends with `stopped after X ms; published=0`, for a transient march `stopped after X ms; published=1 cancelled=1 steps=K`, or `destructor returned after X ms`. Exit 0 when the run stopped; 1 when it finished first, went on or published a whole result after the cancel, took over 120 s to stop or was refused; 125 when `--plate-backend gpu` has no GPU or the solve fell back to the CPU. It writes no file and cannot be combined with `--plate-async`, `--dump-plate-json`, `--dump-plate-loop-json`, `--dump-transient-json`, `--apply-loop-to-evaporator` or `--export-dir`. |
 
 Example — render the R134a E1 design from the repository root (requires the full build):
 
