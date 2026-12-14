@@ -78,6 +78,8 @@ add_library(cryo_plate STATIC
   src/simulate.cpp
   src/adaptive_plate.cpp
   src/adaptive_pool.cpp
+  src/open_bath_geometry.cpp
+  src/open_bath_inventory.cpp
   src/adaptive_rebind.cpp
   # E9 transient composition root and focused deterministic internal units.
   src/transient_profile_schedule.cpp
@@ -151,6 +153,7 @@ if(CRYO_BUILD_TESTS)
   # only once its file exists, so the skeleton builds green before the gates land.
   foreach(_t
       stl voxelize adaptive_geometry adaptive_channels label geodesic
+      open_bath_geometry open_bath_inventory
       satTable correlations jet_chf wallFlux march hField flowSplit
       couple couple_invariants system viz e2e_design design_lower_coolant presets
       robin flooded flooded_golden level jet_seam
@@ -166,6 +169,15 @@ if(CRYO_BUILD_TESTS)
       "${CMAKE_CURRENT_SOURCE_DIR}/src"
       "${CMAKE_SOURCE_DIR}/libs/core/src"
       "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    if(_t MATCHES "^open_bath_")
+      set(_rev_b "${CMAKE_SOURCE_DIR}/tests/fixtures/e20/rev-b/E20-R728-Pot-B-mm.stl")
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_rev_b}")
+      file(SHA256 "${_rev_b}" _rev_b_hash)
+      if(NOT _rev_b_hash STREQUAL "d17325e95ab1c65d8453280dfecefefdc146df6c591dcc5e1af261e944e8eebe")
+        message(FATAL_ERROR "E20 Rev B fixture checksum mismatch")
+      endif()
+      target_compile_definitions(plate_${_t}_test PRIVATE CRYO_E20_STL="${_rev_b}")
+    endif()
     cryo_target_warnings(plate_${_t}_test)
     cryo_fp_strict(plate_${_t}_test)
     add_test(NAME "plate::${_t}" COMMAND plate_${_t}_test)

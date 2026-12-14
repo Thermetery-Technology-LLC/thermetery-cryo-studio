@@ -1,5 +1,5 @@
 #include "cryo/plate/adaptive_plate.hpp"
-#include "cryo/plate/adaptive_geometry.hpp"
+#include "open_bath_preparation.hpp"
 #include "cryo/plate/adaptive_channels.hpp"
 #include "cryo/plate/adaptive_pool.hpp"
 #include "cryo/plate/adaptive_resolution.hpp"
@@ -220,7 +220,7 @@ std::optional<std::string> adaptivePlateCapabilityIssue(const PlateSimInput& inp
 
 static AdaptivePlatePreparation prepareAdaptivePlateImpl(const PlateSimInput& input,
     const AdaptiveDiscretizationPolicy& policy,const std::function<bool()>& cancel,
-    const std::vector<ad::RefinementRegion>& solutionRegions) {
+    const std::vector<ad::RefinementRegion>& solutionRegions,PatchProjection projection) {
   AdaptivePlatePreparation p;p.input=input;
   const auto fail=[&](const std::string& code,const std::string& message,const std::string& entity="") {
     p.refusal=refusal(code,message);
@@ -323,7 +323,7 @@ static AdaptivePlatePreparation prepareAdaptivePlateImpl(const PlateSimInput& in
     physicalRegions.push_back({"source:"+std::to_string(s),box,target});
   }
   if(physicalRegions.size()>8192) {fail("E16_RESOURCE_LIMIT","Physical/solution refinement request budget exceeded.");return p;}
-  auto g=prepareAdaptiveGeometry(solids,policy,physicalRegions,cancel);
+  auto g=prepareAdaptiveGeometry(solids,policy,physicalRegions,cancel,{},projection);
   if(!g.ok()) {
     std::string message="Adaptive geometry preparation refused.";
     if(!g.diagnostics.empty())message+=" "+g.diagnostics.front().solidId+": "+g.diagnostics.front().message;
@@ -585,7 +585,13 @@ static AdaptivePlatePreparation prepareAdaptivePlateImpl(const PlateSimInput& in
 AdaptivePlatePreparation prepareAdaptivePlate(const PlateSimInput& input,
     const AdaptiveDiscretizationPolicy& policy,const std::function<bool()>& cancel,
     const std::vector<ad::RefinementRegion>& solutionRegions) {
-  try {return prepareAdaptivePlateImpl(input,policy,cancel,solutionRegions);}
+  return prepareAdaptivePlate(input,policy,cancel,solutionRegions,PatchProjection::NearestOnly);
+}
+
+AdaptivePlatePreparation prepareAdaptivePlate(const PlateSimInput& input,
+    const AdaptiveDiscretizationPolicy& policy,const std::function<bool()>& cancel,
+    const std::vector<ad::RefinementRegion>& solutionRegions,PatchProjection projection) {
+  try {return prepareAdaptivePlateImpl(input,policy,cancel,solutionRegions,projection);}
   catch(const std::bad_alloc&) {
     AdaptivePlatePreparation p;p.refusal=refusal("E16_RESOURCE_LIMIT","Adaptive physical preparation allocation failed; no partial model was published.");return p;
   } catch(const std::length_error&) {

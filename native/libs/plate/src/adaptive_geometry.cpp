@@ -1,4 +1,4 @@
-#include "cryo/plate/adaptive_geometry.hpp"
+#include "open_bath_preparation.hpp"
 
 #include <algorithm>
 #include <array>
@@ -102,19 +102,22 @@ bool incidentOverlap(const Triangle& a,const Triangle& b) {
     for(size_t j=0;j<3;++j)if(b.v[j]!=a.v[shared[0]] && b.v[j]!=a.v[shared[1]])y=sub(b.p[j],a.p[shared[0]]);
     return dot(cross(edge,x),cross(edge,y))>0;
   }
-  // Two triangles sharing one vertex must not share any other point. Check each
-  // edge against the opposite triangle; noncoplanar plane intersections suffice.
+  // Two triangles sharing one vertex must not share any other point. Check both
+  // opposite edges against the other triangle for noncoplanar intersections.
   const auto crosses=[&](const Triangle& source,const Triangle& target) {
     const auto e=sub(target.p[1],target.p[0]),f=sub(target.p[2],target.p[0]);
     for(size_t i=0;i<3;++i) {
+      // Distinct planes meet on a line through the shared vertex. Any
+      // nontrivial overlap reaches an opposite edge of one triangle.
+      // Re-solving for the known vertex on a nearly parallel incident
+      // edge can displace the intersection by many ulps.
+      if(source.v[i]==a.v[shared[0]] || source.v[(i+1)%3]==a.v[shared[0]])continue;
       const auto direction=sub(source.p[(i+1)%3],source.p[i]),offset=sub(source.p[i],target.p[0]);
       const auto p=cross(direction,f);const long double determinant=dot(e,p);
       if(determinant==0)continue;
       const auto q=cross(offset,e);
       const long double u=dot(offset,p)/determinant,v=dot(direction,q)/determinant,t=dot(f,q)/determinant;
       if(u< -eps || v< -eps || u+v>1+eps || t< -eps || t>1+eps)continue;
-      const bool commonStart=source.v[i]==a.v[shared[0]],commonEnd=source.v[(i+1)%3]==a.v[shared[0]];
-      if((commonStart && std::abs(t)<=4*eps) || (commonEnd && std::abs(t-1)<=4*eps))continue;
       return true;
     }
     return false;
@@ -213,28 +216,68 @@ class Geometry {
       const long double t=std::clamp(dot(relative,direction)/dot(direction,direction),0.0L,1.0L);V delta{};for(size_t d=0;d<3;++d)delta[d]=relative[d]-t*direction[d];distance=std::min(distance,dot(delta,delta));}
     return distance;
   }
-  void nearest(size_t nodeId,const V& p,long double& best,size_t& found,size_t& ambiguous) {
+  void nearest(size_t nodeId,const V& p,long double& best,size_t& found,size_t& ambiguous,size_t& tied) {
     checkpoint();const auto& node=tree[nodeId];
     if(std::isfinite(best) && boxDistance(p,node.bounds)>best+eps*best)return;
     if(node.left!=none) {
       const long double left=boxDistance(p,tree[node.left].bounds),right=boxDistance(p,tree[node.right].bounds);
-      if(left<=right){nearest(node.left,p,best,found,ambiguous);nearest(node.right,p,best,found,ambiguous);}
-      else {nearest(node.right,p,best,found,ambiguous);nearest(node.left,p,best,found,ambiguous);}return;
+      if(left<=right){nearest(node.left,p,best,found,ambiguous,tied);nearest(node.right,p,best,found,ambiguous,tied);}
+      else {nearest(node.right,p,best,found,ambiguous,tied);nearest(node.left,p,best,found,ambiguous,tied);}return;
     }
     for(size_t i=node.begin;i<node.end;++i) {
-      const size_t id=order[i];query();const long double distance=triangleDistance(p,triangles[id]);
+      const size_t id=order[i];
+      if(std::isfinite(best) && boxDistance(p,triangles[id].bounds)>best+eps*best)continue;
+      query();const long double distance=triangleDistance(p,triangles[id]);
       const long double tolerance=eps*std::max(distance,best);
-      if(found==none || distance<best-tolerance){best=distance;found=id;ambiguous=none;}
+      if(found==none || distance<best-tolerance){best=distance;found=id;ambiguous=none;tied=1;}
       else if(std::abs(distance-best)<=tolerance) {
+        ++tied;
         if(dot(triangles[id].normal,triangles[found].normal)<1-128*std::numeric_limits<double>::epsilon())ambiguous=id<found?found:id;
         if(id<found)found=id;
       }
     }
   }
-  std::array<double,3> normalAt(const std::array<double,3>& p,const Box& region) {
-    long double best=std::numeric_limits<long double>::infinity();size_t found=none,ambiguous=none;
-    nearest(0,point(p),best,found,ambiguous);
+  // Nearest-point projection can land on the edge shared by two facets.
+  // Resolve only a single such seam and only by a unique, oriented hit
+  // strictly inside a CAD triangle on the local grid-face normal segment.
+  // Ties between distinct sheets, tangencies and edge hits still refuse.
+  size_t seamHit(const std::array<double,3>& p,const Box& region,size_t axis,int sign,
+                 size_t first,size_t second) {
+    const auto& a=triangles[first];const auto& b=triangles[second];
+    if(std::find(a.adjacent.begin(),a.adjacent.end(),second)==a.adjacent.end() ||
+       dot(a.normal,b.normal)<=0)return none;
+    const size_t u=(axis+1)%3,v=(axis+2)%3;
+    const auto h=.5*std::min(region.max[u]-region.min[u],region.max[v]-region.min[v]);
+    Box segment{p,p};segment.min[axis]-=h;segment.max[axis]+=h;
+    std::vector<size_t> list;candidates(0,segment,list);
+    size_t hit=none;
+    V direction{};direction[axis]=1;
+    for(size_t i:list) {
+      query();const auto& t=triangles[i];
+      const auto e=sub(t.p[1],t.p[0]),f=sub(t.p[2],t.p[0]),r=cross(direction,f),offset=sub(point(p),t.p[0]);
+      const auto det=dot(e,r);
+      if(std::abs(det)<=eps*std::sqrt(dot(e,e)*dot(f,f))) {
+        if(std::abs(dot(offset,t.normal))<=eps*std::sqrt(dot(offset,offset)))return none;
+        continue;
+      }
+      const auto q=cross(offset,e);
+      const auto s=dot(offset,r)/det,w=dot(direction,q)/det,d=dot(f,q)/det;
+      if(s< -eps || w< -eps || s+w>1+eps || std::abs(d)>h)continue;
+      if(hit!=none || s<=eps || w<=eps || s+w>=1-eps || std::abs(d)>=h ||
+         sign*t.normal[axis]<=0 || dot(a.normal,t.normal)<=0 || dot(b.normal,t.normal)<=0)return none;
+      hit=i;
+    }
+    return hit;
+  }
+  std::array<double,3> normalAt(const std::array<double,3>& p,const Box& region,
+                                size_t axis,int sign,PatchProjection projection) {
+    long double best=std::numeric_limits<long double>::infinity();size_t found=none,ambiguous=none,tied=0;
+    nearest(0,point(p),best,found,ambiguous,tied);
     if(found==none || !std::isfinite(best))stop(GeometryStatus::Unresolved,GeometryDiagnosticCode::AmbiguousClassification,"No finite owner-specific CAD boundary normal.",{},region);
+    if(ambiguous!=none && tied==2 && projection==PatchProjection::OpenBath) {
+      const auto hit=seamHit(p,region,axis,sign,found,ambiguous);
+      if(hit!=none){found=hit;ambiguous=none;}
+    }
     if(ambiguous!=none)stop(GeometryStatus::Unresolved,GeometryDiagnosticCode::AmbiguousClassification,"Nearest owner-specific CAD boundary normal is ambiguous at a physical edge/corner.",{found,ambiguous},region);
     const auto& n=triangles[found].normal;return {static_cast<double>(n[0]),static_cast<double>(n[1]),static_cast<double>(n[2])};
   }
@@ -329,10 +372,21 @@ TriangleMesh conformEdges(Geometry& g,const TriangleMesh& input) {
     std::vector<size_t> polygon;
     for(size_t edge=0;edge<3;++edge) {
       const size_t a=tri[edge],b=tri[(edge+1)%3];const V direction=sub(points[b],points[a]);
-      size_t axis=0;for(size_t d=1;d<3;++d)if(std::abs(direction[d])>std::abs(direction[axis]))axis=d;
-      const auto& ordering=sorted[axis];const long double lo=std::min(points[a][axis],points[b][axis]),hi=std::max(points[a][axis],points[b][axis]);
-      const auto first=std::lower_bound(ordering.begin(),ordering.end(),lo,[&](size_t id,long double x){return points[id][axis]<x;});
-      const auto last=std::upper_bound(first,ordering.end(),hi,[&](long double x,size_t id){return x<points[id][axis];});
+      // For each nonconstant coordinate an interior point lies strictly
+      // between the endpoints. Query the shortest sorted range, still
+      // charging each candidate against the same triangle-query budget.
+      auto first=sorted[0].cbegin(),last=sorted[0].cend();
+      for(size_t d=0;d<3;++d){
+        const auto& order=sorted[d];
+        const auto [lo,hi]=std::minmax(points[a][d],points[b][d]);
+        const auto less=[&](size_t id,long double x){return points[id][d]<x;};
+        const auto greater=[&](long double x,size_t id){return x<points[id][d];};
+        const auto begin=lo==hi ? std::lower_bound(order.cbegin(),order.cend(),lo,less)
+                                : std::upper_bound(order.cbegin(),order.cend(),lo,greater);
+        const auto end=lo==hi ? std::upper_bound(begin,order.cend(),hi,greater)
+                              : std::lower_bound(begin,order.cend(),hi,less);
+        if(end-begin<last-first){first=begin;last=end;}
+      }
       std::vector<std::pair<long double,size_t>> interior;
       for(auto it=first;it!=last;++it) {
         const size_t id=*it;if(id==a || id==b)continue;g.query();
@@ -511,7 +565,7 @@ int64_t boundaryEuler(Geometry& geometry,const conduction::adaptive::Mesh& mesh,
 
 GeometryPreparation prepare(const std::vector<std::pair<std::string,const TriangleMesh*>>& inputs,const AdaptiveDiscretizationPolicy& policy,
     const std::vector<conduction::adaptive::RefinementRegion>& regions,const std::function<bool()>& cancelled,
-    GeometryPreparationLimits limits) {
+    GeometryPreparationLimits limits,PatchProjection projection=PatchProjection::NearestOnly) {
   if(!limits.maxTriangles || !limits.maxSolids || !limits.maxTriangleQueries ||
       inputs.empty() || inputs.size()>limits.maxSolids || inputs.size()>std::numeric_limits<uint32_t>::max() || regions.size()>limits.maxPhysicalRegions)
     stop(GeometryStatus::BudgetExceeded,GeometryDiagnosticCode::UnsupportedComplexity,"Invalid/exceeded geometry preparation resource limit.");
@@ -698,7 +752,7 @@ GeometryPreparation prepare(const std::vector<std::pair<std::string,const Triang
     const uint32_t a=out.owner[face.a],b=face.b<0?0:out.owner[static_cast<size_t>(face.b)];
     if((a==0)==(b==0))continue; // material contacts are physical pairings, not coolant surfaces
     const uint32_t owner=a?a:b;
-    try {out.boundaryNormal[f]=bodies[owner-1].normalAt(face.center,face.bounds);}
+    try {out.boundaryNormal[f]=bodies[owner-1].normalAt(face.center,face.bounds,face.axis,a?face.direction:-face.direction,projection);}
     catch(Abort& aborted){originalTriangleIds(bodies[owner-1],aborted.diagnostic);aborted.diagnostic.solidId=out.ownerIds[owner-1];throw;}
   }
   bodies.front().checkpoint();out.triangleQueries=totalQueries;out.status=GeometryStatus::Complete;return out;
@@ -717,10 +771,16 @@ GeometryPreparation prepareAdaptiveGeometry(const TriangleMesh& mesh,const Adapt
 GeometryPreparation prepareAdaptiveGeometry(const std::vector<GeometrySolid>& solids,const AdaptiveDiscretizationPolicy& policy,
     const std::vector<conduction::adaptive::RefinementRegion>& regions,const std::function<bool()>& cancelled,
     GeometryPreparationLimits limits) {
+  return prepareAdaptiveGeometry(solids,policy,regions,cancelled,limits,PatchProjection::NearestOnly);
+}
+
+GeometryPreparation prepareAdaptiveGeometry(const std::vector<GeometrySolid>& solids,const AdaptiveDiscretizationPolicy& policy,
+    const std::vector<conduction::adaptive::RefinementRegion>& regions,const std::function<bool()>& cancelled,
+    GeometryPreparationLimits limits,PatchProjection projection) {
   try {
     std::vector<std::pair<std::string,const TriangleMesh*>> inputs;inputs.reserve(solids.size());
     for(const auto& solid:solids)inputs.emplace_back(solid.id,&solid.mesh);
-    return prepare(inputs,policy,regions,cancelled,limits);
+    return prepare(inputs,policy,regions,cancelled,limits,projection);
   } catch(const Abort& aborted){GeometryPreparation out;out.status=aborted.status;out.diagnostics.push_back(aborted.diagnostic);return out;}
   catch(const std::bad_alloc&){GeometryPreparation out;out.status=GeometryStatus::AllocationFailed;return out;}
   catch(const std::length_error&){GeometryPreparation out;out.status=GeometryStatus::AllocationFailed;return out;}
