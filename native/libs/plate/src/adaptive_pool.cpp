@@ -2,6 +2,7 @@
 #include "cryo/plate/channels/correlations.hpp"
 #include "cryo/plate/channels/satTable.hpp"
 #include "bath.hpp"
+#include "pool_geometry.hpp"
 #include "bath_fluids.hpp"
 #include "bath_ipa_props.hpp"
 #include "bath_sat_table.hpp"
@@ -19,9 +20,9 @@ namespace {
 constexpr double wallTolerance=.05, dutyTolerance=.01, nucleateRelaxation=.4, safeguardRelaxation=.25;
 constexpr int naturalOuterIterations=24; // healthy slow-contraction IPA fixed point; Uniform cap is unchanged
 bool positive(double x){return std::isfinite(x)&&x>0;}
-double exchangeArea(const AdaptivePlatePreparation& prep,size_t face) {
-  return prep.geometryField->patches[face].exchangeArea.value_or(prep.diffusion.mesh->faces[face].area);
-}
+using pool_geometry::exchangeArea;
+using pool_geometry::wetFraction;
+using pool_geometry::volumeBelow;
 bool validTable(const SatTable& table) {
   const size_t n=table.P.size();if(n<2)return false;
   for(size_t i=0;i<n;++i)if(!positive(table.P[i]) || (i && !(table.P[i]>table.P[i-1])))return false;
@@ -37,19 +38,6 @@ bool validTable(const SatTable& table) {
 }
 void fail(AdaptivePoolOutcome& out,const char* code,const std::string& message) {
   out.ok=false;out.error=message;out.warnings.push_back({code,WarningSeverity::Critical,message});
-}
-double wetFraction(const ad::Face& face,double level) {
-  if(face.axis==2)return face.center[2]<=level?1:0;
-  return std::clamp((level-face.bounds.min[2])/(face.bounds.max[2]-face.bounds.min[2]),0.0,1.0);
-}
-// Exact piecewise-linear volume below a world level on the sealed physical void cells.
-double volumeBelow(const AdaptivePlatePreparation& prep,double level) {
-  double volume=0;
-  for(size_t c=0;c<prep.partition->cells.size();++c)if(!prep.solid[c]&&!prep.exteriorVoid[c]) {
-    const auto& b=prep.partition->cells[c].bounds;
-    volume+=(b.max[0]-b.min[0])*(b.max[1]-b.min[1])*std::clamp(level-b.min[2],0.0,b.max[2]-b.min[2]);
-  }
-  return volume;
 }
 // Qualified initial natural-convection geometry: one rectangular horizontal cavity floor.
 // Refuse other geometries rather than substituting a bbox for actual A/P.
@@ -174,17 +162,8 @@ AdaptivePoolOutcome solve(AdaptivePlatePreparation prep,const std::optional<SatT
       state.levelHeight=top;
       out.warnings.push_back({"BATH_OVERFILLED",WarningSeverity::Warning,"Poured inventory fills the resolved cavity; excess liquid is not represented."});
     } else {
-      std::vector<double> nodes{floor,top};
-      for(size_t c=0;c<p.partition->cells.size();++c)if(!p.solid[c]&&!p.exteriorVoid[c]) {
-        nodes.push_back(p.partition->cells[c].bounds.min[2]);nodes.push_back(p.partition->cells[c].bounds.max[2]);
-      }
-      std::sort(nodes.begin(),nodes.end());nodes.erase(std::unique(nodes.begin(),nodes.end()),nodes.end());
-      for(size_t i=1;i<nodes.size();++i) {
-        const double before=volumeBelow(p,nodes[i-1]),after=volumeBelow(p,nodes[i]);
-        if(target<=after && after>before) {
-          state.levelHeight=nodes[i-1]+(nodes[i]-nodes[i-1])*(target-before)/(after-before);break;
-        }
-      }
+      const auto nodes=pool_geometry::levels(p);
+      state.levelHeight=pool_geometry::levelFor(nodes,target,[&](size_t i){return volumeBelow(p,nodes[i]);});
     }
     state.levelFraction=(state.levelHeight-floor)/(top-floor);
   } else {
